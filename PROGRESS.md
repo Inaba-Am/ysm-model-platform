@@ -1,6 +1,6 @@
 # PROGRESS — 项目进度与交接
 
-> 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）。本次收尾只新增/更新交接文档并提交本地，不 push、不改写历史。
+> 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
 ## 0. 阶段一增量交接快照（本次完成，见 SPEC.md 最新版本）
 

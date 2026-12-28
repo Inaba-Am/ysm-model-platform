@@ -37,6 +37,38 @@ def clean_model_name(value: str) -> str:
     return name
 
 
+def clean_model_version(value: str | None) -> str:
+    """模型版本标签：可填；空 / 全空白保存为“未标注”，最长 64 字符且无控制字符。"""
+
+    if value is None:
+        return "未标注"
+    if not isinstance(value, str):
+        raise ValueError("版本必须是字符串")
+    text = value.strip()
+    if not text:
+        return "未标注"
+    if len(text) > 64:
+        raise ValueError("版本不能超过 64 个字符")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError("版本不能包含控制字符")
+    return text
+
+
+def clean_model_description(value: str | None) -> str:
+    """模型简介：允许换行 / 制表符，最长 5000 字符。"""
+
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("简介必须是字符串")
+    text = value.strip()
+    if len(text) > 5000:
+        raise ValueError("简介不能超过 5000 个字符")
+    if any((ord(ch) < 32 and ch not in "\n\r\t") or ord(ch) == 127 for ch in text):
+        raise ValueError("简介不能包含控制字符")
+    return text
+
+
 def normalize_username(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError("用户名必须是字符串")

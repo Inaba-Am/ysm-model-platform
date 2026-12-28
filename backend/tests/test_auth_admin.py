@@ -200,6 +200,11 @@ def test_default_settings_and_auto_approve_toggle(client, add_user, settings):
         "storage_root_effective": str((settings.storage_base_dir / "storage").resolve()),
         "storage_used_bytes": 0,
         "storage_legacy_file_count": 0,
+        "max_model_upload_bytes": settings.max_upload_bytes,
+        "max_cover_upload_bytes": settings.max_cover_upload_bytes,
+        "model_version_retention_mode": "count",
+        "model_version_retention_count": 3,
+        "model_version_retention_days": 30,
     }
 
     toggled = client.put("/api/admin/settings", json={"auto_approve_authors": True}, headers=headers)

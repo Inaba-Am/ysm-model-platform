@@ -15,7 +15,7 @@ from app.config import BACKEND_DIR
 from app.models import Model, SystemSetting
 from app.services import storage_migration as migration_module
 from app.services.storage_config import APP_DIR, STATIC_DIR
-from support import AUTHOR_UUID, bearer, login_token, upload_model
+from support import AUTHOR_UUID, bearer, login_token, upload_model, ysm_bytes
 
 
 def _admin(client, add_user) -> tuple[int, dict[str, str]]:
@@ -50,6 +50,22 @@ def _insert_legacy_upload(app, author_id: int, filename: str, content: bytes, na
         db.commit()
         db.refresh(model)
         return model.id
+
+
+def _force_purge(app, client, headers, model_ids) -> None:
+    """把软删除模型的清理宽限期调到过去，再通过管理员队列执行清理。"""
+
+    from datetime import timedelta
+
+    from app.models import utcnow
+
+    with app.state.session_factory() as db:
+        for model_id in model_ids:
+            model = db.get(Model, model_id)
+            model.purge_after = utcnow() - timedelta(days=1)
+        db.commit()
+    response = client.post("/api/admin/cleanup/run", headers=headers)
+    assert response.status_code == 200, response.text
 
 
 # ----------------------------- 默认值 / 权限 / 路径校验 -----------------------------
@@ -196,13 +212,16 @@ def test_storage_root_rejects_traversal_protected_system_static_and_bad_targets(
 
 def test_storage_usage_stats_track_upload_and_delete(app, client, settings, add_user):
     headers = _admin(client, add_user)[1]
-    content = b"usage-stats-content" * 100
+    content = ysm_bytes(b"usage-stats-content" * 100)
     created = upload_model(client, headers["Authorization"].split(" ", 1)[1], "统计模型", content)
     assert created.status_code == 201
     data = client.get("/api/admin/settings", headers=headers).json()
     assert data["storage_used_bytes"] == len(content)
     assert isinstance(data["storage_available_bytes"], int)
     assert client.delete(f"/api/models/{created.json()['id']}", headers=headers).status_code == 204
+    # 软删除：7 天宽限期内文件仍保留占用，定时清理后才归零
+    assert client.get("/api/admin/settings", headers=headers).json()["storage_used_bytes"] == len(content)
+    _force_purge(app, client, headers, [created.json()["id"]])
     assert client.get("/api/admin/settings", headers=headers).json()["storage_used_bytes"] == 0
 
 
@@ -211,14 +230,14 @@ def test_storage_usage_stats_track_upload_and_delete(app, client, settings, add_
 
 def test_changing_root_with_uploads_requires_migration_and_completes_atomically(app, client, settings, add_user):
     admin_id, headers = _admin(client, add_user)
-    content_a = b"MODEL-ALPHA-" + bytes(range(256)) * 8
-    content_b = b"MODEL-BETA-" + bytes(range(200)) * 5
+    content_a = ysm_bytes(b"MODEL-ALPHA-" + bytes(range(256)) * 8)
+    content_b = ysm_bytes(b"MODEL-BETA-" + bytes(range(200)) * 5)
     a = upload_model(client, headers["Authorization"].split(" ", 1)[1], "模型 A", content_a).json()
     b = upload_model(client, headers["Authorization"].split(" ", 1)[1], "模型 B · 改名", content_b).json()
     external = client.post(
         "/api/models",
         headers=headers,
-        json={"name": "外链模型不迁移", "url": "https://cdn.example.com/external.ysm", "sha256_hash": "e" * 64, "file_size": 9999},
+        json={"name": "外链模型不迁移", "url": "https://cdn.example.com/external.ysm", "sha256_hash": "e" * 64, "file_size": 9999, "is_public": False},
     )
     assert external.status_code == 201
     external = external.json()
@@ -291,21 +310,23 @@ def test_changing_root_with_uploads_requires_migration_and_completes_atomically(
     assert again.json()["files_copied"] == 0 and again.json()["files_reused"] == 2 and again.json()["bytes_copied"] == 0
 
     # 4) 后续新上传写入新根目录；删除只清理新目录文件
-    new_content = b"AFTER-MIGRATION-UPLOAD"
+    new_content = ysm_bytes(b"AFTER-MIGRATION-UPLOAD")
     new_model = upload_model(client, headers["Authorization"].split(" ", 1)[1], "迁移后新上传", new_content)
     assert new_model.status_code == 201
     with app.state.session_factory() as db:
         new_rel = db.get(Model, new_model.json()["id"]).local_path
     assert new_rel.startswith("models/") and (target / new_rel).is_file() and not (old_root / new_rel).exists()
     assert client.delete(f"/api/models/{new_model.json()['id']}", headers=headers).status_code == 204
+    assert (target / new_rel).is_file()  # 软删除宽限期内
+    _force_purge(app, client, headers, [new_model.json()["id"]])
     assert not (target / new_rel).exists()
 
 
 def test_migration_target_conflict_and_source_corruption_keep_old_config_then_retry_succeeds(app, client, settings, add_user, monkeypatch):
     _, headers = _admin(client, add_user)
     token = headers["Authorization"].split(" ", 1)[1]
-    good_content = b"GOOD-MODEL-CONTENT"
-    bad_content = b"BROKEN-MODEL-CONTENT"
+    good_content = ysm_bytes(b"GOOD-MODEL-CONTENT")
+    bad_content = ysm_bytes(b"BROKEN-MODEL-CONTENT")
     good = upload_model(client, token, "好文件", good_content).json()
     bad = upload_model(client, token, "待损坏文件", bad_content).json()
     old_root = _default_root(settings)
@@ -361,7 +382,7 @@ def test_migration_target_conflict_and_source_corruption_keep_old_config_then_re
 def test_migration_database_failure_rolls_back_config_and_relative_paths(app, client, settings, add_user, monkeypatch):
     _, headers = _admin(client, add_user)
     token = headers["Authorization"].split(" ", 1)[1]
-    content = b"DB-ROLLBACK-MODEL"
+    content = ysm_bytes(b"DB-ROLLBACK-MODEL")
     created = upload_model(client, token, "回滚测试", content).json()
     old_root = _default_root(settings)
     with app.state.session_factory() as db:
@@ -450,9 +471,12 @@ def test_legacy_upload_dir_records_remain_downloadable_then_migrate_to_relative_
     # 现在从新根目录读取；删除只删新目录文件，旧备份保留
     assert client.get(f"/api/models/{id1}/download", headers=headers).content == content1
     assert client.delete(f"/api/models/{id1}", headers=headers).status_code == 204
-    assert not (root / "models" / "legacyone.ysm").exists()
+    assert (root / "models" / "legacyone.ysm").exists()  # 软删除宽限期内
     assert (settings.upload_dir / "legacyone.ysm").exists()
     assert (root / "models" / "legacytwo.ysm").exists()
+    _force_purge(app, client, headers, [id1])
+    assert not (root / "models" / "legacyone.ysm").exists()
+    assert (settings.upload_dir / "legacyone.ysm").exists()
 
 
 def test_migrate_storage_script_subprocess_moves_legacy_files_to_explicit_target(app, client, settings, add_user, workdir):

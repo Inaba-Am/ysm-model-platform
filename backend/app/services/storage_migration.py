@@ -68,17 +68,23 @@ class MigrationResult:
 
 
 def count_upload_models(db: Session) -> tuple[int, int]:
-    """返回 (上传模型记录数, 声明的总字节数)。外链模型不计入。"""
+    """返回 (上传模型记录数, 声明的总字节数)。外链模型与已软删除墓碑不计入。"""
 
     row = db.execute(
-        select(func.count(Model.id), func.coalesce(func.sum(Model.file_size), 0)).where(Model.source_type == "upload")
+        select(func.count(Model.id), func.coalesce(func.sum(Model.file_size), 0)).where(
+            Model.source_type == "upload", Model.status.notin_(("deleted", "purged"))
+        )
     ).one()
     return int(row[0] or 0), int(row[1] or 0)
 
 
 def count_legacy_upload_models(db: Session) -> int:
     count = 0
-    for model in db.scalars(select(Model).where(Model.source_type == "upload")):
+    for model in db.scalars(
+        select(Model).where(
+            Model.source_type == "upload", Model.status.notin_(("deleted", "purged"))
+        )
+    ):
         if is_legacy_local_path(model.local_path):
             count += 1
     return count
@@ -112,7 +118,11 @@ def build_migration_plan(db: Session, settings: Settings, target_root: Path) -> 
 
     current = get_storage_config(db, settings)
     entries: list[MigrationEntry] = []
-    for model in db.scalars(select(Model).where(Model.source_type == "upload").order_by(Model.id.asc())):
+    for model in db.scalars(
+        select(Model)
+        .where(Model.source_type == "upload", Model.status.notin_(("deleted", "purged")))
+        .order_by(Model.id.asc())
+    ):
         local_path = model.local_path
         if not local_path:
             raise StorageMigrationError(f"模型 #{model.id}「{model.name}」缺少 local_path，无法迁移")

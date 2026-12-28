@@ -1,152 +1,235 @@
 # YES 模型授权与分发平台 — 当前真实状态规格（SPEC）
 
-> 本文件记录截至 2026-12-28 的**实际实现状态**，取代早期“注册时手填 Minecraft UUID / 单一上传目录”的过时描述。进度快照与操作手册见 `PROGRESS.md`、`README.md`。
+> 本文件记录截至 2026-12-28 的**实际实现状态**。在阶段一（后端 / OAuth / 存储 / 管理后台）之上，本次已完成“阶段一增量”：上传限制与封面、模型字段与版本、公开市场与自助领取、软删除与 7 天缓冲、站内通知、管理员用户 / 作者 / 模型 / 队列管理。进度快照与操作手册见 `PROGRESS.md`、`README.md`。
 
 ## 1. 项目目标与范围
 
-为 Minecraft 1.20.1 Forge + YSM（Yes Steve Model）生态提供模型授权与分发平台，规划包含 Web 后端/数据库/后台、客户端模组、服务端插件与 YSM 协议适配。
+为 Minecraft 1.20.1 Forge + YSM（Yes Steve Model）生态提供模型授权与分发平台，规划包含 Web 后端 / 数据库 / 后台、客户端模组、服务端插件与 YSM 协议适配。
 
-**当前代码库只实现后端 / Web 后台阶段，并已完成两轮增量：Microsoft OAuth 2.0 登录注册、管理员存储设置与安全迁移。**
-
-- 存在模块：`backend/`（FastAPI 应用、静态 Web 控制台、测试、迁移脚本）、`docs/`。
-- 不存在模块：`client-mod`、`server-plugin`、`ysm-adapter`。
-- 没有客户端 Forge 模组、Spigot/Paper 插件、YSM 频道/payload、同步/广播逻辑；`GET /api/users/lookup/{uuid}` 仅作为后续插件契约先行提供。
-- 没有公开市场路由、页面、数据表；`covers/`、`tmp/` 为后续业务预留。
+- 已存在模块：`backend/`（FastAPI 应用、静态 Web 控制台、测试、迁移脚本）、`docs/`。
+- **仍不存在**：`client-mod`、`server-plugin`、`ysm-adapter`。没有 Forge 客户端模组、Spigot/Paper 插件、YSM 频道 / payload、同步 / 广播逻辑；`GET /api/users/lookup/{uuid}` 仍是供后续插件使用的契约。
+- 本次实现的是**公开模型市场**（平台 Web 市场，不是“公开市场交易/市场主页”之外的额外业务）；没有支付、订单、评论等表或路由。
+- Microsoft OAuth 2.0 登录 / 注册与存储设置沿用上一轮实现，未改动 Client ID / Tenant ID / Redirect URI 规则与真实校验链；本机真实 OAuth 最后一步 `login_with_xbox` 403 是 Minecraft API 审批未通过时的**预期现象**。自动化测试使用 MockTransport。
 
 ## 2. 运行环境与依赖
 
 - 后端：Python 3.11+（实测 Python 3.13.1 / Windows）、FastAPI 0.169.0、Starlette 1.11.2、Uvicorn 0.58.0、Pydantic 2.14.4 / pydantic-settings 2.16.4、SQLAlchemy 2.1.10、PyJWT 2.15.1、bcrypt 5.1.0、cryptography 51.0.1（Fernet）、httpx 0.29.0、python-multipart、psycopg 3 + psycopg-binary；pytest 为开发依赖。精确版本见 `backend/requirements*.txt`。
 - 数据库：开发默认 SQLite `backend/data/yes.db`；ORM 使用通用类型，可经 `DATABASE_URL=postgresql+psycopg://...` 切 PostgreSQL，但**未在真实 PostgreSQL 实例完成集成测试**。
-- 客户端目标（未实现）：Minecraft 1.20.1 Forge。
-- 服务端插件目标（未实现）：Spigot/Paper 1.20.1，正版 online-mode，UUID 可信。
 - 文件存储：数据库 `system_settings.storage_root`，默认 `./storage` 相对 `backend/` 解析为 `backend/storage`，固定子目录 `models/ covers/ tmp/`。
+- 上传默认限制：模型文件 **20MB**、封面 **5MB**（均可在管理员「系统设置」中修改，保存立即生效）；超限上传返回 **413**。
 
-## 3. 角色、账号与认证现状
+## 3. 角色、账号与认证
 
 ### 3.1 角色与状态
 
-- `player`：查看并下载自己获授权的模型；管理后台只读“我的授权”。
-- `author`：登记/管理自己的模型，按 UUID 给玩家授权。
-- `admin`：审批作者、管理全部模型与授权、生成/禁用 API Key、修改系统设置（含 OAuth 与存储）、可执行作者操作。管理员只能由运维 CLI 创建，公开注册不能指定 `admin`。
-- 状态：`active` / `pending`。作者受 `auto_approve_authors` 控制；玩家注册直接 `active`。
+- `player`：查看并下载自己获授权的模型，可浏览 / 领取公开模型。
+- `author`：登记 / 更新 / 管理自己的模型，按 UUID 给玩家授权，可浏览 / 领取公开模型。
+- `admin`：审批作者、管理全部模型与授权、用户 / 作者 / 模型 / 队列 / 通知管理、API Key、系统设置（含 OAuth 与存储），可执行作者操作。管理员只能由运维 CLI 创建或由现有管理员修改角色，公开注册不能指定 `admin`。
+- `users.status`：`active` / `pending` / `disabled` / `deleted`；另有 `deleted_at` 表示管理员软删除。`disabled` 账号登录与已有 JWT 立即被拒绝；`pending` 作者需审批；`deleted` / `deleted_at` 不可登录。作者审批仍遵循 `auto_approve_authors`（默认 false → pending）。
 
 ### 3.2 本地密码登录（管理员 / 历史账号）
 
 - `POST /api/auth/login`：`{username,password}` → `{access_token, token(同值兼容), token_type:"bearer", expires_in:604800, user}`。
-- JWT：HS256，7 天有效，不强制刷新、无服务端吊销列表；每次请求重新校验账号 `active`。`SECRET_KEY` 不设硬编码默认，未配置时仅当前进程随机生成临时值并告警，生产必须通过 `.env`/环境变量固定随机长密钥。
-- 密码 bcrypt 哈希；用户名去空白转小写、3–32 位 `[a-z0-9_.-]`；本地密码至少 8 字符且 UTF-8 ≤72 字节。普通密码登录错误统一 401；待审批账号正确密码 403。
+- JWT：HS256，7 天有效，不强制刷新、无服务端吊销列表；每次请求重新校验账号状态（禁用 / 删除立即拒绝）。
+- 密码 bcrypt 哈希；用户名去空白转小写、3–32 位 `[a-z0-9_.-]`；本地密码至少 8 字符且 UTF-8 ≤72 字节。普通密码登录错误统一 401；待审批 / 禁用 / 删除账号正确密码 403。
 - `GET /api/auth/me`（Bearer）：返回 `id, username, minecraft_uuid, minecraft_name, minecraft_verified, role, status, created_at`。
-- 旧公开手填 UUID 注册 `POST /api/auth/register` **已停用**，返回 `410 Gone`，不再创建账号；不出现在 OpenAPI。
-- CLI：`create-admin`、`reset-password`、`init-db`。OAuth-only 账号 `password_hash` 是不可用的 `!oauth!...` 占位，不能用密码登录。
+- 旧公开手填 UUID 注册 `POST /api/auth/register` **已停用**，返回 `410 Gone`，不创建账号，不出现在 OpenAPI。
+- CLI：`create-admin`、`reset-password`、`init-db`。OAuth-only 账号 `password_hash` 是不可用的 `!oauth!...` 占位，不能用密码登录（管理员重置密码后可用新密码登录）。
 
-### 3.3 Microsoft OAuth 2.0 登录 / 注册（已实现）
+### 3.3 Microsoft OAuth 2.0 登录 / 注册（保持上一轮实现）
 
-- 授权码流 + PKCE（`S256`），scope 固定 `XboxLive.signin`，不请求 `offline_access`，不保存 refresh token。
-- 发起端点 `GET /api/auth/microsoft/login?role=player|author`：未启用或配置不完整返回 503；否则生成一次性 `state` 与 PKCE `code_verifier`，state 仅存 SHA-256（10 分钟 TTL），设置 HttpOnly / SameSite=Lax / Path=/api/auth/microsoft 的 state Cookie（https 回调自动 Secure），302 到 Microsoft 授权端点。
-- 固定回调 `GET /api/auth/microsoft/callback`：校验 state Cookie（常量时间）与数据库记录，先消费记录；请求 Microsoft token（附 `code_verifier`，仅当管理员配置可选 Secret 时才附解密后的 `client_secret`）→ Xbox Live `user/authenticate`（`d=<MS token>`）→ XSTS `xsts/authorize`（`https://xsts.auth.xboxlive.com/xsts/authorize`，RelyingParty `rp://api.minecraftservices.com/`，RETAIL）→ `login_with_xbox` → `GET /minecraft/profile`。
-- 成功后只以正版 UUID、玩家名、验证时间入库；Microsoft/Xbox/XSTS/Minecraft token 仅内存使用，不写库/日志/响应。
-- 账号规则：
-  - 按 `minecraft_uuid + minecraft_verified_at IS NOT NULL` 复用账号；仅一个已验证账号可占用某 UUID（部分唯一索引）。
-  - 新账号 `minecraft_uuid` = profile UUID 规范化小写带连字符；`minecraft_name` = 官方玩家名；`minecraft_verified_at` = UTC 当前时间；`username` = 玩家名小写（冲突追加 UUID 短后缀，不接管旧账号）；`role` 取发起时 `player|author`，默认 player；作者审批遵循 `auto_approve_authors`（默认 false → pending）。
-  - 已存在账号角色不被后续 `role` 参数改变；玩家名变更时刷新 `minecraft_name`。
-  - 历史 `UPLOAD_DIR` 裸文件名时代或手填 UUID 的账号 `minecraft_verified_at=NULL`，不会被自动标记已验证；可按原密码登录控制台，但不能使用 `/models/mine` 或作为被授权玩家下载。
-  - `authorizations.user_id` 只关联已验证账号；按 UUID 的未关联预授权在新验证账号创建/登录时回填。
-- 回调成功不把 JWT 放入 URL：创建一次性 HttpOnly Cookie `yes_oauth_login` 的一次性兑换码（120 秒，只存 SHA-256），302 `/admin/?oauth=success`；前端 `POST /api/auth/microsoft/exchange` 消费兑换码（单次、删除后提交）换取应用 JWT。
-- 失败统一 302 `/admin/?oauth_error=<code>`，不向浏览器透传原始 provider 描述；代码含 `oauth_not_configured, oauth_config_error, oauth_state_invalid, oauth_denied, oauth_callback_error, oauth_token_exchange_failed, oauth_service_unavailable, xbox_no_account, xbox_banned, xbox_region_unavailable, xbox_parental_restricted, xbox_child_account, xbox_auth_failed, xsts_auth_failed, xbox_service_unavailable, minecraft_app_not_approved, minecraft_no_profile, minecraft_auth_failed, minecraft_service_unavailable, minecraft_profile_invalid, author_pending, oauth_internal_error` 等。
-- XSTS `XErr` 映射：2148916227 封禁；2148916233 无 Xbox 档案；2148916235 地区不可用；2148916236/2148916237 成人验证/家长同意；2148916238 未成年需 Microsoft Family；其余 `xsts_auth_failed`。`login_with_xbox` 403 → `minecraft_app_not_approved`。
-- 公开状态 `GET /api/auth/microsoft/status` 只返回 `{enabled: bool}`；`enabled = microsoft_oauth_enabled && Client ID/Tenant/Redirect URI 齐全`。
+- 授权码流 + PKCE（`S256`），scope 固定 `XboxLive.signin`，不请求 `offline_access`，不保存 refresh token；不请求 secret 默认不附 `client_secret`。
+- 发起 `/api/auth/microsoft/login?role=player|author`；固定回调 `/api/auth/microsoft/callback`；一次性 state（数据库只存 SHA-256，10 分钟 TTL，HttpOnly / SameSite=Lax Cookie）；PKCE verifier 仅存数据库；完整 Microsoft → Xbox Live → XSTS → Minecraft Services → profile 链。
+- 成功后只以正版 UUID、玩家名、验证时间入库；下游 token 仅内存使用，不写库 / 日志 / 响应；返回路径不把 JWT 放 URL：一次性 HttpOnly 登录兑换码（120 秒，只存 SHA-256）+ `POST /api/auth/microsoft/exchange`。
+- 已验证账号按 UUID 复用；新账号 `username` 冲突追加 UUID 短后缀，不接管旧账号；角色取首次发起值，已有账号角色不变；作者遵循 `auto_approve_authors`；`minecraft_verified_at=NULL` 的历史手填账号不会被升级为已验证，仍可按原密码登录控制台，但不能使用 `/models/mine` 或作为被授权玩家下载。
+- 未关联预授权在 OAuth 创建 / 登录已验证账号时按 UUID 回填 `user_id`；本次同时把该 UUID 的未关联站内通知回填到账号。
+- 已删除 / 禁用账号的 Microsoft 登录返回 `oauth_error=account_disabled`（前端有中文提示），不会绕过禁用状态。
+- 错误码、XSTS XErr 映射、Secret Fernet 加密 / 掩码 / 不回显 / 不写日志、`GET /api/auth/microsoft/status` 只返回 `{enabled}` 等均保持上一轮实现不变。
 
 ## 4. 系统设置（仅管理员）
 
 - `GET /api/admin/settings`、`PUT/PATCH /api/admin/settings`：管理员 JWT；部分更新，未提交字段保持不变；未知字段（如 `database_url`）422。
-- 读取响应字段：`auto_approve_authors, microsoft_oauth_enabled, microsoft_client_id, microsoft_tenant_id, microsoft_redirect_uri, microsoft_has_client_secret, microsoft_oauth_ready, storage_root, storage_root_effective, storage_available_bytes, storage_used_bytes, storage_legacy_file_count`。永不返回 Secret 明文或密文。
+- 读取响应字段：`auto_approve_authors, microsoft_oauth_enabled, microsoft_client_id, microsoft_tenant_id, microsoft_redirect_uri, microsoft_has_client_secret, microsoft_oauth_ready, storage_root, storage_root_effective, storage_available_bytes, storage_used_bytes, storage_legacy_file_count`，以及本次新增：
+  - `max_model_upload_bytes`（生效值，未保存时取部署设置，默认 `20*1024*1024`）
+  - `max_cover_upload_bytes`（生效值，默认 `5*1024*1024`）
+  - `model_version_retention_mode`：`count`（默认）或 `days`
+  - `model_version_retention_count`：默认 3
+  - `model_version_retention_days`：默认 30
+- 可写的新配置字段及校验：`max_model_upload_bytes` 1..2GiB、`max_cover_upload_bytes` 1..100MiB、`model_version_retention_mode` 只能是 `count|days`、`model_version_retention_count` 0..100、`model_version_retention_days` 0..3650；非法值 422。未提交时保持原值 / 默认值。
+- 永不返回 OAuth Client Secret 明文或密文；Microsoft OAuth / 存储字段与规则保持上一轮实现不变。
 
 ### 4.1 Microsoft OAuth 配置（数据库 `system_settings`）
 
-| 字段 | 规则 / 默认 |
-| --- | --- |
-| `microsoft_oauth_enabled` | 布尔，默认 `false`；仅三项必填齐全时允许启用 |
-| `microsoft_client_id` | Azure Application (client) ID，GUID，规范化为小写带连字符；默认空 |
-| `microsoft_tenant_id` | `consumers` / `organizations` / `common` / 租户 GUID；默认空。Minecraft Java 实际为个人微软账号，推荐 `consumers` |
-| `microsoft_redirect_uri` | 绝对 http/https，路径必须严格 `/api/auth/microsoft/callback`；仅 localhost/127.0.0.1/::1 可 http，其他必须 https；≤256 字符，无查询/片段/用户信息；默认空。必须与 Azure 注册逐字符一致 |
-| 可选 `microsoft_client_secret`（只写） | 机密 Web 客户端可填；纯 PKCE 公开客户端不填且请求不带该字段；Fernet 加密存 `microsoft_client_secret_encrypted`，界面 password 掩码不回显，API 仅 `microsoft_has_client_secret`，日志不记录；空且未勾选清除时保持；`microsoft_clear_client_secret=true` 清除 |
-
-代码、`.env`、`.env.example` 均不包含任何真实或默认的 Client ID / Tenant ID / Redirect URI / Client Secret。配置实时读取，保存立即生效无需重启。Redis/内存缓存不存在。
+沿用上一轮：`microsoft_oauth_enabled` 默认 false；`microsoft_client_id` GUID 小写带连字符；`microsoft_tenant_id` 为 `consumers|organizations|common|租户GUID`；`microsoft_redirect_uri` 绝对地址、路径严格 `/api/auth/microsoft/callback`、仅 loopback 可 http 其他必须 https；可选 `microsoft_client_secret` 只写、Fernet 加密存 `microsoft_client_secret_encrypted`、`microsoft_clear_client_secret=true` 清除；保存立即生效；代码 / `.env` / `.env.example` 均无真实或默认凭据。
 
 ### 4.2 存储设置与迁移
 
-- `storage_root`：默认 `./storage`，相对 `backend/` 解析；保存为规范化绝对路径。固定子目录 `models/`（.ysm 模型）、`covers/`（封面预留，无业务）、`tmp/`（临时下载/迁移）。
-- 保存校验：去空白；拒绝控制字符/NUL、`~`、任何 `..`；拒绝文件系统/磁盘根；Windows 关键目录（Windows、Program Files、Program Files (x86)、ProgramData、Boot、Recovery、System Volume Information、$Recycle.Bin 及其子目录）；POSIX 关键目录（/etc /bin /sbin /usr /boot /dev /proc /sys /lib /lib64 /run /root 等）；用户主目录本身、`.ssh`、`.gnupg`；`backend/` 本身、`backend/app`（含 Web 静态 `app/static`）、`backend/.venv`。自动创建；已存在非目录/父路径为文件/冲突固定子目录/符号链接重定向/不可写均 422 且当前配置不变。保存对根目录与每个固定子目录做写入/fsync/删除探测。
-- `models.local_path`：上传模型为相对 `storage_root` 的 POSIX 风格路径 `models/<32位小写uuidhex><安全扩展名>`，绝不保存绝对路径；外链模型 `NULL`。旧版 `UPLOAD_DIR` 裸文件名在迁移前兼容读取，不计入新根目录用量。
-- 更改 `storage_root` 到不同目录：
-  - DB 无 `source_type=upload` 模型 → 校验后直接保存。
-  - 已有上传模型 → `PUT/PATCH /api/admin/settings` 返回 409，`detail.code="storage_migration_required"`，附 `current_root,target_root,file_count,total_bytes`；旧配置、旧文件不动。
-- `POST /api/admin/storage/migrate`（管理员 JWT，`{storage_root?}`；省略目标表示迁移旧版文件到当前生效根目录）：
-  1. 只迁移 `source_type=upload` 模型；外链模型完全不动。
-  2. 预检源文件存在、目标同名文件必须已与数据库 SHA-256/字节数一致（否则拒绝覆盖）、目标可用空间足够。
-  3. 复制到 `<target>/tmp/migrate-*` 并计算/校验 SHA-256 与大小，重新读取已写入临时文件校验后原子移动到目标；失败清理临时目录。
-  4. 单事务更新所有上传模型 `local_path`（旧 `abc.ysm` → `models/abc.ysm`）与 `storage_root` 后提交切换。
-  5. 预检/复制/校验/DB 提交失败：回滚数据库、保留旧配置与旧文件；已完整复制到目标且校验通过的文件可保留供幂等重试复用。
-  6. 成功不删除旧目录副本（保留备份）；后续删除模型只删当前生效根目录文件。
-- 响应 `previous_root,new_root,files_total,files_copied,files_reused,legacy_migrated,bytes_copied,old_files_retained,message`。
-- 独立脚本 `backend/scripts/migrate_storage.py [--target DIR]` 使用同一服务；无 `--target` 迁移旧版文件到当前生效根目录。
-- `.gitignore` 排除 `storage/`、`uploads/`、`backend/data/`、数据库、模型、日志、`.env` 等运行数据。
+保持上一轮实现不变：`storage_root` 默认 `./storage`（相对 `backend/`），保存规范化绝对路径；路径校验拒绝控制字符 / `..` / 根目录 / 系统关键目录 / 应用源码 / `.venv` 等；固定子目录 `models/ covers/ tmp/`；保存做可写探测。更改目录且已有上传模型时返回 `409 storage_migration_required`；`POST /api/admin/storage/migrate` 与 `scripts/migrate_storage.py` 复制 → 校验 SHA-256/大小 → 单事务更新 `local_path` 与 `storage_root`，失败回滚、保留旧配置与旧文件；成功后旧目录副本保留。`covers/` 这次开始用于封面业务；`tmp/` 仍为预留。
 
-## 5. 模型、授权、下载、查询与 API Key
+## 5. 模型、上传、封面、版本、授权、市场与通知
 
-- `POST /api/models`（author/admin）：JSON `{name,url,sha256_hash?,file_size?}` 登记外链；sha/size 同时提供则不抓取；缺任一则流式 GET（最多 5 重定向、仅 http/https、超时、大小上限）计算并校验；失败/不一致 422。
-- `POST /api/models/upload`（author/admin）：multipart `name,file`；写到当前 `<storage_root>/models` 随机名；自动 SHA-256/大小；空 400、超限 413、非法名称 422；失败清理临时文件与记录。
-- `GET /api/models`（author/admin）：作者仅自己的，管理员全部，按 id 倒序。`GET/DELETE /api/models/{id}`：所有者或管理员；删除级联授权并删当前存储文件。
-- `POST/GET /api/models/{id}/authorizations`、`DELETE /api/models/{id}/authorizations/{aid}`：模型所有者/admin；输入 `minecraft_uuid`（兼容 `player_uuid`），规范化；重复 409。
-- `GET /api/models/mine`：任意已认证但必须 `minecraft_verified=true` 的账号；返回 `id,name,source_type,download_url,sha256_hash,file_size` 数组，按 id 升序；不切换当前模型。
-- `GET /api/models/{id}/download`：管理员/模型作者/已验证且获授权玩家；上传返回附件 `application/octet-stream`，外链 307 到保存 URL；未登录 401、未授权 403、缺失 404。
-- `GET /api/users/lookup/{minecraft_uuid}`：仅请求头 `X-API-Key`；返回 `{uuid, models:[{id,name}]}` 全部授权模型；缺少/错误/禁用 401，UUID 非法 422。
-- API Key：管理员 `GET/POST /api/admin/api-keys`、`PATCH /api/admin/api-keys/{id}` `{enabled}`；创建响应一次性返回 `api_key`（`ysm_` + 256bit 随机），数据库只存 SHA-256 `key_hash` 与展示 `prefix`。
-- 管理员用户：`GET /api/admin/users?role=&status=`；`POST /api/admin/users/{id}/approve` 作者 pending→active（幂等，非作者 400）；`POST .../reject` 仅待审批作者（204，否则 409）。
-- 其它：`GET /api/health`、`/docs`、`/redoc`、`/openapi.json`、`/admin/` 静态控制台、`/` → `/admin/`。
+### 5.1 上传限制与文件校验（本次新增）
+
+- **模型文件仅允许 `.ysm`**（大小写不敏感）；multipart 上传缺少 / 非法 `is_public` 返回 422。
+- 上传先写 `models/<uuid32>.ysm.part` 流式接收并计算 SHA-256 / 大小，**检查 YSGP 文件头后再原子改名**；绝不在磁盘上使用作者原文件名，随机 32 位 hex 文件名。
+  - 接受 YSGP v1 / v2：偏移 0 `YSGP` 魔数 + 4 字节大端 crypto version（1/2），至少 24 字节。
+  - 接受 YSGP v3：UTF-8 BOM + `YSGP` 文本头，必须包含 `<format>N` 与 `<crypto>3`，NUL 后 4 字节小端 crypto version = 3，文件还需有 64 字节尾部校验 / 密钥区。
+  - 伪装 ZIP / 文本 / 错误版本 / 仅改扩展名均返回 **422**；只做文件头 / 基础结构预检，不尝试解密、执行或反序列化模型。
+- 超过 `max_model_upload_bytes` 返回 **413**；空文件 400；失败清理 `.part` 与数据库记录；上传文件名路径穿越（如 `../../evil.ysm`）也不会落盘到受控目录外。
+- 外链 URL 模型无法在服务端强制校验后缀 / 文件头 / 实际大小；仍可在缺少哈希或大小时流式读取外链计算（上限使用模型上限，超限仍 422），客户端阶段再校验后缀 / 大小 / 哈希。
+- 封面：每模型单张，允许 `jpg/jpeg/png/webp`，检查文件头魔数并与扩展名匹配（PNG/JPEG/WebP），保存到 `covers/<uuid>.<ext>`，默认最大 5MB（可配置，超限 413），空 400，非法 422。替换封面会删除旧文件，删除封面恢复占位图 `/admin/cover-placeholder.svg`。`GET /api/models/{id}/cover` 对公开且 active 的模型匿名可读，私有模型需所有者 / 管理员 Bearer；无封面返回 SVG 占位图。
+
+### 5.2 模型字段与创建
+
+- 字段：`name, description（简介，最长 5000 字符）, version（可填，缺省 / 空白保存为“未标注”）, is_public（必填：true 公开 / false 不公开）, cover_image_path（单张封面，NULL 为无图）, created_at, updated_at`。旧数据迁移后 `is_public=false`（不会因升级突然公开）、`version="未标注"`、`description=""`、`updated_at=created_at`。
+- `POST /api/models`（author/admin，JSON）：`{name,url,description?,version?,is_public,sha256_hash?,file_size?}`；外链缺哈希或大小且服务器未禁用远程哈希时后端流式 GET（最多 5 重定向、仅 http/https、超时、大小上限）计算并校验；同时提供则跳过抓取；失败 / 不一致 422。
+- `POST /api/models/upload`（author/admin，multipart）：`name,is_public,file` 必填，`description,version` 可选；服务端随机名、校验 `.ysm` 文件头、流式 SHA-256 / 大小，落盘当前 `storage_root/models/`。
+- 公开模型进入 `/api/market/*`；不公开模型不进入市场，只能由作者 / 管理员按 UUID 授权（或 admin 操作）。
+
+### 5.3 模型查询 / 更新 / 版本
+
+- 管理列表 `GET /api/models`（author 仅自己的，admin 全部，按 id 倒序）：排除 `deleted/purged`，保留 `active/taken_down/pending_delete` 供管理；响应在旧字段外增加 `author_name, description, version, is_public, cover_image_path, cover_image_url, status, delete_after, purge_after, updated_at, authorization_count` 等（有效授权数）。
+- `GET /api/models/{id}`（owner/admin）同样排除已删除 / 已清理。
+- `PATCH /api/models/{id}`（owner/admin，JSON）：更新 `name, description, version, is_public` 元数据；提供 `url`（兼容 `download_url`）则更新外链并重新计算（或接受手动 `sha256_hash`+`file_size`）`sha256_hash,file_size,updated_at`，可切换为外链来源；`url` 未提供时不能单独更新哈希 / 大小（422）。仅元数据变化不新增版本；内容变化新增当前版本快照。
+- 取消公开（`is_public true→false`）**必须**提供 `unpublish_authorization_action`：`keep` 保留已有授权 / `revoke` 撤销已有授权；缺省 422。撤销可配 `unpublish_revoke_mode=immediate|buffer`（默认 immediate，buffer 即 7 天缓冲）；通知受影响用户。
+- `POST /api/models/{id}/file`（owner/admin，multipart）：重新上传 `.ysm` 文件；可选 `name,description,version,is_public,unpublish_authorization_action,unpublish_revoke_mode`；自动重算 `sha256_hash,file_size,updated_at`，可切换来源为上传；支持公开→不公开的选择校验；失败清理新文件与记录。
+- 版本：每次内容更新（外链更新 / 重新上传 / URL↔上传切换）新增一条 `model_versions` 当前快照；旧版本 `is_current=false`。**版本记录永久保留**；旧版本文件按后台策略清理，只标记 `file_deleted_at`，记录仍可查：
+  - `count` 模式：保留最近 `count` 个旧版本文件（默认 3；当前版本文件不计入）；
+  - `days` 模式：保留最近 `days` 天内的旧版本文件（默认 30；0 表示不保留旧文件）；
+  - 清理在每次内容更新后执行，也在定时清理 / 管理员手动清理时执行；URL 版本没有本地文件，只保留历史记录。
+- `GET /api/models/{id}/versions`（owner/admin）：返回 `id,model_id,name,description,version,source_type,download_url,sha256_hash,file_size,is_public,is_current,file_available,file_deleted_at,created_at`，按 id 倒序。
+- `GET /api/models/{id}/versions/{version_id}/download`（owner/admin）：已清理 / 缺失返回 404；外链旧版本 307 到其旧 URL；上传旧版本返回 `application/octet-stream` 附件。
+- 失败清理：上传封面对应文件夹 / 模型文件；任何校验 / 存储失败不会留下 `.part` 或数据库记录；授权可见性以状态 + 时间判断，不等后台清理。
+
+### 5.4 授权、取消授权与模型删除（软删除 / 7 天缓冲）
+
+- `POST /api/models/{id}/authorizations`（owner/admin）：输入 `minecraft_uuid`（兼容 `player_uuid`），规范化；有效授权重复 409；被撤销的旧授权重新授予会复用同一行（保留唯一约束 / 审计）并恢复 active，产生 `authorization_granted` 通知；仅关联已验证账号的 `user_id`；未注册 UUID 可预授权，之后 OAuth 验证账号创建 / 登录时回填。
+- `GET /api/models/{id}/authorizations`（owner/admin）：返回全部授权行（含 `status: active|pending_revoke|revoked`、`revoke_after, revoked_at`），可看到缓冲与撤销记录。
+- `DELETE /api/models/{id}/authorizations/{aid}?mode=immediate|buffer`（owner/admin，默认 immediate）：
+  - `immediate`：立即 `status=revoked`、`revoked_at=now`、`purge_after=now+7d`；立即从 `/mine`、lookup、下载失效；通知 `authorization_revoked`；
+  - `buffer`：`status=pending_revoke`、`revoke_after=now+7d`、`purge_after=now+7d`；**缓冲期内仍有效**（`/mine`、lookup、下载仍可用）；通知 `authorization_revoke_scheduled`；再次撤销 409；只有有效撤销记录可再次 DELETE（已撤销返回 404）。
+- `POST /api/models/{id}/authorizations/{aid}/cancel-revoke`（owner/admin）：仅 `pending_revoke` 且未到期可取消 → active，清空缓冲时间，通知 `authorization_revoke_cancelled`；过期 / 状态不符 409。
+- 有效授权判定：`status=active`，或 `status=pending_revoke` 且 `revoke_after > now`。`pending_revoke` 到期后即使清理任务未跑，也已不被视为有效授权。
+- `DELETE /api/models/{id}?mode=immediate|buffer`（owner/admin，默认 immediate）：**软删除，不立即物理删除**，状态标记 + 通知 + 7 天清理宽限。
+  - `immediate`：`status=deleted`、`deleted_at=now`、`purge_after=now+7d`；所有有效授权立即 revoked；模型立即从管理可见列表 / `/mine` / 市场 / 下载消失（GET 返回 404）；通知 `model_deleted`；
+  - `buffer`：`status=pending_delete`、`delete_after=now+7d`、`purge_after=now+7d`；缓冲期内原有有效授权仍可访问、`/mine` 仍可见，但市场隐藏且不可自助领取；通知 `model_delete_scheduled`；缓冲期内再次删除 409；`POST /api/models/{id}/cancel-delete` 可取消（未过期）→ status active，通知 `model_delete_cancelled`。
+  - 清理：`status=deleted` 且 `purge_after<=now` 时删除模型上传文件（当前 + 所有版本 + 封面），版本记录永久保留（`file_deleted_at` 置位）；模型行保留为 `status=purged` + `purged_at` 墓碑，不删除审计 / 版本记录。缓冲到期由清理任务推进为 deleted 并清理。
+  - `GET /api/models/{id}` 对 deleted/purged 返回 404；历史记录仍可由管理员队列 / 通知查询。
+- 授权记录清理：`revoked` 且 `purge_after<=now` 时标记 `purged_at`（墓碑行保留供审计；不再可用于访问，重新授权复用该行）。缓冲到期撤销时 `purge_after` 重新设为到期后 7 天。
+- 后台定时清理：应用 lifespan 启动 `cleanup_loop`，默认每 300 秒（`CLEANUP_INTERVAL_SECONDS` 可调，`CLEANUP_BACKGROUND_ENABLED=false` 可关）执行一次 `run_cleanup`；管理员也可 `POST /api/admin/cleanup/run` 手动触发。清理做：到期的缓冲撤销 / 缓冲删除、已删除模型文件清理、已撤销授权 purge 标记、旧版本文件保留策略。测试中通过把时间字段调到过去后调用清理接口验证。
+- 通知类型：授权类 `authorization_granted / authorization_revoke_scheduled / authorization_revoked / authorization_revoke_cancelled`；模型类 `model_delete_scheduled / model_deleted / model_delete_cancelled / model_taken_down / model_restored / model_transferred / model_transferred_away` 等。
+
+### 5.5 公开模型市场（新增）
+
+- 仅 `is_public=true` 且 `status=active` 的模型进入市场；`pending_delete / taken_down / private / deleted / purged` 均不可见。
+- `GET /api/market/models?q=&page=1&page_size=12&sort=updated|newest|name`（匿名可访问）：返回 `{items,total,page,page_size,pages}`；`q` 模糊搜索名称 / 简介 / 版本 / 作者显示名（大小写不敏感，转义 `% _`），`page_size` 1..50；卡片字段 `id,name,description,version,author_name,cover_url,file_size,source_type,sha256_hash,is_public,created_at,updated_at`。
+- `GET /api/market/models/{id}`（匿名）：公开且 active 的详情；私有 / 已下架 / 不存在 404（不泄露）。
+- `POST /api/market/models/{id}/claim`（Bearer）：要求当前账号 **`minecraft_verified=true` 且有已验证的 `minecraft_uuid`**（未验证 403，未登录 401）；对公开 active 模型直接创建 / 复用当前 UUID 的授权（无需作者审批），返回 `{authorization, already_authorized}`；已 active 授权幂等返回 `already_authorized=true`；`pending_revoke` / `revoked` 旧行重新激活；私有 / 不存在 404；写 `authorization_granted` 通知。
+- 取消公开选择见 5.3；保留的已有授权在模型变私有后仍然有效（`/mine` 与下载可用），只是不在市场展示。
+- `GET /api/models/{id}/cover` 是市场封面来源；无封面用 `/admin/cover-placeholder.svg` 占位图。
+
+### 5.6 站内通知（新增）
+
+- 表 `notifications`：`id,user_id(player),player_uuid,type,title,message,model_id,authorization_id,created_at,read_at`。事件写入与业务同一事务；`user_id` 优先按已关联账号，未关联时按 UUID 记录，等 OAuth 验证账号绑定后可见；OAuth 登录时把该 UUID 未关联通知回填 `user_id`。
+- 用户接口（Bearer）：
+  - `GET /api/notifications?unread_only=&limit=1..100&offset=` → `{items,total,unread_count}`；字段 `id,type,title,message,model_id,authorization_id,created_at,read_at,is_read`；
+  - `GET /api/notifications/unread-count` → `{unread_count}`；
+  - `POST /api/notifications/{id}/read` → 标记已读（仅本人 / 本人已验证 UUID 的通知可见，否则 404）；
+  - `POST /api/notifications/read-all` → `{updated}`。
+- 触发事件：授权授予 / 自助领取、取消授权（立即 / 7 天缓冲开始 / 到期 / 取消）、删除模型（立即 / 缓冲开始 / 到期 / 取消）、取消公开时撤销授权（走同一授权通知）、管理员下架 / 恢复、转移作者。
+- 列表查询对已验证账号同时匹配 `user_id` 与 `player_uuid`，因此预授权未关联账号时产生的通知登录后可见。
+
+### 5.7 受控下载与查询
+
+- `GET /api/models/mine`：任意已认证且 `minecraft_verified=true` 账号；仅有效授权 + 模型可访问（active / taken_down，或 pending_delete 未到期）；返回**仍保持阶段一精确字段** `id,name,source_type,download_url,sha256_hash,file_size` 数组，按 id 升序；不切换当前模型。
+- `GET /api/models/{id}/download`：管理员 / 模型作者 / 已验证且有效授权玩家可下载；模型 deleted/purged 404，pending_delete 已到期 / 授权已失效 403；上传返回附件 `application/octet-stream`，外链 307 到保存 URL；未登录 401、未授权 403、文件缺失 404。
+- `GET /api/users/lookup/{minecraft_uuid}`：仅 `X-API-Key`；只返回**有效授权**且**模型未删除 / 未过期**的 `{id,name}`；缺少 / 错误 / 禁用 Key 401，UUID 非法 422（响应字段仍只有 `uuid, models:[{id,name}]`）。
+- API Key、管理员作者审批接口（`/api/admin/users/{id}/approve|reject`）、`/api/admin/api-keys` 等上一轮接口保持兼容。
+
+### 5.8 管理员新增管理接口（全部管理员 JWT）
+
+- 用户 / 作者：
+  - `GET /api/admin/users?role=&status=active|pending|disabled|deleted&q=&include_deleted=` → `AdminUserOut[]`：`id,username,minecraft_uuid,minecraft_name,minecraft_verified,role,status,created_at,deleted_at,model_count,total_model_count,authorized_models[{id,model_id,model_name,status,created_at,revoke_after}]`；默认排除软删除（`status=deleted` 或 `include_deleted=true` 可查）；
+  - `PATCH /api/admin/users/{id}` `{role?,status?:active|disabled,minecraft_name?}`：修改角色 / 状态 / 玩家名；不能禁用 / 降级最后一个 active 管理员（409 `detail.code=last_admin`）；可处理作者审批（status active）；
+  - `POST /api/admin/users/{id}/reset-password` `{new_password?}`：缺省生成一次临时强密码（`ResetPasswordOut{user_id,username,temporary_password}`，响应 `Cache-Control: no-store`，不写日志）；新密码 8..72 UTF-8 字节；旧密码立即失效；
+  - `DELETE /api/admin/users/{id}`：**软删除**（`deleted_at=now,status=deleted`，行保留）；不能删除最后一个管理员（409 `last_admin`）；作者仍有 `active/pending_delete` 模型时 409 `author_has_models`（要求先转移或下架）；被删账号登录 / 令牌立即拒绝；
+  - `GET /api/admin/users/{id}/authorizations`：该用户（按 `user_id` 或已验证 UUID）全部授权历史（含状态 / 缓冲时间）；
+  - 兼容原有 `POST .../approve`、`POST .../reject`（拒绝待审批作者仍删除该 pending 行）。
+- 模型：
+  - `GET /api/admin/models?status=&is_public=&q=&page=&page_size=` → `{items,total,page,page_size,pages}` 的 `AdminModelOut`（ModelOut 字段 + `author_username,author_deleted,total_authorization_count`）；默认排除 `purged`；
+  - `GET /api/admin/models/{id}`：管理员详情（含 deleted / purged 墓碑）；`DELETE /api/admin/models/{id}?mode=` 同软删除；`POST .../cancel-delete`；
+  - `POST /api/admin/models/{id}/transfer` `{author_id}`：目标必须是 active、未删除的 author 或 admin；写转移通知；
+  - `POST /api/admin/models/{id}/takedown` `{revoke_authorizations?:bool=false, revoke_mode?:immediate|buffer}`：`status=taken_down`、`is_public=false`；下架后作者不能自行重新公开（PATCH 409 `model_taken_down`），可选立即 / 缓冲撤销全部有效授权；写 `model_taken_down` 通知；
+  - `POST /api/admin/models/{id}/restore-takedown`：恢复为 active（仍保持不公开，需再次编辑公开状态）。
+- 授权：`DELETE /api/admin/authorizations/{authorization_id}?mode=`（管理员可直接撤销任意模型授权）、`POST /api/admin/authorizations/{authorization_id}/cancel-revoke`。
+- 队列 / 通知 / 清理：
+  - `GET /api/admin/queues`：`pending_model_deletions, pending_authorization_revocations, awaiting_purge_models, awaiting_purge_authorizations, history`（每项 `kind,id,model_id,model_name,target,status,execute_after,purge_after,created_at,mode`；待执行项可按缓冲到期时间取消）；
+  - `POST /api/admin/cleanup/run`：手动执行到期清理，返回 `{authorizations_revoked,models_deleted,models_purged,authorizations_purged,version_files_deleted}`；
+  - `GET /api/admin/notifications?user_id=&type=&limit=1..500&offset=`：`{items,total}`，含 `username,player_uuid,user_id` 等通知记录。
+- 管理员可继续使用 `PATCH /api/models/{id}`、`POST /api/models/{id}/file|cover` 编辑任意模型（`_ensure_owner_or_admin` 允许 admin）。
 
 ## 6. 数据库实际结构
 
 | 表 | 字段与约束 |
 | --- | --- |
-| `users` | `id, username(unique), password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, role, status, created_at`；部分唯一索引 `uq_users_verified_minecraft_uuid(minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL` |
-| `models` | `id, author_id(FK users RESTRICT), name, source_type(url/upload), download_url, local_path, sha256_hash, file_size, created_at` |
-| `authorizations` | `id, model_id(FK CASCADE), player_uuid, user_id(FK SET NULL), created_at`；唯一 `(model_id,player_uuid)` |
-| `system_settings` | `key(PK), value`；默认键见第 4 节 |
-| `api_keys` | `id, name, key_hash(unique), prefix, enabled, created_at`；无明文列 |
-| `oauth_states` | `state_hash(PK), code_verifier, role, client_id, tenant_id, redirect_uri, created_at, expires_at`；一次性消费、过期清理 |
-| `oauth_login_codes` | `code_hash(PK), user_id(FK CASCADE), created_at, expires_at`；一次性消费 |
+| `users` | `id, username(unique), password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, role, status, created_at, deleted_at`；状态可为 `active/pending/disabled/deleted`；部分唯一索引 `uq_users_verified_minecraft_uuid(minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL` |
+| `models` | `id, author_id(FK users RESTRICT), name, source_type(url/upload), download_url, local_path, sha256_hash, file_size, created_at, updated_at, description, version, is_public, cover_image_path, status, delete_after, deleted_at, purge_after, purged_at, deleted_by_id, delete_reason`；`status`：`active/taken_down/pending_delete/deleted/purged`；`local_path` 为相对 `storage_root` 的 `models/<32hex>.ysm`，封面为 `covers/<uuid>.<ext>`；旧版 `local_path` 裸文件名迁移前兼容 |
+| `authorizations` | `id, model_id(FK CASCADE), player_uuid, user_id(FK SET NULL), created_at, status(active/pending_revoke/revoked), revoke_after, revoked_at, purge_after, purged_at, revoked_by_id`；唯一 `(model_id,player_uuid)`；撤销 / 清理保留墓碑行 |
+| `system_settings` | `key(PK), value`；默认键：`auto_approve_authors, microsoft_oauth_enabled, microsoft_client_id, microsoft_tenant_id, microsoft_redirect_uri, microsoft_client_secret_encrypted, storage_root`；增量键（管理员保存后出现）：`max_model_upload_bytes, max_cover_upload_bytes, model_version_retention_mode, model_version_retention_count, model_version_retention_days` |
+| `api_keys` | 同上一轮：`id, name, key_hash(unique), prefix, enabled, created_at`，无明文列 |
+| `oauth_states` | 同上一轮：`state_hash(PK), code_verifier, role, client_id, tenant_id, redirect_uri, created_at, expires_at` |
+| `oauth_login_codes` | 同上一轮：`code_hash(PK), user_id(FK CASCADE), created_at, expires_at` |
+| `model_versions`（新增） | `id, model_id(FK models CASCADE), name, description, version, source_type, download_url, local_path, sha256_hash, file_size, is_public, cover_image_path, is_current, file_deleted_at, created_at`；每次创建 / 内容更新记录快照，版本记录永不删除 |
+| `notifications`（新增） | `id, user_id(FK users SET NULL), player_uuid, type, title, message, model_id, authorization_id, created_at, read_at` |
 
-- `init_database()`：`create_all` + 对旧 `users` 增量 `ALTER TABLE ADD COLUMN minecraft_name / minecraft_verified_at` + `CREATE UNIQUE INDEX IF NOT EXISTS`；SQLite/PostgreSQL 支持，旧数据不删除，可重复执行。
+- `init_database()` 保持幂等：`create_all` + 对旧 `users` 增量加 `minecraft_name / minecraft_verified_at / deleted_at`；对旧 `models` 加增量列并回填 `updated_at=created_at, description='', version='未标注', is_public=false, status='active'`；对旧 `authorizations` 加状态 / 缓冲列并回填 `status='active'`；创建新表；显式补索引；为每个还没有版本记录的模型插入一条 `is_current=true` 当前版本快照。旧数据一行不删，Microsoft OAuth / 存储配置不变。
+- 独立迁移脚本 `backend/scripts/migrate_phase2.py`（可重复，支持 `--database-url`、`--cleanup`）：调用同一 `init_database` 并打印用户 / 模型 / 授权 / 版本 / 通知数量；不删数据。`scripts/migrate_storage.py` 继续用于存储目录迁移（本次仅过滤掉 deleted/purged 模型）。
 - 自动清理过期 OAuth state / 登录兑换码（发起登录时）。
 
 ## 7. Web 管理后台实际页面
 
-- 登录 / 注册页：账号密码登录（管理员/历史账号）+ 启用时的 Microsoft 登录按钮；注册 Tab 只有角色选择（player/author）与 Microsoft 按钮，无用户名/UUID/密码输入；未配置时按钮隐藏并提示。
-- 登录成功回到 `/admin/?oauth=success` 自动用 HttpOnly 一次性码换 JWT 并清地址栏参数；失败 `oauth_error` 映射中文提示；`oauth=author_pending` 为警告样式。
-- 侧栏：管理员（模型管理/作者审批/API Key/系统设置）、作者（我的模型）、玩家（我的授权只读）。
-- 模型管理：卡片列表、统计、登记弹窗（外链/上传）、授权管理弹窗（授予/撤销）、删除确认。
-- 作者审批：待审批卡片通过/拒绝、全部作者表、待审批徽标。
-- API Key：生成一次性明文提示、复制、关闭后只显示前缀、禁用/重新启用。
-- 系统设置：作者自动审批开关；Microsoft OAuth 配置组（GUID/Tenant/Redirect URI/可选 Secret 掩码/启用开关/状态与缺项提示/内联错误）；存储设置（当前生效路径、已用与可用空间、storage_root 输入、内联校验错误、迁移确认框列出旧/新路径与文件数、复制校验切换结果、旧版文件警告与一键迁移）。
+- 登录 / 注册页保持上一轮：账号密码 + 启用时的 Microsoft 按钮；注册只有角色选择 + Microsoft 按钮；OAuth 错误中文提示。
+- 侧栏 / 导航：
+  - 管理员：模型管理、公开市场、作者管理、用户管理、删除 / 撤销队列、通知记录、API Key、系统设置；
+  - 作者：模型市场、我的模型、消息通知；
+  - 玩家：模型市场、我的授权、消息通知（含未读徽标）。
+- 模型管理（作者 / 管理员）：模型卡片显示封面（私有封面用带 Bearer 的 blob 加载）、名称、作者、来源、版本、公开状态、状态（正常 / 已下架 / 删除缓冲）、大小、授权数、登记 / 更新时间、SHA-256；操作有更新模型、版本记录、授权管理、删除（弹窗选择立即执行 / 7 天缓冲）、取消删除缓冲；管理员额外有下架（选择保留 / 立即撤销 / 缓冲撤销授权）、恢复下架、转移作者。
+- 登记模型弹窗：名称、简介、版本（可空→未标注）、公开 / 不公开**必选**、来源外链 / 上传（`.ysm`，提示默认 20MB）、可选封面（jpg/png/webp，提示默认 5MB）。
+- 更新模型弹窗：名称、简介、版本、公开状态；内容更新可选“仅元数据 / 更新为外链（可填 SHA/size）/ 重新上传 .ysm”；取消公开时选择保留已有授权或撤销已有授权（立即 / 7 天缓冲）；可替换或移除封面。
+- 版本记录弹窗：当前 / 历史版本、版本标签、日期、大小、来源、简介、SHA-256、文件是否已被清理；可用下载旧版本（上传版）或打开旧外链。
+- 授权管理弹窗：按 UUID 授予、状态徽标、撤销（立即 / 7 天缓冲）、取消撤销缓冲、到期时间。
+- 公开市场：搜索框、排序（最近更新 / 最新上传 / 名称）、分页、卡片（封面 / 名称 / 作者 / 版本 / 大小 / 上传更新日期）、详情页（简介、大小、版本、日期、作者、封面、SHA-256、自助领取按钮；未验证账号提示先完成 Microsoft 验证）。
+- 消息通知：未读 / 已读列表、标为已读、全部已读、刷新；卡片 / 列表点击可查看详情。
+- 作者管理：待审批申请通过 / 拒绝；全部作者表含状态、已上传模型数量、修改（角色 / 状态 / 玩家名）、禁用 / 启用、删除（软删除，受未处理模型保护）。
+- 用户管理：用户名、UUID、UUID 验证徽标、已授权模型列表（逐条取消授权 / 取消撤销缓冲）、禁用 / 启用、重置密码（弹窗显示一次临时密码可复制）、修改、软删除。
+- 删除 / 撤销队列：待执行模型删除、待执行授权撤销（可取消）、等待清理的已删除模型 / 已撤销授权、历史、手动“立即执行到期清理”。
+- 管理员通知记录：时间、接收用户 / UUID、类型、标题与内容、已读 / 未读。
+- 系统设置：保留作者审批、Microsoft OAuth 配置组、存储设置；新增“上传限制与版本保留”组（模型最大 MB、封面最大 MB、保留策略 count/days、旧版本数量、旧版本天数，保存后立即生效）。
+- 玩家我的授权：卡片保留认证字段；可下载当前版本（上传走 Bearer blob 下载，外链打开原始 URL）。
 
 ## 8. 非功能与已知限制
 
-- 外部提供方端点固定官方 HTTPS 地址；Client Secret、token、授权码、PKCE verifier、state 原文不写日志。state 原文与登录兑换码原文只在浏览器 HttpOnly Cookie；数据库只存哈希。应用 JWT 存前端 localStorage（生产需 HTTPS/CSP）。
-- 真实微软 / Xbox / XSTS / Minecraft 线上认证本机未用真实 Azure 应用实测；由 `tests/test_microsoft_oauth.py` 的 MockTransport 精确模拟，真实部署须按 README 第 10 节注册 Azure 应用并申请 Minecraft API 访问审批（<https://aka.ms/mce-reviewappid>）；`consumers` 为 Minecraft Java 推荐租户值。
-- 外链自动哈希会由后端访问作者提交 URL，存在 SSRF 面；`REMOTE_HASH_ENABLED=false` 可关闭并要求手动哈希+大小；没有内网地址封禁。
-- 外链模型不代理内容，外链之后变化需客户端下载校验；上传无 MIME/扩展名白名单，下载强制 octet-stream。
-- 存储迁移同步执行，大文件可能慢；仅覆盖 DB 中 `source_type=upload` 的记录，不登记的孤立旧文件不自动搬家/删除；成功保留旧副本暂时占双份空间。`covers/`、`tmp/` 预留，无封面业务。
-- PostgreSQL 未实机集成测试；JWT 无服务端吊销列表（轮换 SECRET_KEY 可使全部失效）；`SECRET_KEY` 变更后原 OAuth Secret 密文无法解密需后台重填。
+- 外部提供方端点固定官方 HTTPS；Secret、token、授权码、PKCE verifier、state 原文不写日志；OAuth / JWT 存储位置与限制同上一轮。
+- 本次模型文件预检只校验 YSGP 文件头 / 基础结构，不验证内部加密完整性 / 摘要，也不解密或执行；恶意 YSM 文件可能通过头部检查，真正解密 / 渲染风险在客户端阶段处理。
+- 外链模型不代理内容；外链 URL 的后缀 / 文件头 / 实际大小 / 哈希校验留待客户端阶段；外链自动哈希仍存在 SSRF 面（`REMOTE_HASH_ENABLED=false` 可关闭并要求手动哈希+大小，无内网地址封禁）。
+- 上传没有 MIME / 扩展名白名单（模型已限制 `.ysm` + YSGP 头；封面限制 jpg/png/webp + 文件头魔数，但不重新编码 / 解压验证图片像素）；下载强制 `application/octet-stream`。
+- 存储迁移同步执行；仅覆盖 DB 中 `source_type=upload` 且未软删除的模型；未登记孤立旧文件不自动搬家 / 删除；成功保留旧副本暂时占双份空间；`covers/` 已用于封面；`tmp/` 仍预留。
+- 7 天缓冲 / 清理时间窗口当前为常量（`BUFFER_DAYS=7`、`PURGE_DAYS=7`），未做成后台配置项；清理间隔默认 300 秒，应用停机期间不会自动执行，重启后或管理员手动触发时补齐；测试通过调时间 + 手动接口验证。
+- 软删除 / 撤销为墓碑保留：`purged_at` 后仍保留模型 / 授权 / 版本审计行，不物理删库表行；模型文件 / 封面 / 旧版本文件在清理时物理删除。
+- PostgreSQL 未实机集成测试；JWT 无服务端吊销列表（轮换 SECRET_KEY 可使全部失效，禁用 / 删除账号的令牌每次请求重查账号状态即 403/401）；`SECRET_KEY` 变更后原 OAuth Secret 密文无法解密需后台重填。
+- 通知仅站内，不发送邮件 / 短信 / Webhook。
 
-## 9. 未开始路线图（不属于当前已实现功能）
+## 9. 未开始路线图与阶段二备注（本次不实现）
 
-- **阶段二**：Forge 1.20.1 仅客户端模组——登录/令牌、进入世界按 UUID 冷却同步、拉取 `/models/mine`、动态探测 YSM 模型目录、逐玩家隔离目录、下载进度、SHA-256 校验失败删除、完成后提示“模型已下载，可自行切换”，不自动切换。尚未创建任何代码。
-- **阶段三**：单人/局域网主机广播——先调研并确认真实 YSM 1.20.1 网络入口/数据包/命令，再实现独立 `YsmProtocolAdapter`；协议未确认前只输出接口与调研结论，禁止编造频道名或 payload。尚未开始。
-- **阶段四**：Spigot/Paper 1.20.1 正版服务器插件——`config.yml` 的 `api_base_url/api_key`、PlayerJoinEvent 取可信 UUID、`X-API-Key` 调 lookup、非空模型列表按已验证 YSM 协议下发；客户端独立服务器下禁用本地广播。尚未开始。
-- **公开市场**：未在任何已实现范围内，无设计定稿/代码/API/表。
+- **阶段二（Forge 1.20.1 仅客户端模组，未开始）**：登录 / 令牌、进入世界按 UUID 冷却同步、拉取 `/models/mine`、动态探测 YSM 模型目录、逐玩家隔离目录、下载进度、SHA-256 校验失败删除、完成后提示“模型已下载，可自行切换”，不自动切换。
+  - **客户端更新模型约定（写入文档，本阶段不实现）**：先下载临时文件 → 校验类型 / 大小 / SHA-256 → 成功再替换 → 失败保留旧模型 → 本地只留当前生效版 → 游戏运行中提示重启生效 → 撤销 / 删除只清平台管理目录，不碰玩家自己放的文件。
+- **阶段三（单人 / 局域网 YSM 广播，未开始）**：先调研真实验证 YSM 1.20.1 网络入口 / 数据包 / 命令，再实现独立 `YsmProtocolAdapter`；协议未确认前只输出接口与调研结论，禁止编造频道名或 payload。仍不存在 `ysm-adapter`。
+- **阶段四（Spigot/Paper 1.20.1 正版服务器插件，未开始）**：`config.yml` 的 `api_base_url/api_key`、PlayerJoinEvent 取可信 UUID、`X-API-Key` 调 lookup、非空模型列表按已验证 YSM 协议下发；客户端独立服务器下禁用本地广播。
+- 公开市场进入“业务市场”的支付 / 交易等：未实现。
 
 ## 10. 验收基线
 
-- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -m pytest -q`，当前 **63 passed**。
-- 真实进程历史验收：Uvicorn OAuth 20 项、Uvicorn 存储 34 项（复制旧库真实旧模型迁移）、无头 Chrome OAuth 22 项 + 存储 17 项均通过；详细边界见 `PROGRESS.md` 与 `README.md`。
+- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **78 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 新增 15 项增量测试；警告为依赖 / 测试短密钥提示，不是失败）。
+- 新增测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）。
+- 本次浏览器冒烟（headless Chrome 137 + CDP，临时数据）：管理员登录 → 模型卡片 / 编辑 / 版本 / 授权弹窗 → 市场列表与详情 → 用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面 → 退出 → 玩家登录 → 市场自助领取确认 → 我的授权下载按钮 → 通知页面；**25/25 通过，无 JS 异常 / console.error / Log error**。临时服务器与 Chrome 已关闭并清理临时数据。
+- 上一轮真实进程历史验收（OAuth 20 项、存储 34 项、无头 Chrome OAuth 22 项 + 存储 17 项）仍作为历史记录见 `PROGRESS.md` 与 `README.md`，本轮未重跑真实 Microsoft 线上认证（仍缺 Azure 凭据 / Minecraft API 审批）；OAuth 回归全部由 MockTransport 覆盖。

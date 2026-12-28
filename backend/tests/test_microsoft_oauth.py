@@ -26,7 +26,17 @@ from app.services.microsoft_auth import (
 )
 from app.services.oauth_config import get_microsoft_oauth_config
 from app.services.secret_box import decrypt_secret, encrypt_secret
-from support import AUTHOR_UUID, GHOST_UUID, PASSWORD, PLAYER1_UUID, bearer, login, login_token, upload_model
+from support import (
+    AUTHOR_UUID,
+    GHOST_UUID,
+    PASSWORD,
+    PLAYER1_UUID,
+    bearer,
+    login,
+    login_token,
+    upload_model,
+    ysm_bytes,
+)
 
 TEST_CLIENT_ID = "11111111-2222-4333-8444-555555555555"
 TEST_TENANT = "consumers"
@@ -640,7 +650,7 @@ def test_uuid_preauthorization_backfills_user_id_when_oauth_player_registers(app
     mine = client.get("/api/models/mine", headers=bearer(player_token))
     assert mine.status_code == 200 and [m["id"] for m in mine.json()] == [model_id]
     download = client.get(f"/api/models/{model_id}/download", headers=bearer(player_token))
-    assert download.status_code == 200 and download.content == b"pre-authorized-model-bytes"
+    assert download.status_code == 200 and download.content == ysm_bytes(b"pre-authorized-model-bytes")
 
 
 def test_legacy_unverified_account_cannot_read_mine_or_download_even_if_uuid_authorized(app, client, add_user):

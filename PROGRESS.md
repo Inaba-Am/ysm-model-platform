@@ -2,11 +2,76 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）。本次收尾只新增/更新交接文档并提交本地，不 push、不改写历史。
 
+## 0. 阶段一增量交接快照（本次完成，见 SPEC.md 最新版本）
+
+### 0.1 本次完成范围
+
+| 增量模块 | 状态 | 要点 |
+| --- | --- | --- |
+| 上传限制 / 文件头校验 | ✅ | 模型仅 `.ysm`，校验 YSGP v1/v2/v3 文件头防伪装；默认 20MB 后台可配置，超限 413；随机 ID 落盘 |
+| 封面 | ✅ | 单张 jpg/png/webp，文件头 + 扩展名匹配；默认 5MB 可配置；`covers/` 独立目录与接口；替换删旧；无图占位 SVG |
+| 模型字段 | ✅ | `description, version(缺省“未标注”), is_public(必填), cover_image_path, created_at, updated_at`；旧数据默认不公开 |
+| 公开市场 | ✅ | 匿名列表 / 详情 / 搜索 / 分页 / 排序；`/api/market/models/{id}/claim` 要求已验证 UUID，直接授权无需作者审批，幂等 |
+| 作者更新模型 / 版本 | ✅ | `PATCH /api/models/{id}`（元数据 + 外链）、`POST /api/models/{id}/file`（重新上传）；自动重算 sha256/size/updated_at；版本记录永久保留，旧文件按 count（默认3）或 days（默认30）策略清理，可后台配置 |
+| 取消公开选择 | ✅ | 公开→不公开必须 `unpublish_authorization_action=keep|revoke`，缺省 422；撤销可立即或 7 天缓冲 |
+| 取消授权 / 删除模型 | ✅ | `DELETE ...?mode=immediate|buffer` 软删除 / 缓冲；缓冲期内可取消（`cancel-delete` / `cancel-revoke`）；7 天到期由清理任务执行；立即撤权 / 删除但文件留到清理宽限 |
+| 站内通知 | ✅ | 表 + 用户接口（列表 / 未读数 / 单条已读 / 全部已读）；授权、删除、缓冲开始 / 到期 / 取消、下架、转移等事件写入；未关联 UUID 的通知在 OAuth 绑定后可见 |
+| 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
+| 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
+| 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
+| 自动化测试 | ✅ | 78 passed（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留并通过；新增 15 项增量测试） |
+| 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
+
+### 0.2 增量 API 速查
+
+- 市场（匿名）：`GET /api/market/models?q=&page=&page_size=&sort=updated|newest|name`、`GET /api/market/models/{id}`；领取（Bearer）：`POST /api/market/models/{id}/claim`。
+- 模型更新：`PATCH /api/models/{id}`、`POST /api/models/{id}/file`、`GET /api/models/{id}/versions`、`GET /api/models/{id}/versions/{version_id}/download`、`POST/DELETE /api/models/{id}/cover`、`GET /api/models/{id}/cover`。
+- 软删除 / 缓冲：`DELETE /api/models/{id}?mode=immediate|buffer`、`POST /api/models/{id}/cancel-delete`、`DELETE /api/models/{id}/authorizations/{aid}?mode=`、`POST /api/models/{id}/authorizations/{aid}/cancel-revoke`。
+- 通知：`GET /api/notifications`、`GET /api/notifications/unread-count`、`POST /api/notifications/{id}/read`、`POST /api/notifications/read-all`。
+- 管理员：`GET/PATCH/DELETE /api/admin/users...`（含 `reset-password`、`authorizations`）；`GET /api/admin/models`、`GET/DELETE /api/admin/models/{id}`、`POST .../transfer|takedown|restore-takedown|cancel-delete`；`DELETE /api/admin/authorizations/{aid}?mode=`、`POST .../cancel-revoke`；`GET /api/admin/queues`、`POST /api/admin/cleanup/run`、`GET /api/admin/notifications`。
+- 设置新增字段：`max_model_upload_bytes`（默认 20MB）、`max_cover_upload_bytes`（默认 5MB）、`model_version_retention_mode`（count|days）、`model_version_retention_count`（默认 3）、`model_version_retention_days`（默认 30）。保存后立即生效；未改动的 OAuth / 存储字段保持。
+
+### 0.3 生命周期实际语义（细节见 SPEC 5.4）
+
+- 有效授权 = `active` 或（`pending_revoke` 且未到 `revoke_after`）；到期后即使后台任务未跑，也不再视为有效。
+- 立即撤销：`revoked` 现在生效、`purge_after=now+7d`；缓冲撤销：`pending_revoke`，7 天内仍有效、可取消，到期后 `revoked`（再 7 天后标记 `purged_at`，行永久保留）。
+- 立即删除模型：`deleted` 现在生效，文件在清理宽限（`purge_after=now+7d`）后删除；缓冲删除：`pending_delete`，7 天内已有授权仍可访问，但市场立即隐藏、不可新领取，可取消（取消恢复 active），到期后清理（`purged` 墓碑 + 版本记录保留）。
+- 后台任务：应用 lifespan 启动 `cleanup_loop`，默认 300 秒一次（`CLEANUP_INTERVAL_SECONDS`、`CLEANUP_BACKGROUND_ENABLED` 可经环境变量调整）；管理员也可 `POST /api/admin/cleanup/run` 手动清理。
+- 旧版本文件清理：count 模式保留最近 N 个旧版本文件；days 模式保留最近 N 天（0 表示不保留旧文件）；每次内容更新后执行，并在定时 / 手动清理时再执行；仅清文件，版本记录永久保留。
+
+### 0.4 本次测试命令与结果
+
+```powershell
+cd backend
+$env:PYTHONDONTWRITEBYTECODE='1'
+.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
+# 78 passed, 18 warnings in 37.5s（约）
+```
+
+新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
+
+浏览器冒烟临时数据 / 截图在 `backend/.test_runs/ui_check/`（已清理，不提交）。可检查页面地址：`http://127.0.0.1:8000/admin/`（启动后）；API 文档 `/docs`。
+
+浏览器检查步骤（本机已有库启动时自动幂等迁移，旧数据保留；也可先运行 `python scripts/migrate_phase2.py` 手动确认）：
+
+1. 启动后端（根目录 `start-backend.cmd` 或 `backend` 下 `uvicorn app.main:app --host 127.0.0.1 --port 8000`），打开 `http://127.0.0.1:8000/admin/`，用本地管理员账号密码登录。
+2. 管理员侧栏依次打开「模型管理」（卡片展示封面 / 版本 / 公开 / 状态 / 作者 / 授权数 / 更新时间；“更新模型”“版本记录”“授权管理”“删除”、下架 / 恢复 / 转移作者）、「公开市场」「作者管理」「用户管理」「删除 / 撤销队列」「通知记录」「API Key」「系统设置」（上传限制与版本保留卡片）。
+3. 以作者登录：登记模型时填写简介 / 版本并**必选公开或不公开**，上传 `.ysm`（会校验文件头，非 `.ysm` / 伪装内容会 422）；在“更新模型”中改简介 / 版本 / 公开状态、重新上传 `.ysm` 或更新外链、替换 / 移除封面，选择取消公开时“保留已有授权 / 撤销已有授权”；在“版本记录”查看当前 / 历史版本并可下载旧版本。
+4. 以作者或管理员在授权管理中撤销授权 / 删除模型：选择立即执行或 7 天缓冲；缓冲项可在模型卡片“取消删除”或授权列表“取消撤销”。管理员可在「删除 / 撤销队列」查看并手动执行到期清理。
+5. 以已验证的玩家（Microsoft OAuth 登录后）进入「模型市场」：搜索 / 分页 / 打开详情 → 点“自助领取授权” → “我的授权”出现并可下载；“消息通知”徽标与列表可看到授权、缓冲、撤销 / 删除等通知，支持标为已读 / 全部已读。
+6. 管理员「用户管理」可对玩家取消授权（立即 / 缓冲）、禁用 / 启用、重置密码（弹窗显示一次性临时密码）、修改、软删除；「作者管理」对待审批作者通过 / 拒绝，对正常作者禁用 / 修改 / 删除（作者仍有未处理模型时删除被拒绝，需先转移或下架模型）。
+7. Microsoft OAuth 按钮 / 配置 / 真实登录链未改动：真实 Minecraft API 审批未通过时最后 403 仍为预期；自动化回归用 MockTransport。
+
+### 0.5 提交
+
+本轮改动只做本地 `git commit`，不 push、不改写历史、不删 `.gitignore`。未创建 `client-mod` / `server-plugin` / `ysm-adapter`。
+
 ## 1. 总体状态
 
 | 模块 | 状态 | 说明 |
 | --- | --- | --- |
 | 基础后端 / 数据库 / API / Web 后台（阶段一） | ✅ 已完成 | FastAPI + SQLAlchemy 2.0；SQLite 开发默认，PostgreSQL 方言/驱动已接入但未做真实 PG 实例集成测试 |
+| 阶段一增量（市场 / 封面 / 版本 / 软删除 / 通知 / 管理员补充） | ✅ 已完成 | 详见上方第 0 节与 `SPEC.md`；保留 OAuth / 存储 / 原 API 兼容 |
 | Microsoft OAuth 登录 / 注册 | ✅ 已完成并经 Mock / 真实进程发起段 / 浏览器界面验收 | 授权码 + PKCE S256；未用真实 Azure 凭据直连微软 |
 | 存储设置与安全迁移 | ✅ 已完成并经真实进程与浏览器验收 | `storage_root` 后台配置、固定子目录、路径校验、复制校验迁移、失败回滚、旧版兼容 |
 | 管理员后台 | ✅ 已完成 | 模型、授权、作者审批、系统设置、Microsoft OAuth、存储设置、API Key |
@@ -159,7 +224,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**63 passed, 14 warnings in 20.91s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。
+最近一次执行结果：**78 passed, 18 warnings in 约 37.5s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节。
 
 测试文件：
 

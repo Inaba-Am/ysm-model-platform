@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import re
+import struct
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,15 @@ logger = logging.getLogger(__name__)
 
 CHUNK_SIZE = 1024 * 1024
 _EXT_RE = re.compile(r"^\.[a-z0-9]{1,10}$")
+YSM_SUFFIX = ".ysm"
+COVER_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+COVER_MEDIA_TYPES = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+}
+_YSM_V3_HEADER_SCAN_BYTES = 256 * 1024
 
 
 class StorageError(Exception):
@@ -37,9 +47,21 @@ class RemoteHashError(StorageError):
     pass
 
 
+class InvalidUploadError(StorageError):
+    """上传内容不符合类型 / 文件结构要求（422）。"""
+
+
 @dataclass(frozen=True)
 class StoredUpload:
     stored_name: str
+    sha256: str
+    file_size: int
+
+
+@dataclass(frozen=True)
+class StoredCover:
+    stored_name: str
+    content_type: str
     sha256: str
     file_size: int
 
@@ -92,6 +114,192 @@ async def store_upload(upload: UploadFile, target_dir: Path, max_bytes: int) -> 
         _unlink_quietly(tmp_path)
         _unlink_quietly(final_path)
         logger.exception("保存上传文件失败 stored_name=%s", stored_name)
+        raise StorageError("保存上传文件失败，请检查服务器存储") from exc
+    return StoredUpload(stored_name=stored_name, sha256=hasher.hexdigest(), file_size=size)
+
+
+def validate_model_filename(filename: str | None) -> None:
+    """模型上传仅允许 .ysm（大小写不敏感）；不使用作者原文件名落盘。"""
+
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1]
+    if not name.lower().endswith(YSM_SUFFIX) or name.lower() == YSM_SUFFIX:
+        raise InvalidUploadError("模型文件仅允许 .ysm 格式")
+
+
+def _looks_like_v3(prefix: bytes) -> bool:
+    """YSGP v3：UTF-8 BOM + 'YSGP' 文本头（含 <format>/<crypto>），NUL 后小端 uint32=3。"""
+
+    if not prefix.startswith(b"\xef\xbb\xbfYSGP"):
+        return False
+    nul = prefix.find(b"\x00", 3)
+    if nul < 0:
+        return False
+    try:
+        header_text = prefix[3:nul].decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    crypto_match = re.search(r"<crypto>\s*(\d+)", header_text)
+    format_match = re.search(r"<format>\s*(\d+)", header_text)
+    if crypto_match is None or format_match is None:
+        return False
+    if int(crypto_match.group(1)) != 3 or int(format_match.group(1)) <= 0:
+        return False
+    if len(prefix) < nul + 5:
+        return False
+    crypto_version = int.from_bytes(prefix[nul + 1 : nul + 5], "little")
+    return crypto_version == 3
+
+
+def is_valid_ysm_file(path: Path) -> bool:
+    """检查 .ysm 文件头/基础结构，拒绝仅改扩展名的伪装文件。
+
+    - YSGP v1 / v2：偏移 0 直接是 'YSGP' 魔数 + 4 字节大端 crypto 版本 1/2，头部至少 24 字节。
+    - YSGP v3：UTF-8 BOM + 'YSGP' 文本头（<crypto>3</crypto> 与 <format>），NUL 后 4 字节
+      小端 crypto 版本必须为 3，且文件至少还包含 64 字节尾部校验/密钥区。
+    这里只做平台侧结构预检，不尝试解密或执行模型内容。
+    """
+
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as handle:
+            prefix = handle.read(_YSM_V3_HEADER_SCAN_BYTES)
+    except OSError:
+        return False
+    if size < 24 or len(prefix) < 8:
+        return False
+    if prefix.startswith(b"YSGP"):
+        version = int.from_bytes(prefix[4:8], "big")
+        return version in (1, 2)
+    if prefix.startswith(b"\xef\xbb\xbfYSGP"):
+        nul = prefix.find(b"\x00", 3)
+        if nul < 0 or not _looks_like_v3(prefix):
+            return False
+        # 文本头 + NUL + 4 字节 crypto 版本 + 至少 64 字节尾部（key/iv/hash）
+        return size >= nul + 1 + 4 + 64
+    return False
+
+
+def _sniff_cover_type(head: bytes) -> str | None:
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "webp"
+    return None
+
+
+def _cover_extension_for(filename: str | None, sniffed: str | None) -> str | None:
+    name = (filename or "").replace("\\", "/").rsplit("/", 1)[-1].lower()
+    suffix = Path(name).suffix
+    if suffix not in COVER_SUFFIXES:
+        return None
+    expected = {"png": (".png",), "jpeg": (".jpg", ".jpeg"), "webp": (".webp",)}.get(sniffed or "", ())
+    if suffix not in expected:
+        return None
+    return suffix
+
+
+async def store_cover_upload(upload: UploadFile, target_dir: Path, max_bytes: int) -> StoredCover:
+    """封面单张上传：先写 .part、校验后缀与文件头一致后原子改名；文件名随机。"""
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    filename = upload.filename or ""
+    if Path(filename.replace("\\", "/").rsplit("/", 1)[-1]).suffix.lower() not in COVER_SUFFIXES:
+        raise InvalidUploadError("封面仅允许 jpg / jpeg / png / webp 格式")
+    temp_name = f"cover-{uuid.uuid4().hex}.part"
+    tmp_path = target_dir / temp_name
+    hasher = hashlib.sha256()
+    size = 0
+    handle = None
+    head = b""
+    try:
+        handle = open(tmp_path, "wb")
+        while True:
+            chunk = await upload.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            if len(head) < 32:
+                head += chunk[: 32 - len(head)]
+            size += len(chunk)
+            if size > max_bytes:
+                raise UploadTooLargeError(
+                    f"封面超过大小上限 {max_bytes} 字节（{max_bytes / (1024 * 1024):g} MB）"
+                )
+            hasher.update(chunk)
+            handle.write(chunk)
+        handle.flush()
+        handle.close()
+        handle = None
+        if size == 0:
+            raise EmptyUploadError("上传的封面文件为空")
+        sniffed = _sniff_cover_type(head)
+        suffix = _cover_extension_for(filename, sniffed)
+        if sniffed is None or suffix is None:
+            raise InvalidUploadError("封面文件头与扩展名不匹配，或不是受支持的 jpg / png / webp 图片")
+        stored_name = f"{uuid.uuid4().hex}{suffix}"
+        os.replace(tmp_path, target_dir / stored_name)
+    except StorageError:
+        _close_quietly(handle)
+        _unlink_quietly(tmp_path)
+        raise
+    except OSError as exc:
+        _close_quietly(handle)
+        _unlink_quietly(tmp_path)
+        logger.exception("保存封面文件失败 temp=%s", temp_name)
+        raise StorageError("保存封面文件失败，请检查服务器存储") from exc
+    return StoredCover(
+        stored_name=stored_name,
+        content_type=COVER_MEDIA_TYPES[suffix],
+        sha256=hasher.hexdigest(),
+        file_size=size,
+    )
+
+
+async def store_model_upload(upload: UploadFile, target_dir: Path, max_bytes: int) -> StoredUpload:
+    """模型上传：仅 .ysm、检查 YSGP 文件头、随机 ID 命名、流式哈希与大小。"""
+
+    validate_model_filename(upload.filename)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stored_name = f"{uuid.uuid4().hex}{YSM_SUFFIX}"
+    final_path = target_dir / stored_name
+    tmp_path = target_dir / f"{stored_name}.part"
+    hasher = hashlib.sha256()
+    size = 0
+    handle = None
+    try:
+        handle = open(tmp_path, "wb")
+        while True:
+            chunk = await upload.read(CHUNK_SIZE)
+            if not chunk:
+                break
+            size += len(chunk)
+            if size > max_bytes:
+                raise UploadTooLargeError(
+                    f"模型文件超过大小上限 {max_bytes} 字节（{max_bytes / (1024 * 1024):g} MB）"
+                )
+            hasher.update(chunk)
+            handle.write(chunk)
+        handle.flush()
+        handle.close()
+        handle = None
+        if size == 0:
+            raise EmptyUploadError("上传的文件为空")
+        if not is_valid_ysm_file(tmp_path):
+            raise InvalidUploadError(
+                "文件不是有效的 YSM 模型：仅接受 YSGP v1/v2（YSGP 魔数）或 v3（BOM+YSGP 文本头）"
+            )
+        os.replace(tmp_path, final_path)
+    except StorageError:
+        _close_quietly(handle)
+        _unlink_quietly(tmp_path)
+        _unlink_quietly(final_path)
+        raise
+    except OSError as exc:
+        _close_quietly(handle)
+        _unlink_quietly(tmp_path)
+        _unlink_quietly(final_path)
+        logger.exception("保存模型文件失败 stored_name=%s", stored_name)
         raise StorageError("保存上传文件失败，请检查服务器存储") from exc
     return StoredUpload(stored_name=stored_name, sha256=hasher.hexdigest(), file_size=size)
 

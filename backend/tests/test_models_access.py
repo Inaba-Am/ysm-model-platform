@@ -17,6 +17,7 @@ from support import (
     bearer,
     login_token,
     upload_model,
+    ysm_bytes,
 )
 
 GHOST_UUID = "523e4567-e89b-12d3-a456-426614174004"
@@ -40,7 +41,8 @@ def test_upload_model_streams_hash_size_and_random_storage_name(app, client, set
     admin_id = add_user("rootadmin")
     token = login_token(client, "rootadmin")
     content = b"YSM-MODEL-CONTENT-" + bytes(range(256)) * 40
-    expected_sha = hashlib.sha256(content).hexdigest()
+    stored_content = ysm_bytes(content)
+    expected_sha = hashlib.sha256(stored_content).hexdigest()
 
     response = upload_model(client, token, "星穹列车 · 限定涂装", content, filename="my model.YSM")
     assert response.status_code == 201, response.text
@@ -49,7 +51,7 @@ def test_upload_model_streams_hash_size_and_random_storage_name(app, client, set
     assert body["author_id"] == admin_id
     assert body["source_type"] == "upload"
     assert body["sha256_hash"] == expected_sha
-    assert body["file_size"] == len(content)
+    assert body["file_size"] == len(stored_content)
     assert body["download_url"] == f"http://testserver/api/models/{body['id']}/download"
     assert body["created_at"]
     assert "local_path" not in body
@@ -66,7 +68,7 @@ def test_upload_model_streams_hash_size_and_random_storage_name(app, client, set
         stored = storage_root / model.local_path
         assert stored.is_file()
         assert stored.is_relative_to((storage_root / "models").resolve())
-        assert stored.read_bytes() == content
+        assert stored.read_bytes() == stored_content
         assert list((storage_root / "models").glob("*.part")) == []
         # 新上传不再写入旧版 UPLOAD_DIR
         assert not settings.upload_dir.exists() or list(settings.upload_dir.glob("*")) == []
@@ -75,12 +77,15 @@ def test_upload_model_streams_hash_size_and_random_storage_name(app, client, set
 def test_upload_with_traversal_filename_stays_inside_upload_dir(workdir, app, client, settings, add_user):
     add_user("rootadmin")
     token = login_token(client, "rootadmin")
-    response = upload_model(client, token, "路径穿越测试", b"harmless-bytes", filename="../../evil.sh")
+    rejected = upload_model(client, token, "路径穿越测试", b"harmless-bytes", filename="../../evil.sh")
+    assert rejected.status_code == 422
+    assert "ysm" in rejected.json()["detail"].lower()
+    response = upload_model(client, token, "路径穿越测试", b"harmless-bytes", filename="../../evil.ysm")
     assert response.status_code == 201, response.text
     with app.state.session_factory() as db:
         stored_path = db.get(Model, response.json()["id"]).local_path
     assert stored_path.startswith("models/") and "\\" not in stored_path and ".." not in Path(stored_path).parts
-    assert stored_path.endswith(".sh")
+    assert stored_path.endswith(".ysm")
     storage_root = (settings.storage_base_dir / "storage").resolve()
     stored = (storage_root / stored_path).resolve()
     assert stored.is_file() and stored.is_relative_to((storage_root / "models").resolve())
@@ -93,7 +98,7 @@ def test_upload_validation_cleans_up_temp_files(app, client, settings, add_user)
     token = login_token(client, "rootadmin")
     headers = bearer(token)
 
-    empty = upload_model(client, token, "空文件", b"")
+    empty = upload_model(client, token, "空文件", b"", wrap=False)
     assert empty.status_code == 400
 
     too_large = upload_model(client, token, "超大文件", b"x" * (settings.max_upload_bytes + 1))
@@ -124,7 +129,9 @@ def test_upload_validation_cleans_up_temp_files(app, client, settings, add_user)
 def test_url_registration_auto_hashes_and_follows_redirect(client, add_user, remote_server):
     _, token = _author_token(client, add_user)
     url = remote_server.base_url + "/model.ysm"
-    response = client.post("/api/models", headers=bearer(token), json={"name": "远端模型", "url": url})
+    response = client.post(
+        "/api/models", headers=bearer(token), json={"name": "远端模型", "url": url, "is_public": False}
+    )
     assert response.status_code == 201, response.text
     body = response.json()
     assert body["source_type"] == "url"
@@ -135,7 +142,11 @@ def test_url_registration_auto_hashes_and_follows_redirect(client, add_user, rem
     redirected = client.post(
         "/api/models",
         headers=bearer(token),
-        json={"name": "重定向外链模型", "url": remote_server.base_url + "/redirect-to-model"},
+        json={
+            "name": "重定向外链模型",
+            "url": remote_server.base_url + "/redirect-to-model",
+            "is_public": False,
+        },
     )
     assert redirected.status_code == 201, redirected.text
     assert redirected.json()["sha256_hash"] == remote_server.sha256
@@ -154,6 +165,7 @@ def test_url_registration_manual_hash_and_size_skips_fetch(client, add_user, rem
             "download_url": remote_server.base_url + "/missing",
             "sha256_hash": "A" * 64,
             "file_size": 4242,
+            "is_public": False,
         },
     )
     assert manual.status_code == 201, manual.text
@@ -170,43 +182,77 @@ def test_url_registration_error_handling(app, client, add_user, remote_server):
 
     # 提供了哈希但缺少大小 → 仍抓取；哈希与真实内容不一致必须拒绝
     mismatch = client.post(
-        "/api/models", headers=headers, json={"name": "错哈希", "url": valid_url, "sha256_hash": "0" * 64}
+        "/api/models",
+        headers=headers,
+        json={"name": "错哈希", "url": valid_url, "sha256_hash": "0" * 64, "is_public": False},
     )
     assert mismatch.status_code == 422
     assert "不一致" in mismatch.json()["detail"]
 
     # 提供了正确哈希但未给大小 → 自动补齐真实大小
     sha_only = client.post(
-        "/api/models", headers=headers, json={"name": "只给哈希", "url": valid_url, "sha256_hash": remote_server.sha256}
+        "/api/models",
+        headers=headers,
+        json={
+            "name": "只给哈希",
+            "url": valid_url,
+            "sha256_hash": remote_server.sha256,
+            "is_public": False,
+        },
     )
     assert sha_only.status_code == 201, sha_only.text
     assert sha_only.json()["file_size"] == len(remote_server.payload)
 
-    not_found = client.post("/api/models", headers=headers, json={"name": "404", "url": remote_server.base_url + "/missing"})
+    not_found = client.post(
+        "/api/models",
+        headers=headers,
+        json={"name": "404", "url": remote_server.base_url + "/missing", "is_public": False},
+    )
     assert not_found.status_code == 422
     assert "HTTP 404" in not_found.json()["detail"]
 
-    too_big = client.post("/api/models", headers=headers, json={"name": "太大", "url": remote_server.base_url + "/huge"})
+    too_big = client.post(
+        "/api/models",
+        headers=headers,
+        json={"name": "太大", "url": remote_server.base_url + "/huge", "is_public": False},
+    )
     assert too_big.status_code == 422
     assert "上限" in too_big.json()["detail"]
 
     for bad_url in ["ftp://example.com/a.ysm", "javascript:alert(1)", "file:///etc/passwd", "not a url", "http://"]:
-        bad = client.post("/api/models", headers=headers, json={"name": "坏地址", "url": bad_url})
+        bad = client.post(
+            "/api/models", headers=headers, json={"name": "坏地址", "url": bad_url, "is_public": False}
+        )
         assert bad.status_code == 422, bad_url
 
-    assert client.post("/api/models", headers=headers, json={"name": " ", "url": valid_url}).status_code == 422
-    assert client.post("/api/models", headers=headers, json={"name": "坏哈希", "url": valid_url, "sha256_hash": "xyz", "file_size": 1}).status_code == 422
-    assert client.post("/api/models", headers=headers, json={"name": "负大小", "url": valid_url, "sha256_hash": "a" * 64, "file_size": -1}).status_code == 422
+    assert client.post("/api/models", headers=headers, json={"name": " ", "url": valid_url, "is_public": False}).status_code == 422
+    assert client.post("/api/models", headers=headers, json={"name": "坏哈希", "url": valid_url, "sha256_hash": "xyz", "file_size": 1, "is_public": False}).status_code == 422
+    assert client.post("/api/models", headers=headers, json={"name": "负大小", "url": valid_url, "sha256_hash": "a" * 64, "file_size": -1, "is_public": False}).status_code == 422
     # 只有哈希、没有大小，且服务器禁用远程抓取 → 明确报错
     app.state.settings.remote_hash_enabled = False
     try:
-        disabled = client.post("/api/models", headers=headers, json={"name": "禁用抓取", "url": valid_url, "sha256_hash": remote_server.sha256})
+        disabled = client.post(
+            "/api/models",
+            headers=headers,
+            json={
+                "name": "禁用抓取",
+                "url": valid_url,
+                "sha256_hash": remote_server.sha256,
+                "is_public": False,
+            },
+        )
         assert disabled.status_code == 422
         assert "关闭" in disabled.json()["detail"]
         manual = client.post(
             "/api/models",
             headers=headers,
-            json={"name": "手动提供完整信息", "url": valid_url, "sha256_hash": remote_server.sha256, "file_size": 1},
+            json={
+                "name": "手动提供完整信息",
+                "url": valid_url,
+                "sha256_hash": remote_server.sha256,
+                "file_size": 1,
+                "is_public": False,
+            },
         )
         assert manual.status_code == 201
     finally:
@@ -240,7 +286,7 @@ def test_author_and_admin_model_permissions_and_delete(app, client, settings, ad
 
     # 玩家不能使用作者/管理接口
     assert client.get("/api/models", headers=bearer(player_token)).status_code == 403
-    assert client.post("/api/models", headers=bearer(player_token), json={"name": "x", "url": "https://example.com/a", "sha256_hash": "a" * 64, "file_size": 1}).status_code == 403
+    assert client.post("/api/models", headers=bearer(player_token), json={"name": "x", "url": "https://example.com/a", "sha256_hash": "a" * 64, "file_size": 1, "is_public": False}).status_code == 403
     assert upload_model(client, player_token, "x", b"x").status_code == 403
     assert client.post(f"/api/models/{model_id}/authorizations", headers=bearer(player_token), json={"minecraft_uuid": PLAYER1_UUID}).status_code == 403
 
@@ -262,7 +308,10 @@ def test_author_and_admin_model_permissions_and_delete(app, client, settings, ad
     stored_path = settings.storage_base_dir / "storage" / stored_name
     assert stored_path.is_file()
     assert client.delete(f"/api/models/{model_id}", headers=bearer(author1)).status_code == 204
-    assert not stored_path.exists()
+    # 阶段一增量：立即删除只撤销访问并做状态标记，7 天清理宽限期后才物理移除文件
+    assert stored_path.is_file()
+    with app.state.session_factory() as db:
+        assert db.get(Model, model_id).status == "deleted"
     assert client.get(f"/api/models/{model_id}", headers=bearer(admin_token)).status_code == 404
     assert client.delete(f"/api/models/{model_id}", headers=bearer(admin_token)).status_code == 404
     # 管理员删除其他作者的模型
@@ -288,7 +337,7 @@ def test_grant_list_mine_revoke_and_cascade(app, client, add_user):
     model_b_resp = client.post(
         "/api/models",
         headers=bearer(author),
-        json={"name": "模型 B · 外链", "url": "https://cdn.example.com/models/b.ysm", "sha256_hash": "b" * 64, "file_size": 12345},
+        json={"name": "模型 B · 外链", "url": "https://cdn.example.com/models/b.ysm", "sha256_hash": "b" * 64, "file_size": 12345, "is_public": False},
     )
     assert model_b_resp.status_code == 201
     model_b = model_b_resp.json()
@@ -330,8 +379,8 @@ def test_grant_list_mine_revoke_and_cascade(app, client, add_user):
         "name": "模型 A · 上传",
         "source_type": "upload",
         "download_url": f"http://testserver/api/models/{model_a['id']}/download",
-        "sha256_hash": hashlib.sha256(model_a_content).hexdigest(),
-        "file_size": len(model_a_content),
+        "sha256_hash": hashlib.sha256(ysm_bytes(model_a_content)).hexdigest(),
+        "file_size": len(ysm_bytes(model_a_content)),
     }
     assert items1[1] == {
         "id": model_b["id"],
@@ -372,16 +421,17 @@ def test_grant_list_mine_revoke_and_cascade(app, client, add_user):
     ghost_token = login_token(client, "ghost_player")
     assert [item["id"] for item in client.get("/api/models/mine", headers=bearer(ghost_token)).json()] == [model_a["id"]]
 
-    # 删除模型：上传文件被清理，授权记录级联删除
+    # 阶段一增量：删除模型为软删除（立即撤销访问与关联授权），文件与墓碑行保留到定时清理
     with app.state.session_factory() as db:
         stored_path = Path(app.state.settings.storage_base_dir) / "storage" / db.get(Model, model_a["id"]).local_path
         assert db.scalar(select(func.count()).select_from(Authorization).where(Authorization.model_id == model_a["id"])) == 3
     assert stored_path.is_file()
     assert client.delete(f"/api/models/{model_a['id']}", headers=bearer(author)).status_code == 204
-    assert not stored_path.exists()
+    assert stored_path.is_file()
     with app.state.session_factory() as db:
-        assert db.get(Model, model_a["id"]) is None
-        assert db.scalar(select(func.count()).select_from(Authorization).where(Authorization.model_id == model_a["id"])) == 0
+        assert db.get(Model, model_a["id"]).status == "deleted"
+        auths = db.scalars(select(Authorization).where(Authorization.model_id == model_a["id"])).all()
+        assert len(auths) == 3 and all(a.status == "revoked" for a in auths)
     assert client.get("/api/models/mine", headers=bearer(player1)).json() == []
     assert client.get("/api/models/mine", headers=bearer(ghost_token)).json() == []
 
@@ -401,7 +451,7 @@ def test_lookup_requires_api_key_and_returns_only_id_and_name(app, client, add_u
     model_b = client.post(
         "/api/models",
         headers=bearer(author),
-        json={"name": "模型乙", "url": "https://cdn.example.com/yi.ysm", "sha256_hash": MANUAL_SHA, "file_size": 10},
+        json={"name": "模型乙", "url": "https://cdn.example.com/yi.ysm", "sha256_hash": MANUAL_SHA, "file_size": 10, "is_public": False},
     ).json()
     for model_id, player_uuid in [
         (model_a["id"], PLAYER1_UUID),
@@ -480,7 +530,7 @@ def test_controlled_download_upload_external_and_authorization(app, client, sett
     external = client.post(
         "/api/models",
         headers=bearer(author),
-        json={"name": "外链模型", "url": external_url, "sha256_hash": MANUAL_SHA, "file_size": 99},
+        json={"name": "外链模型", "url": external_url, "sha256_hash": MANUAL_SHA, "file_size": 99, "is_public": False},
     ).json()
     for model_id in (model["id"], external["id"]):
         assert client.post(f"/api/models/{model_id}/authorizations", headers=bearer(author), json={"minecraft_uuid": PLAYER1_UUID}).status_code == 201
@@ -489,12 +539,12 @@ def test_controlled_download_upload_external_and_authorization(app, client, sett
     download_url = f"/api/models/{model['id']}/download"
     ok = client.get(download_url, headers=bearer(player1))
     assert ok.status_code == 200
-    assert ok.content == content
+    assert ok.content == ysm_bytes(content)
     assert ok.headers["content-type"].startswith("application/octet-stream")
-    assert ok.headers["content-length"] == str(len(content))
+    assert ok.headers["content-length"] == str(len(ysm_bytes(content)))
     assert ok.headers["content-disposition"].startswith("attachment;")
-    assert client.get(download_url, headers=bearer(author)).content == content
-    assert client.get(download_url, headers=bearer(admin_token)).content == content
+    assert client.get(download_url, headers=bearer(author)).content == ysm_bytes(content)
+    assert client.get(download_url, headers=bearer(admin_token)).content == ysm_bytes(content)
     assert client.get(download_url, headers=bearer(player2)).status_code == 403
     assert client.get(download_url).status_code == 401
     assert client.get(download_url, headers={"Authorization": "Bearer broken"}).status_code == 401

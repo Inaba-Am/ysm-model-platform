@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 400" role="img" aria-label="暂无封面">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#151b32"/>
+      <stop offset="0.55" stop-color="#222b52"/>
+      <stop offset="1" stop-color="#3a2b56"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="rgba(255,255,255,.045)" stroke-width="1"/>
+    </pattern>
+  </defs>
+  <rect width="640" height="400" fill="url(#g)"/>
+  <rect width="640" height="400" fill="url(#grid)"/>
+  <circle cx="500" cy="100" r="150" fill="rgba(246,184,75,.10)"/>
+  <circle cx="120" cy="330" r="170" fill="rgba(123,97,255,.13)"/>
+  <g transform="translate(320 172)" fill="none" stroke="rgba(255,255,255,.28)" stroke-width="3" stroke-linejoin="round">
+    <path d="M0-72 62-36v72L0 72l-62-36v-72z"/>
+    <path d="M-62-36 0 0l62-36M0 0v72"/>
+  </g>
+  <text x="320" y="292" text-anchor="middle" font-family="Segoe UI, Microsoft YaHei, sans-serif" font-size="24" fill="rgba(255,255,255,.62)">YES MODEL · 暂无封面</text>
+</svg>

@@ -6,10 +6,10 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from ..deps import DbSession, require_api_key
-from ..models import ApiKey, Authorization, Model
+from ..models import ApiKey, Authorization, Model, utcnow
 from ..schemas import LookupModelOut, LookupOut
 from ..utils import normalize_minecraft_uuid
 
@@ -29,10 +29,25 @@ def lookup_user_models(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
+    now = utcnow()
+    auth_available = or_(
+        Authorization.status == "active",
+        and_(
+            Authorization.status == "pending_revoke",
+            or_(Authorization.revoke_after.is_(None), Authorization.revoke_after > now),
+        ),
+    )
+    model_available = or_(
+        Model.status.in_(("active", "taken_down")),
+        and_(
+            Model.status == "pending_delete",
+            or_(Model.delete_after.is_(None), Model.delete_after > now),
+        ),
+    )
     rows = db.execute(
         select(Model.id, Model.name)
         .join(Authorization, Authorization.model_id == Model.id)
-        .where(Authorization.player_uuid == canonical)
+        .where(Authorization.player_uuid == canonical, auth_available, model_available)
         .distinct()
         .order_by(Model.id.asc())
     ).all()

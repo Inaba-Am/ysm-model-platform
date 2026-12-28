@@ -20,6 +20,18 @@ MICROSOFT_CLIENT_SECRET_ENCRYPTED = "microsoft_client_secret_encrypted"
 STORAGE_ROOT = "storage_root"
 DEFAULT_STORAGE_ROOT = "./storage"
 
+# 阶段一增量：上传限制与版本保留策略
+MAX_MODEL_UPLOAD_BYTES = "max_model_upload_bytes"
+MAX_COVER_UPLOAD_BYTES = "max_cover_upload_bytes"
+MODEL_VERSION_RETENTION_MODE = "model_version_retention_mode"  # count | days
+MODEL_VERSION_RETENTION_COUNT = "model_version_retention_count"
+MODEL_VERSION_RETENTION_DAYS = "model_version_retention_days"
+
+DEFAULT_VERSION_RETENTION_MODE = "count"
+DEFAULT_VERSION_RETENTION_COUNT = 3
+DEFAULT_VERSION_RETENTION_DAYS = 30
+VERSION_RETENTION_MODES = ("count", "days")
+
 DEFAULT_SETTINGS: dict[str, str] = {
     AUTO_APPROVE_AUTHORS: "true" if DEFAULT_AUTO_APPROVE_AUTHORS else "false",
     MICROSOFT_OAUTH_ENABLED: "false",
@@ -66,6 +78,20 @@ def set_bool_setting(db: Session, key: str, value: bool) -> None:
     stored = "true" if value else "false"
     set_text_setting(db, key, stored)
     db.commit()
+
+
+def get_int_setting(db: Session, key: str, default: int, *, minimum: int = 0, maximum: int | None = None) -> int:
+    """读取整数配置；损坏值回退默认值，非法范围按边界收敛（写入时已校验）。"""
+
+    raw = get_text_setting(db, key, "").strip()
+    try:
+        value = int(raw) if raw else default
+    except ValueError:
+        value = default
+    value = max(minimum, value)
+    if maximum is not None:
+        value = min(maximum, value)
+    return value
 
 
 def ensure_default_settings(db: Session) -> None:

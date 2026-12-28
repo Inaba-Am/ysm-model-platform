@@ -55,12 +55,38 @@ def get_current_user(
     user = db.get(User, int(payload["sub"]))
     if user is None:
         raise _unauthorized("令牌对应的账号不存在")
+    if user.deleted_at is not None or user.status == "deleted":
+        raise _unauthorized("账号已被删除")
+    if user.status == "disabled":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已被管理员禁用")
     if user.status != "active":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号待审核或未激活")
     return user
 
 
 CurrentUser = Annotated[User, Depends(get_current_user)]
+
+
+def get_optional_user(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)],
+    db: DbSession,
+    settings: AppSettings,
+) -> User | None:
+    """可选登录：用于公开封面接口（公开模型匿名可读，私有模型需所有者/管理员）。"""
+
+    if credentials is None or credentials.scheme.lower() != "bearer" or not credentials.credentials:
+        return None
+    try:
+        payload = decode_access_token(credentials.credentials, settings)
+        user = db.get(User, int(payload["sub"]))
+    except (TokenError, ValueError, KeyError, TypeError):
+        return None
+    if user is None or user.deleted_at is not None or user.status != "active":
+        return None
+    return user
+
+
+OptionalUser = Annotated[User | None, Depends(get_optional_user)]
 
 
 def require_roles(*allowed: str) -> Callable[..., User]:

@@ -1,27 +1,64 @@
-"""管理员后台接口：审批开关、作者审批、API Key 生命周期。"""
+"""管理员后台接口：设置、用户/作者/模型管理、队列、通知与 API Key。"""
 
 from __future__ import annotations
 
 import logging
+import secrets
+from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from sqlalchemy import func, or_, select
 
 from ..deps import AppSettings, DbSession, require_admin
-from ..models import ApiKey, User
+from ..models import (
+    DEFAULT_MODEL_VERSION,
+    ApiKey,
+    Authorization,
+    Model,
+    Notification,
+    User,
+    utcnow,
+)
 from ..schemas import (
+    AdminModelOut,
+    AdminModelPageOut,
+    AdminNotificationListOut,
+    AdminNotificationOut,
+    AdminUserAuthorizationOut,
+    AdminUserOut,
+    AdminUserUpdate,
     ApiKeyCreate,
     ApiKeyCreatedOut,
     ApiKeyOut,
     ApiKeyUpdate,
+    CleanupResultOut,
+    DeletionQueueOut,
+    ModelTakedownRequest,
+    ModelTransferRequest,
+    QueueItemOut,
+    ResetPasswordOut,
+    ResetPasswordRequest,
     SettingsOut,
     SettingsUpdate,
     StorageMigrationOut,
     StorageMigrateRequest,
     UserOut,
 )
-from ..security import generate_api_key, hash_api_key
+from ..security import generate_api_key, hash_api_key, hash_password
+from ..services.lifecycle import (
+    LifecycleError,
+    authorization_is_effective,
+    cancel_authorization_revoke,
+    cancel_model_delete,
+    model_is_downloadable,
+    request_authorization_revoke,
+    request_model_delete,
+    restore_takedown_model,
+    run_cleanup,
+    takedown_model,
+)
+from ..services.notifications import notify
 from ..services.oauth_config import (
     MicrosoftOAuthConfig,
     get_microsoft_oauth_config,
@@ -31,14 +68,24 @@ from ..services.oauth_config import (
     normalize_redirect_uri,
     normalize_tenant_id,
 )
+from ..services.platform_policy import (
+    get_cover_upload_limit,
+    get_model_upload_limit,
+    get_version_retention,
+)
 from ..services.secret_box import encrypt_secret
 from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
+    MAX_COVER_UPLOAD_BYTES,
+    MAX_MODEL_UPLOAD_BYTES,
     MICROSOFT_CLIENT_ID,
     MICROSOFT_CLIENT_SECRET_ENCRYPTED,
     MICROSOFT_OAUTH_ENABLED,
     MICROSOFT_REDIRECT_URI,
     MICROSOFT_TENANT_ID,
+    MODEL_VERSION_RETENTION_COUNT,
+    MODEL_VERSION_RETENTION_DAYS,
+    MODEL_VERSION_RETENTION_MODE,
     STORAGE_ROOT,
     get_bool_setting,
     set_text_setting,
@@ -54,12 +101,21 @@ from ..services.storage_migration import (
     count_upload_models,
     migrate_storage,
 )
+from .models import _to_model_out as _base_model_out
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/admin", tags=["管理后台"])
 
 AdminUser = Annotated[User, Depends(require_admin)]
+
+
+def _aware(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 # ----------------------------- 系统设置 -----------------------------
@@ -73,6 +129,7 @@ def read_settings(db: DbSession, _admin: AdminUser, settings: AppSettings) -> Se
 def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
     config = get_microsoft_oauth_config(db)
     storage = get_storage_config(db, settings)
+    retention = get_version_retention(db)
     return SettingsOut(
         auto_approve_authors=get_bool_setting(db, AUTO_APPROVE_AUTHORS, False),
         microsoft_oauth_enabled=config.enabled,
@@ -86,6 +143,11 @@ def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
         storage_available_bytes=storage.available_bytes,
         storage_used_bytes=storage.used_bytes,
         storage_legacy_file_count=count_legacy_upload_models(db),
+        max_model_upload_bytes=get_model_upload_limit(db, settings),
+        max_cover_upload_bytes=get_cover_upload_limit(db, settings),
+        model_version_retention_mode=retention.mode,
+        model_version_retention_count=retention.count,
+        model_version_retention_days=retention.days,
     )
 
 
@@ -180,6 +242,19 @@ def _apply_settings_update(payload: SettingsUpdate, db: DbSession, admin: User, 
     set_text_setting(db, MICROSOFT_CLIENT_SECRET_ENCRYPTED, new_secret_encrypted)
     if storage_value_to_store is not None:
         set_text_setting(db, STORAGE_ROOT, storage_value_to_store)
+
+    # 阶段一增量：上传上限与版本保留策略（只保存提交的字段）
+    for key, value in (
+        (MAX_MODEL_UPLOAD_BYTES, payload.max_model_upload_bytes),
+        (MAX_COVER_UPLOAD_BYTES, payload.max_cover_upload_bytes),
+        (MODEL_VERSION_RETENTION_MODE, payload.model_version_retention_mode),
+        (MODEL_VERSION_RETENTION_COUNT, payload.model_version_retention_count),
+        (MODEL_VERSION_RETENTION_DAYS, payload.model_version_retention_days),
+    ):
+        if value is not None:
+            set_text_setting(db, key, str(value))
+            changed.append(key)
+
     try:
         db.commit()
     except Exception:
@@ -235,22 +310,229 @@ def migrate_storage_root(
     )
 
 
-# ----------------------------- 作者审批 -----------------------------
+# ----------------------------- 用户 / 作者管理 -----------------------------
 
 
-@router.get("/users", response_model=list[UserOut])
+def _admin_user_out(db: DbSession, user: User) -> AdminUserOut:
+    model_count = db.scalar(
+        select(func.count())
+        .select_from(Model)
+        .where(
+            Model.author_id == user.id,
+            Model.status.in_(("active", "taken_down", "pending_delete")),
+        )
+    ) or 0
+    total_model_count = db.scalar(
+        select(func.count()).select_from(Model).where(Model.author_id == user.id)
+    ) or 0
+    conditions = [Authorization.user_id == user.id]
+    if user.minecraft_uuid:
+        conditions.append(Authorization.player_uuid == user.minecraft_uuid)
+    auth_rows = db.execute(
+        select(Authorization, Model.name)
+        .join(Model, Model.id == Authorization.model_id)
+        .where(or_(*conditions), Authorization.status.in_(("active", "pending_revoke")))
+        .order_by(Authorization.id.desc())
+    ).all()
+    now = utcnow()
+    authorized_models = [
+        AdminUserAuthorizationOut(
+            id=auth.id,
+            model_id=auth.model_id,
+            model_name=model_name,
+            status=auth.status,
+            created_at=auth.created_at,
+            revoke_after=auth.revoke_after,
+        )
+        for auth, model_name in auth_rows
+        if authorization_is_effective(auth, now) and model_name is not None
+    ]
+    return AdminUserOut(
+        id=user.id,
+        username=user.username,
+        minecraft_uuid=user.minecraft_uuid,
+        minecraft_name=user.minecraft_name,
+        minecraft_verified=user.minecraft_verified,
+        role=user.role,
+        status=user.status,
+        created_at=user.created_at,
+        deleted_at=user.deleted_at,
+        model_count=model_count,
+        total_model_count=total_model_count,
+        authorized_models=authorized_models,
+    )
+
+
+@router.get("/users", response_model=list[AdminUserOut])
 def list_users(
     db: DbSession,
     _admin: AdminUser,
     role: Annotated[Literal["player", "author", "admin"] | None, Query()] = None,
-    status_filter: Annotated[Literal["active", "pending"] | None, Query(alias="status")] = None,
-) -> list[User]:
+    status_filter: Annotated[
+        Literal["active", "pending", "disabled", "deleted"] | None, Query(alias="status")
+    ] = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    include_deleted: bool = False,
+) -> list[AdminUserOut]:
     query = select(User).order_by(User.id.asc())
     if role is not None:
         query = query.where(User.role == role)
     if status_filter is not None:
         query = query.where(User.status == status_filter)
-    return list(db.scalars(query).all())
+    if not include_deleted and status_filter != "deleted":
+        query = query.where(User.deleted_at.is_(None))
+    if q is not None and q.strip():
+        pattern = f"%{q.strip().lower()}%"
+        query = query.where(
+            or_(
+                func.lower(User.username).like(pattern),
+                func.lower(func.coalesce(User.minecraft_name, "")).like(pattern),
+                func.lower(func.coalesce(User.minecraft_uuid, "")).like(pattern),
+            )
+        )
+    users = db.scalars(query).all()
+    return [_admin_user_out(db, user) for user in users]
+
+
+def _active_admin_count(db: DbSession, *, exclude_id: int | None = None) -> int:
+    query = select(func.count()).select_from(User).where(
+        User.role == "admin",
+        User.status == "active",
+        User.deleted_at.is_(None),
+    )
+    if exclude_id is not None:
+        query = query.where(User.id != exclude_id)
+    return db.scalar(query) or 0
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserOut)
+def update_user(
+    user_id: int, payload: AdminUserUpdate, db: DbSession, admin: AdminUser
+) -> AdminUserOut:
+    user = db.get(User, user_id)
+    if user is None or user.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已删除")
+    new_role = user.role if payload.role is None else payload.role
+    new_status = user.status if payload.status is None else payload.status
+    if user.role == "admin" and (new_role != "admin" or new_status != "active"):
+        if _active_admin_count(db, exclude_id=user.id) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "last_admin", "message": "不能禁用、降级或删除最后一个管理员"},
+            )
+    if payload.role is not None:
+        user.role = new_role
+    if payload.status is not None:
+        user.status = new_status
+    if payload.minecraft_name is not None:
+        name = payload.minecraft_name.strip()
+        if not name:
+            user.minecraft_name = None
+        else:
+            user.minecraft_name = name
+    db.commit()
+    db.refresh(user)
+    logger.info("admin updated user user_id=%s operator_id=%s", user.id, admin.id)
+    return _admin_user_out(db, user)
+
+
+@router.post("/users/{user_id}/reset-password", response_model=ResetPasswordOut)
+def admin_reset_password(
+    user_id: int,
+    payload: ResetPasswordRequest,
+    db: DbSession,
+    admin: AdminUser,
+    settings: AppSettings,
+    response: Response,
+) -> ResetPasswordOut:
+    user = db.get(User, user_id)
+    if user is None or user.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已删除")
+    if payload.new_password is not None:
+        if len(payload.new_password) < 8:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="密码至少 8 个字符")
+        if len(payload.new_password.encode("utf-8")) > 72:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="密码 UTF-8 编码后不能超过 72 字节")
+        temp_password = payload.new_password
+    else:
+        temp_password = secrets.token_urlsafe(15)
+    user.password_hash = hash_password(temp_password, settings.bcrypt_rounds)
+    db.commit()
+    response.headers["Cache-Control"] = "no-store"
+    logger.info("admin reset password user_id=%s operator_id=%s", user.id, admin.id)
+    return ResetPasswordOut(
+        user_id=user.id, username=user.username, temporary_password=temp_password
+    )
+
+
+@router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def soft_delete_user(user_id: int, db: DbSession, admin: AdminUser) -> Response:
+    user = db.get(User, user_id)
+    if user is None or user.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已删除")
+    if user.role == "admin" and _active_admin_count(db, exclude_id=user.id) == 0:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "last_admin", "message": "不能删除最后一个管理员"},
+        )
+    if user.role == "author":
+        remaining = db.scalar(
+            select(func.count())
+            .select_from(Model)
+            .where(
+                Model.author_id == user.id,
+                Model.status.notin_(("taken_down", "deleted", "purged")),
+            )
+        ) or 0
+        if remaining > 0:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={
+                    "code": "author_has_models",
+                    "message": f"该作者仍有 {remaining} 个未处理模型，请先转移作者或下架模型",
+                    "count": remaining,
+                },
+            )
+    now = utcnow()
+    user.deleted_at = now
+    user.status = "deleted"
+    db.commit()
+    logger.info("admin soft deleted user user_id=%s operator_id=%s", user.id, admin.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.get("/users/{user_id}/authorizations")
+def admin_list_user_authorizations(
+    user_id: int, db: DbSession, _admin: AdminUser
+) -> list[dict]:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    conditions = [Authorization.user_id == user.id]
+    if user.minecraft_uuid:
+        conditions.append(Authorization.player_uuid == user.minecraft_uuid)
+    rows = db.execute(
+        select(Authorization, Model.name)
+        .join(Model, Model.id == Authorization.model_id)
+        .where(or_(*conditions))
+        .order_by(Authorization.id.desc())
+    ).all()
+    return [
+        {
+            "id": auth.id,
+            "model_id": auth.model_id,
+            "model_name": model_name,
+            "player_uuid": auth.player_uuid,
+            "user_id": auth.user_id,
+            "status": auth.status,
+            "created_at": auth.created_at.isoformat(),
+            "revoke_after": auth.revoke_after.isoformat() if auth.revoke_after else None,
+        }
+        for auth, model_name in rows
+    ]
+
+
+# ----------------------------- 作者审批（保留阶段一接口） -----------------------------
 
 
 @router.post("/users/{user_id}/approve", response_model=UserOut)
@@ -280,6 +562,382 @@ def reject_pending_author(user_id: int, db: DbSession, admin: AdminUser) -> Resp
     db.commit()
     logger.info("pending author rejected user_id=%s operator_id=%s", user_id, admin.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ----------------------------- 管理员：模型管理 -----------------------------
+
+
+def _admin_model_out(request: Request, db: DbSession, model: Model) -> AdminModelOut:
+    author = db.get(User, model.author_id)
+    base = _base_model_out(request, db, model)
+    total_auths = db.scalar(
+        select(func.count()).select_from(Authorization).where(Authorization.model_id == model.id)
+    ) or 0
+    return AdminModelOut(
+        **base.model_dump(),
+        author_username=author.username if author else None,
+        author_deleted=bool(author and author.deleted_at is not None),
+        total_authorization_count=total_auths,
+    )
+
+
+@router.get("/models", response_model=AdminModelPageOut)
+def admin_list_models(
+    request: Request,
+    db: DbSession,
+    _admin: AdminUser,
+    status_filter: Annotated[
+        Literal["active", "taken_down", "pending_delete", "deleted", "purged"] | None,
+        Query(alias="status"),
+    ] = None,
+    is_public: bool | None = None,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> AdminModelPageOut:
+    base = select(Model, User).join(User, User.id == Model.author_id)
+    if status_filter is not None:
+        base = base.where(Model.status == status_filter)
+    else:
+        base = base.where(Model.status != "purged")
+    if is_public is not None:
+        base = base.where(Model.is_public.is_(is_public))
+    if q is not None and q.strip():
+        pattern = f"%{q.strip().lower()}%"
+        base = base.where(
+            or_(
+                func.lower(Model.name).like(pattern),
+                func.lower(Model.description).like(pattern),
+                func.lower(Model.version).like(pattern),
+                func.lower(User.username).like(pattern),
+                func.lower(func.coalesce(User.minecraft_name, "")).like(pattern),
+            )
+        )
+    total = db.scalar(select(func.count()).select_from(base.subquery())) or 0
+    rows = db.execute(base.order_by(Model.id.desc()).limit(page_size).offset((page - 1) * page_size)).all()
+    pages = (total + page_size - 1) // page_size if total else 0
+    return AdminModelPageOut(
+        items=[_admin_model_out(request, db, model) for model, _author in rows],
+        total=total,
+        page=page,
+        page_size=page_size,
+        pages=pages,
+    )
+
+
+@router.get("/models/{model_id}", response_model=AdminModelOut)
+def admin_get_model(
+    model_id: int, request: Request, db: DbSession, _admin: AdminUser
+) -> AdminModelOut:
+    model = db.get(Model, model_id)
+    if model is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    return _admin_model_out(request, db, model)
+
+
+@router.post("/models/{model_id}/transfer", response_model=AdminModelOut)
+def admin_transfer_model(
+    model_id: int,
+    payload: ModelTransferRequest,
+    request: Request,
+    db: DbSession,
+    admin: AdminUser,
+) -> AdminModelOut:
+    model = db.get(Model, model_id)
+    if model is None or model.status in ("deleted", "purged"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    target = db.get(User, payload.author_id)
+    if target is None or target.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="目标作者不存在或已删除")
+    if target.role not in ("author", "admin"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="目标用户不是作者或管理员")
+    if target.status != "active":
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标作者账号未激活")
+    old_author_id = model.author_id
+    model.author_id = target.id
+    model.updated_at = utcnow()
+    notify(
+        db,
+        type="model_transferred",
+        title=f"模型「{model.name}」已转移给你",
+        message=f"管理员已将模型「{model.name}」的作者转移给你。",
+        user_id=target.id,
+        model_id=model.id,
+    )
+    notify(
+        db,
+        type="model_transferred_away",
+        title=f"模型「{model.name}」已转移给其他作者",
+        message=f"管理员已将模型「{model.name}」转移给其他作者。",
+        user_id=old_author_id,
+        model_id=model.id,
+    )
+    db.commit()
+    db.refresh(model)
+    logger.info(
+        "model transferred model_id=%s from=%s to=%s operator_id=%s",
+        model.id,
+        old_author_id,
+        target.id,
+        admin.id,
+    )
+    return _admin_model_out(request, db, model)
+
+
+@router.post("/models/{model_id}/takedown", response_model=AdminModelOut)
+def admin_takedown_model(
+    model_id: int,
+    payload: ModelTakedownRequest,
+    request: Request,
+    db: DbSession,
+    admin: AdminUser,
+) -> AdminModelOut:
+    model = db.get(Model, model_id)
+    if model is None or model.status in ("deleted", "purged"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    try:
+        takedown_model(
+            db,
+            model,
+            actor_id=admin.id,
+            revoke_authorizations=payload.revoke_authorizations,
+            revoke_mode=payload.revoke_mode,
+        )
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    db.refresh(model)
+    logger.info("model taken down model_id=%s operator_id=%s", model.id, admin.id)
+    return _admin_model_out(request, db, model)
+
+
+@router.post("/models/{model_id}/restore-takedown", response_model=AdminModelOut)
+def admin_restore_takedown(
+    model_id: int, request: Request, db: DbSession, admin: AdminUser
+) -> AdminModelOut:
+    model = db.get(Model, model_id)
+    if model is None or model.status in ("deleted", "purged"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    try:
+        restore_takedown_model(db, model, actor_id=admin.id)
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    db.refresh(model)
+    return _admin_model_out(request, db, model)
+
+
+@router.post("/models/{model_id}/cancel-delete", response_model=AdminModelOut)
+def admin_cancel_model_delete(
+    model_id: int, request: Request, db: DbSession, admin: AdminUser
+) -> AdminModelOut:
+    model = db.get(Model, model_id)
+    if model is None or model.status in ("deleted", "purged"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    try:
+        cancel_model_delete(db, model, actor_id=admin.id)
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    db.refresh(model)
+    return _admin_model_out(request, db, model)
+
+
+@router.delete("/models/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_delete_model(
+    model_id: int,
+    db: DbSession,
+    admin: AdminUser,
+    mode: Annotated[Literal["immediate", "buffer"], Query()] = "immediate",
+) -> Response:
+    model = db.get(Model, model_id)
+    if model is None or model.status in ("deleted", "purged"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    try:
+        request_model_delete(db, model, actor_id=admin.id, mode=mode, reason="admin_delete")
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ----------------------------- 管理员：授权撤销 -----------------------------
+
+
+@router.delete("/authorizations/{authorization_id}", status_code=status.HTTP_204_NO_CONTENT)
+def admin_revoke_authorization(
+    authorization_id: int,
+    db: DbSession,
+    admin: AdminUser,
+    mode: Annotated[Literal["immediate", "buffer"], Query()] = "immediate",
+) -> Response:
+    auth = db.get(Authorization, authorization_id)
+    if auth is None or auth.status not in ("active", "pending_revoke"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="授权记录不存在或已撤销")
+    model = db.get(Model, auth.model_id)
+    if model is None or model.status in ("deleted", "purged"):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    try:
+        request_authorization_revoke(
+            db, auth, model, actor_id=admin.id, mode=mode, reason="admin_revoke"
+        )
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    logger.info("admin revoked authorization id=%s operator_id=%s mode=%s", auth.id, admin.id, mode)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/authorizations/{authorization_id}/cancel-revoke")
+def admin_cancel_authorization_revoke(
+    authorization_id: int, db: DbSession, admin: AdminUser
+) -> dict:
+    auth = db.get(Authorization, authorization_id)
+    if auth is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="授权记录不存在")
+    model = db.get(Model, auth.model_id)
+    if model is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    try:
+        cancel_authorization_revoke(db, auth, model, actor_id=admin.id)
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        raise HTTPException(status_code=exc.status_code, detail={"code": exc.code, "message": exc.message}) from exc
+    return {"id": auth.id, "status": auth.status}
+
+
+# ----------------------------- 删除 / 撤销队列与通知记录 -----------------------------
+
+
+@router.get("/queues", response_model=DeletionQueueOut)
+def get_deletion_queues(db: DbSession, _admin: AdminUser) -> DeletionQueueOut:
+    now = utcnow()
+    pending_models_rows = db.execute(
+        select(Model, User).join(User, User.id == Model.author_id).where(Model.status == "pending_delete")
+    ).all()
+    pending_auths_rows = db.execute(
+        select(Authorization, Model.name)
+        .join(Model, Model.id == Authorization.model_id)
+        .where(Authorization.status == "pending_revoke")
+    ).all()
+    awaiting_models_rows = db.execute(
+        select(Model, User)
+        .join(User, User.id == Model.author_id)
+        .where(Model.status == "deleted", Model.purged_at.is_(None))
+    ).all()
+    awaiting_auths_rows = db.execute(
+        select(Authorization, Model.name)
+        .join(Model, Model.id == Authorization.model_id)
+        .where(Authorization.status == "revoked", Authorization.purged_at.is_(None))
+    ).all()
+
+    def model_item(model: Model, author: User) -> QueueItemOut:
+        return QueueItemOut(
+            kind="model_delete",
+            id=model.id,
+            model_id=model.id,
+            model_name=model.name,
+            target=author.minecraft_name or author.username,
+            status=model.status,
+            execute_after=model.delete_after,
+            purge_after=model.purge_after,
+            created_at=model.deleted_at or model.created_at,
+            mode="buffer" if model.delete_after is not None else "immediate",
+        )
+
+    def auth_item(auth: Authorization, model_name: str) -> QueueItemOut:
+        return QueueItemOut(
+            kind="authorization_revoke",
+            id=auth.id,
+            model_id=auth.model_id,
+            model_name=model_name,
+            target=auth.player_uuid,
+            status=auth.status,
+            execute_after=auth.revoke_after,
+            purge_after=auth.purge_after,
+            created_at=auth.revoked_at or auth.created_at,
+            mode="buffer" if auth.revoke_after is not None else "immediate",
+        )
+
+    pending_models = [model_item(m, a) for m, a in pending_models_rows]
+    pending_auths = [auth_item(a, name) for a, name in pending_auths_rows]
+    awaiting_models = [model_item(m, a) for m, a in awaiting_models_rows]
+    awaiting_auths = [auth_item(a, name) for a, name in awaiting_auths_rows]
+
+    def sort_key(item: QueueItemOut):
+        return _aware(item.execute_after or item.purge_after or item.created_at) or datetime.min.replace(
+            tzinfo=timezone.utc
+        )
+
+    pending_models.sort(key=sort_key)
+    pending_auths.sort(key=sort_key)
+    awaiting_models.sort(key=sort_key)
+    awaiting_auths.sort(key=sort_key)
+    history = pending_models + pending_auths + awaiting_models + awaiting_auths
+    return DeletionQueueOut(
+        pending_model_deletions=pending_models,
+        pending_authorization_revocations=pending_auths,
+        awaiting_purge_models=awaiting_models,
+        awaiting_purge_authorizations=awaiting_auths,
+        history=history[:100],
+    )
+
+
+@router.post("/cleanup/run", response_model=CleanupResultOut)
+def admin_run_cleanup(db: DbSession, _admin: AdminUser, settings: AppSettings) -> CleanupResultOut:
+    summary = run_cleanup(db, settings)
+    return CleanupResultOut(**summary)
+
+
+@router.get("/notifications", response_model=AdminNotificationListOut)
+def admin_list_notifications(
+    db: DbSession,
+    _admin: AdminUser,
+    user_id: int | None = None,
+    type: str | None = None,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> AdminNotificationListOut:
+    conditions = []
+    if user_id is not None:
+        conditions.append(Notification.user_id == user_id)
+    if type:
+        conditions.append(Notification.type == type)
+    total = db.scalar(select(func.count()).select_from(Notification).where(*conditions)) or 0
+    rows = db.execute(
+        select(Notification, User.username)
+        .outerjoin(User, User.id == Notification.user_id)
+        .where(*conditions)
+        .order_by(Notification.created_at.desc(), Notification.id.desc())
+        .limit(limit)
+        .offset(offset)
+    ).all()
+    return AdminNotificationListOut(
+        items=[
+            AdminNotificationOut(
+                id=record.id,
+                type=record.type,
+                title=record.title,
+                message=record.message,
+                model_id=record.model_id,
+                authorization_id=record.authorization_id,
+                created_at=record.created_at,
+                read_at=record.read_at,
+                is_read=record.read_at is not None,
+                user_id=record.user_id,
+                username=username,
+                player_uuid=record.player_uuid,
+            )
+            for record, username in rows
+        ],
+        total=total,
+    )
 
 
 # ----------------------------- API Key -----------------------------

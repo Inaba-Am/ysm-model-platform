@@ -26,8 +26,11 @@ def utcnow() -> datetime:
 
 
 ROLES = ("player", "author", "admin")
-STATUSES = ("active", "pending")
+STATUSES = ("active", "pending", "disabled", "deleted")
 SOURCE_TYPES = ("url", "upload")
+MODEL_STATUSES = ("active", "taken_down", "pending_delete", "deleted", "purged")
+AUTHORIZATION_STATUSES = ("active", "pending_revoke", "revoked")
+DEFAULT_MODEL_VERSION = "未标注"
 
 
 class User(Base):
@@ -54,6 +57,8 @@ class User(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="player")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # 管理员软删除账号：行保留用于审计与已发生通知，但登录与令牌校验均拒绝
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     models: Mapped[list["Model"]] = relationship(back_populates="author")
 
@@ -75,12 +80,34 @@ class Model(Base):
     sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    version: Mapped[str] = mapped_column(String(64), nullable=False, default=DEFAULT_MODEL_VERSION)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    # 封面：相对 storage_root 的 covers/<随机id>.<安全扩展名>；无封面为 NULL
+    cover_image_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 软删除生命周期：active → (taken_down) / pending_delete → deleted → purged
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", index=True)
+    delete_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purge_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    delete_reason: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     author: Mapped[User] = relationship(back_populates="models")
     authorizations: Mapped[list["Authorization"]] = relationship(
         back_populates="model",
         cascade="all, delete-orphan",
         passive_deletes=True,
+    )
+    versions: Mapped[list["ModelVersion"]] = relationship(
+        back_populates="model",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        order_by="ModelVersion.id",
     )
 
 
@@ -95,6 +122,13 @@ class Authorization(Base):
     player_uuid: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    # 软撤销：active → pending_revoke（7 天缓冲，可取消）→ revoked → purged
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", index=True)
+    revoke_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purge_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     model: Mapped[Model] = relationship(back_populates="authorizations")
 
@@ -142,3 +176,50 @@ class OAuthLoginCode(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class ModelVersion(Base):
+    """模型每次内容更新的永久版本快照；旧版本文件按保留策略清理，记录永不删除。"""
+
+    __tablename__ = "model_versions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    model_id: Mapped[int] = mapped_column(
+        ForeignKey("models.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    version: Mapped[str] = mapped_column(String(64), nullable=False, default=DEFAULT_MODEL_VERSION)
+    source_type: Mapped[str] = mapped_column(String(16), nullable=False)
+    download_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    local_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    cover_image_path: Mapped[str | None] = mapped_column(Text, nullable=True)
+    is_current: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, index=True)
+    # 仅对上传版本有意义：旧文件已被保留策略清理的时间
+    file_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+    model: Mapped[Model] = relationship(back_populates="versions")
+
+
+class Notification(Base):
+    """站内通知：取消授权、模型删除、7 天缓冲开始/到期等事件。"""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), index=True, nullable=True
+    )
+    # 预授权尚未关联账号时按 UUID 投递；OAuth 验证账号后可见
+    player_uuid: Mapped[str | None] = mapped_column(String(36), index=True, nullable=True)
+    type: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    model_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    authorization_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

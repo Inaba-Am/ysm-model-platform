@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer, field_validator
 
 from .utils import (
+    clean_model_description,
     clean_model_name,
+    clean_model_version,
     is_valid_http_url,
     normalize_minecraft_uuid,
     normalize_sha256,
@@ -71,11 +73,25 @@ class UrlModelCreate(BaseModel):
     url: str = Field(validation_alias=AliasChoices("url", "download_url"))
     sha256_hash: str | None = None
     file_size: int | None = Field(default=None, ge=0)
+    description: str = ""
+    version: str = "未标注"
+    # 阶段一增量：必填公开 / 不公开
+    is_public: bool
 
     @field_validator("name")
     @classmethod
     def _name(cls, value: str) -> str:
         return clean_model_name(value)
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, value: str) -> str:
+        return clean_model_description(value)
+
+    @field_validator("version")
+    @classmethod
+    def _version_label(cls, value: str) -> str:
+        return clean_model_version(value)
 
     @field_validator("url")
     @classmethod
@@ -91,15 +107,117 @@ class UrlModelCreate(BaseModel):
         return None if value in (None, "") else normalize_sha256(value)
 
 
+class ModelUpdate(BaseModel):
+    """PATCH /api/models/{id}：元数据 + 外链更新（上传新文件走 /file）。"""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    name: str | None = None
+    description: str | None = None
+    version: str | None = None
+    is_public: bool | None = None
+    url: str | None = Field(default=None, validation_alias=AliasChoices("url", "download_url"))
+    sha256_hash: str | None = None
+    file_size: int | None = Field(default=None, ge=0)
+    # 公开 → 不公开时必须选择：keep 保留已有授权 / revoke 撤销已有授权
+    unpublish_authorization_action: Literal["keep", "revoke"] | None = None
+    unpublish_revoke_mode: Literal["immediate", "buffer"] = "immediate"
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_name(value)
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_description(value)
+
+    @field_validator("version")
+    @classmethod
+    def _version_label(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_version(value)
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not is_valid_http_url(value):
+            raise ValueError("url 必须是合法的 http/https 地址（不超过 2048 字符）")
+        return value
+
+    @field_validator("sha256_hash")
+    @classmethod
+    def _sha(cls, value: str | None) -> str | None:
+        return None if value in (None, "") else normalize_sha256(value)
+
+
 class ModelOut(BaseModel):
     id: int
     author_id: int
+    author_name: str | None = None
     name: str
+    description: str = ""
+    version: str = "未标注"
     source_type: str
     download_url: str | None
     sha256_hash: str
     file_size: int
+    is_public: bool = False
+    cover_image_path: str | None = None
+    cover_image_url: str = "/admin/cover-placeholder.svg"
+    status: str = "active"
+    delete_after: UtcDateTime | None = None
+    purge_after: UtcDateTime | None = None
     created_at: UtcDateTime
+    updated_at: UtcDateTime
+    authorization_count: int = 0
+
+
+class AdminModelOut(ModelOut):
+    author_username: str | None = None
+    author_deleted: bool = False
+    total_authorization_count: int = 0
+
+
+class AdminModelPageOut(BaseModel):
+    items: list[AdminModelOut]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class ModelVersionOut(BaseModel):
+    id: int
+    model_id: int
+    name: str
+    description: str
+    version: str
+    source_type: str
+    download_url: str | None
+    sha256_hash: str
+    file_size: int
+    is_public: bool
+    is_current: bool
+    file_available: bool
+    file_deleted_at: UtcDateTime | None
+    created_at: UtcDateTime
+
+
+class ModelTransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    author_id: int
+
+
+class ModelTakedownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revoke_authorizations: bool = False
+    revoke_mode: Literal["immediate", "buffer"] = "immediate"
 
 
 class AuthorizedModelOut(BaseModel):
@@ -131,7 +249,41 @@ class AuthorizationOut(BaseModel):
     model_id: int
     player_uuid: str
     user_id: int | None
+    status: str = "active"
+    revoke_after: UtcDateTime | None = None
+    revoked_at: UtcDateTime | None = None
     created_at: UtcDateTime
+
+
+# ----------------------------- 公开模型市场 -----------------------------
+
+
+class MarketModelOut(BaseModel):
+    id: int
+    name: str
+    description: str
+    version: str
+    author_name: str
+    cover_url: str
+    file_size: int
+    source_type: str
+    sha256_hash: str
+    is_public: bool
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
+
+
+class MarketPageOut(BaseModel):
+    items: list[MarketModelOut]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class ClaimResultOut(BaseModel):
+    authorization: AuthorizationOut
+    already_authorized: bool
 
 
 # ----------------------------- 查询接口 -----------------------------
@@ -167,6 +319,12 @@ class SettingsOut(BaseModel):
     storage_used_bytes: int
     # 旧版裸文件名 local_path 的数量；>0 时后台提示并提供迁移
     storage_legacy_file_count: int
+    # 阶段一增量：上传限制与版本保留策略（生效值）
+    max_model_upload_bytes: int
+    max_cover_upload_bytes: int
+    model_version_retention_mode: str
+    model_version_retention_count: int
+    model_version_retention_days: int
 
 
 class SettingsUpdate(BaseModel):
@@ -181,6 +339,11 @@ class SettingsUpdate(BaseModel):
     microsoft_client_secret: Annotated[str | None, Field(max_length=1024)] = None
     microsoft_clear_client_secret: bool = False
     storage_root: Annotated[str | None, Field(max_length=1024)] = None
+    max_model_upload_bytes: Annotated[int | None, Field(ge=1, le=2 * 1024 * 1024 * 1024)] = None
+    max_cover_upload_bytes: Annotated[int | None, Field(ge=1, le=100 * 1024 * 1024)] = None
+    model_version_retention_mode: Literal["count", "days"] | None = None
+    model_version_retention_count: Annotated[int | None, Field(ge=0, le=100)] = None
+    model_version_retention_days: Annotated[int | None, Field(ge=0, le=3650)] = None
 
 
 class MicrosoftStatusOut(BaseModel):
@@ -241,6 +404,120 @@ class ApiKeyUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+# ----------------------------- 通知 -----------------------------
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    type: str
+    title: str
+    message: str
+    model_id: int | None = None
+    authorization_id: int | None = None
+    created_at: UtcDateTime
+    read_at: UtcDateTime | None = None
+    is_read: bool = False
+
+
+class NotificationListOut(BaseModel):
+    items: list[NotificationOut]
+    total: int
+    unread_count: int
+
+
+class AdminNotificationOut(NotificationOut):
+    user_id: int | None = None
+    username: str | None = None
+    player_uuid: str | None = None
+
+
+class AdminNotificationListOut(BaseModel):
+    items: list[AdminNotificationOut]
+    total: int
+
+
+# ----------------------------- 管理员：用户 / 作者 -----------------------------
+
+
+class AdminUserAuthorizationOut(BaseModel):
+    id: int
+    model_id: int
+    model_name: str
+    status: str
+    created_at: UtcDateTime
+    revoke_after: UtcDateTime | None = None
+
+
+class AdminUserOut(BaseModel):
+    id: int
+    username: str
+    minecraft_uuid: str | None
+    minecraft_name: str | None = None
+    minecraft_verified: bool = False
+    role: str
+    status: str
+    created_at: UtcDateTime
+    deleted_at: UtcDateTime | None = None
+    model_count: int = 0
+    total_model_count: int = 0
+    authorized_models: list[AdminUserAuthorizationOut] = Field(default_factory=list)
+
+
+class AdminUserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["player", "author", "admin"] | None = None
+    status: Literal["active", "disabled"] | None = None
+    minecraft_name: Annotated[str | None, Field(max_length=64)] = None
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 不传则生成一次性的随机强密码，响应中只返回一次
+    new_password: Annotated[str | None, Field(min_length=8, max_length=128)] = None
+
+
+class ResetPasswordOut(BaseModel):
+    user_id: int
+    username: str
+    temporary_password: str
+
+
+# ----------------------------- 管理员：删除/撤销队列 -----------------------------
+
+
+class QueueItemOut(BaseModel):
+    kind: str
+    id: int
+    model_id: int | None = None
+    model_name: str | None = None
+    target: str | None = None
+    status: str
+    execute_after: UtcDateTime | None = None
+    purge_after: UtcDateTime | None = None
+    created_at: UtcDateTime | None = None
+    mode: str | None = None
+
+
+class DeletionQueueOut(BaseModel):
+    pending_model_deletions: list[QueueItemOut]
+    pending_authorization_revocations: list[QueueItemOut]
+    awaiting_purge_models: list[QueueItemOut]
+    awaiting_purge_authorizations: list[QueueItemOut]
+    history: list[QueueItemOut]
+
+
+class CleanupResultOut(BaseModel):
+    authorizations_revoked: int
+    models_deleted: int
+    models_purged: int
+    authorizations_purged: int
+    version_files_deleted: int
 
 
 class MessageOut(BaseModel):

@@ -55,25 +55,76 @@ def build_session_factory(engine: Engine):
 
 
 def init_database(engine: Engine) -> None:
-    """建表，并就地升级阶段一旧库（为 users 增加正版验证字段与部分唯一索引）。
+    """建表，并就地升级旧库（阶段一 OAuth / 存储 → 阶段一增量：市场 / 版本 / 通知）。
 
     不依赖删除数据库：已有账号、模型、授权全部保留；旧账号的
-    minecraft_verified_at 保持 NULL，不会被当作已验证玩家。
+    minecraft_verified_at 保持 NULL，不会被当作已验证玩家。本函数可重复执行。
     """
 
     from . import models as _models  # noqa: F401 - 确保所有 ORM 表已注册到 Base.metadata
 
     inspector = inspect(engine)
     existing_tables = set(inspector.get_table_names())
-    if "users" in existing_tables:
-        columns = {col["name"] for col in inspector.get_columns("users")}
-        dialect = engine.dialect.name
-        timestamp_type = "TIMESTAMP WITH TIME ZONE" if dialect == "postgresql" else "DATETIME"
-        with engine.begin() as conn:
+    dialect = engine.dialect.name
+    timestamp_type = "TIMESTAMP WITH TIME ZONE" if dialect == "postgresql" else "DATETIME"
+    boolean_default = "FALSE" if dialect == "postgresql" else "0"
+
+    columns_by_table: dict[str, set[str]] = {}
+    for table_name in ("users", "models", "authorizations"):
+        if table_name in existing_tables:
+            columns_by_table[table_name] = {col["name"] for col in inspector.get_columns(table_name)}
+
+    with engine.begin() as conn:
+        if "users" in columns_by_table:
+            columns = columns_by_table["users"]
             if "minecraft_name" not in columns:
                 conn.execute(text("ALTER TABLE users ADD COLUMN minecraft_name VARCHAR(64)"))
             if "minecraft_verified_at" not in columns:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN minecraft_verified_at {timestamp_type}"))
+            if "deleted_at" not in columns:
+                conn.execute(text(f"ALTER TABLE users ADD COLUMN deleted_at {timestamp_type}"))
+
+        if "models" in columns_by_table:
+            columns = columns_by_table["models"]
+            additions = {
+                "updated_at": timestamp_type,
+                "description": "TEXT",
+                "version": "VARCHAR(64)",
+                "is_public": "BOOLEAN",
+                "cover_image_path": "TEXT",
+                "status": "VARCHAR(16)",
+                "delete_after": timestamp_type,
+                "deleted_at": timestamp_type,
+                "purge_after": timestamp_type,
+                "purged_at": timestamp_type,
+                "deleted_by_id": "INTEGER",
+                "delete_reason": "VARCHAR(255)",
+            }
+            for name, column_type in additions.items():
+                if name not in columns:
+                    conn.execute(text(f"ALTER TABLE models ADD COLUMN {name} {column_type}"))
+            conn.execute(text("UPDATE models SET updated_at = created_at WHERE updated_at IS NULL"))
+            conn.execute(text("UPDATE models SET description = '' WHERE description IS NULL"))
+            conn.execute(text("UPDATE models SET version = '未标注' WHERE version IS NULL OR TRIM(version) = ''"))
+            conn.execute(text(f"UPDATE models SET is_public = {boolean_default} WHERE is_public IS NULL"))
+            conn.execute(text("UPDATE models SET status = 'active' WHERE status IS NULL OR status = ''"))
+
+        if "authorizations" in columns_by_table:
+            columns = columns_by_table["authorizations"]
+            additions = {
+                "status": "VARCHAR(16)",
+                "revoke_after": timestamp_type,
+                "revoked_at": timestamp_type,
+                "purge_after": timestamp_type,
+                "purged_at": timestamp_type,
+                "revoked_by_id": "INTEGER",
+            }
+            for name, column_type in additions.items():
+                if name not in columns:
+                    conn.execute(text(f"ALTER TABLE authorizations ADD COLUMN {name} {column_type}"))
+            conn.execute(
+                text("UPDATE authorizations SET status = 'active' WHERE status IS NULL OR status = ''")
+            )
 
     Base.metadata.create_all(bind=engine)
 
@@ -83,5 +134,25 @@ def init_database(engine: Engine) -> None:
                 text(
                     "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_verified_minecraft_uuid "
                     "ON users (minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL"
+                )
+            )
+            # 旧表上的新增列不会由 create_all 自动补索引，显式幂等创建
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_models_status ON models (status)"))
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_models_is_public ON models (is_public)"))
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS ix_authorizations_status ON authorizations (status)")
+            )
+            # 为已有模型补一条当前版本快照（已有 version 行的模型跳过）
+            conn.execute(
+                text(
+                    "INSERT INTO model_versions (model_id, name, description, version, source_type, "
+                    "download_url, local_path, sha256_hash, file_size, is_public, cover_image_path, "
+                    "is_current, file_deleted_at, created_at) "
+                    "SELECT m.id, m.name, COALESCE(m.description, ''), COALESCE(m.version, '未标注'), "
+                    "m.source_type, m.download_url, m.local_path, m.sha256_hash, m.file_size, "
+                    "m.is_public, m.cover_image_path, TRUE, NULL, m.created_at "
+                    "FROM models m WHERE NOT EXISTS ("
+                    "SELECT 1 FROM model_versions v WHERE v.model_id = m.id"
+                    ")"
                 )
             )

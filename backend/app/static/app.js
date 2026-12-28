@@ -22,6 +22,14 @@
     pendingCount: 0,
     confirmResolver: null,
     microsoftEnabled: false,
+    market: null,
+    marketDetail: null,
+    notifications: null,
+    adminUsers: null,
+    adminNotifications: null,
+    queues: null,
+    unreadCount: 0,
+    editingModelId: null,
   };
 
   // ----------------------------- 图标（内联 SVG） -----------------------------
@@ -95,6 +103,83 @@
     return status === "active"
       ? '<span class="badge is-success"><span class="badge-dot"></span>已通过</span>'
       : '<span class="badge is-pending"><span class="badge-dot"></span>待审批</span>';
+  }
+
+  const MODEL_STATUS_LABELS = {
+    active: "正常",
+    taken_down: "已下架",
+    pending_delete: "删除缓冲中",
+    deleted: "已删除",
+    purged: "已清理",
+  };
+  function modelStatusBadge(status) {
+    const label = MODEL_STATUS_LABELS[status] || status || "正常";
+    const cls = status === "active" ? "is-success" : status === "pending_delete" || status === "taken_down" ? "is-pending" : "is-danger";
+    return `<span class="badge ${cls}"><span class="badge-dot"></span>${esc(label)}</span>`;
+  }
+  function visibilityBadge(isPublic) {
+    return isPublic
+      ? '<span class="badge is-violet">公开</span>'
+      : '<span class="badge">不公开</span>';
+  }
+  function authorizationStatusBadge(status) {
+    if (status === "active") return '<span class="badge is-success"><span class="badge-dot"></span>有效</span>';
+    if (status === "pending_revoke") return '<span class="badge is-pending"><span class="badge-dot"></span>7 天后撤销</span>';
+    if (status === "revoked") return '<span class="badge is-danger"><span class="badge-dot"></span>已撤销</span>';
+    return `<span class="badge">${esc(status || "—")}</span>`;
+  }
+  function userStatusLabel(status) {
+    return { active: "正常", pending: "待审批", disabled: "已禁用", deleted: "已删除" }[status] || status;
+  }
+  function coverImageHtml(model, cls = "cover-thumb") {
+    const placeholder = "/admin/cover-placeholder.svg";
+    if (model.cover_image_path) {
+      return `<img class="${cls}" alt="" src="${placeholder}" data-auth-src="/api/models/${esc(model.id)}/cover">`;
+    }
+    return `<img class="${cls}" alt="" src="${placeholder}">`;
+  }
+  function hydrateAuthImages(root = document) {
+    root.querySelectorAll("img[data-auth-src]").forEach((img) => {
+      const src = img.dataset.authSrc;
+      if (!src || img.dataset.loaded === "1") return;
+      img.dataset.loaded = "1";
+      fetch(src, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} })
+        .then((response) => {
+          if (!response.ok) throw new Error("cover");
+          return response.blob();
+        })
+        .then((blob) => { img.src = URL.createObjectURL(blob); })
+        .catch(() => { img.dataset.loaded = "0"; });
+    });
+  }
+  async function apiBlob(path) {
+    let response;
+    try {
+      response = await fetch(path, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
+    } catch (_) {
+      throw new ApiError("无法连接后端服务", 0);
+    }
+    if (!response.ok) {
+      let data = null;
+      try { data = await response.json(); } catch (_) { /* ignore */ }
+      throw new ApiError(formatApiError(data, `下载失败（HTTP ${response.status}）`), response.status, false, data && data.detail);
+    }
+    return response.blob();
+  }
+  async function downloadWithAuth(path, filename) {
+    try {
+      const blob = await apiBlob(path);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename || "download";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+    }
   }
 
   class ApiError extends Error {
@@ -178,6 +263,17 @@
     state.activeAuths = [];
     state.newApiKey = null;
     state.newApiKeyName = "";
+    state.market = null;
+    state.marketDetail = null;
+    state.notifications = null;
+    state.adminUsers = null;
+    state.adminNotifications = null;
+    state.queues = null;
+    state.unreadCount = 0;
+    state.editingModelId = null;
+    state.editingUserId = null;
+    state.tempPassword = null;
+    state.versions = [];
     try {
       localStorage.removeItem(TOKEN_KEY);
       localStorage.removeItem(USER_KEY);
@@ -246,6 +342,75 @@
     const resolve = state.confirmResolver;
     state.confirmResolver = null;
     if (resolve) resolve(Boolean(value));
+  }
+
+  function _dynamicDialogHtml({ title, message, bodyHtml, confirmText, cancelText = "取消" }) {
+    return `<div class="modal modal-sm" role="dialog" aria-modal="true">
+      <header class="modal-head"><div><p class="eyebrow">请选择</p><h2>${esc(title)}</h2></div></header>
+      <div class="modal-body">
+        <p class="confirm-message">${esc(message || "").replace(/\n/g, "<br>")}</p>
+        ${bodyHtml || ""}
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-dyn-cancel>${esc(cancelText)}</button>
+          <button type="button" class="btn btn-primary" data-dyn-ok>${esc(confirmText || "确认")}</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  function askChoice({ title, message, options, confirmText = "确认", cancelText = "取消" }) {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "modal-backdrop dynamic-modal";
+      backdrop.innerHTML = _dynamicDialogHtml({
+        title,
+        message,
+        confirmText,
+        cancelText,
+        bodyHtml: `<div class="choice-list">${options.map((opt, idx) => `<label class="choice-option"><input type="radio" name="dyn-choice" value="${esc(opt.value)}" ${idx === 0 ? "checked" : ""}><span><strong>${esc(opt.label)}</strong>${opt.desc ? `<small>${esc(opt.desc)}</small>` : ""}</span></label>`).join("")}</div>`,
+      });
+      document.body.appendChild(backdrop);
+      const finish = (value) => {
+        document.removeEventListener("keydown", onKey);
+        backdrop.remove();
+        syncBodyScroll();
+        resolve(value);
+      };
+      const onKey = (event) => { if (event.key === "Escape") finish(null); };
+      document.addEventListener("keydown", onKey);
+      backdrop.querySelector("[data-dyn-cancel]").addEventListener("click", () => finish(null));
+      backdrop.querySelector("[data-dyn-ok]").addEventListener("click", () => {
+        const checked = backdrop.querySelector('input[name="dyn-choice"]:checked');
+        finish(checked ? checked.value : null);
+      });
+      backdrop.addEventListener("click", (event) => { if (event.target === backdrop) finish(null); });
+      syncBodyScroll();
+    });
+  }
+  function askSelect({ title, message, options, confirmText = "确认", cancelText = "取消" }) {
+    return new Promise((resolve) => {
+      const backdrop = document.createElement("div");
+      backdrop.className = "modal-backdrop dynamic-modal";
+      backdrop.innerHTML = _dynamicDialogHtml({
+        title,
+        message,
+        confirmText,
+        cancelText,
+        bodyHtml: `<div class="field"><label>请选择</label><select data-dyn-select>${options.map((opt) => `<option value="${esc(opt.value)}">${esc(opt.label)}</option>`).join("")}</select></div>`,
+      });
+      document.body.appendChild(backdrop);
+      const finish = (value) => {
+        document.removeEventListener("keydown", onKey);
+        backdrop.remove();
+        syncBodyScroll();
+        resolve(value);
+      };
+      const onKey = (event) => { if (event.key === "Escape") finish(null); };
+      document.addEventListener("keydown", onKey);
+      backdrop.querySelector("[data-dyn-cancel]").addEventListener("click", () => finish(null));
+      backdrop.querySelector("[data-dyn-ok]").addEventListener("click", () => finish(backdrop.querySelector("[data-dyn-select]").value));
+      backdrop.addEventListener("click", (event) => { if (event.target === backdrop) finish(null); });
+      syncBodyScroll();
+    });
   }
 
   function setBusy(btn, busy, busyText) {
@@ -444,10 +609,15 @@
   // ----------------------------- 控制台导航 -----------------------------
   const VIEW_META = {
     models: { eyebrow: "工作台", title: "模型管理", subtitle: "登记外链或上传模型本体，自动计算 SHA-256，并按正版 Minecraft UUID 精确授权。" },
-    authors: { eyebrow: "管理后台", title: "作者审批", subtitle: "审核作者注册申请；通过后作者即可登录并登记模型、给玩家授权。" },
+    authors: { eyebrow: "管理后台", title: "作者管理", subtitle: "审核 / 禁用 / 修改 / 删除作者账号；作者有未处理模型时需先转移或下架。" },
+    users: { eyebrow: "管理后台", title: "用户管理", subtitle: "查看已验证 UUID 与已授权模型，取消授权、禁用账号、重置密码或软删除账号。" },
+    queues: { eyebrow: "管理后台", title: "删除 / 撤销队列", subtitle: "7 天缓冲与到期清理队列；可取消缓冲，也可手动执行一次到期清理。" },
+    adminnotes: { eyebrow: "管理后台", title: "通知记录", subtitle: "平台发送的全部站内通知记录，用于审计取消授权、删除模型与缓冲事件。" },
     apikeys: { eyebrow: "管理后台", title: "API Key", subtitle: "为后续阶段的服务端插件签发查询凭证；明文只显示一次，禁用立即生效。" },
     settings: { eyebrow: "管理后台", title: "系统设置", subtitle: "管理作者审批策略、Microsoft OAuth 与文件存储根目录；仅管理员可查看 / 修改。" },
-    my: { eyebrow: "玩家中心", title: "我的授权", subtitle: "查看当前账号已获授权的模型列表。" },
+    market: { eyebrow: "模型市场", title: "公开模型市场", subtitle: "浏览公开模型、搜索并自助领取授权；领取要求当前登录账号的 Minecraft UUID 已验证。" },
+    my: { eyebrow: "玩家中心", title: "我的授权", subtitle: "查看当前账号已获授权的模型列表，并可下载当前生效版本。" },
+    notifications: { eyebrow: "消息中心", title: "消息通知", subtitle: "取消授权、删除模型与 7 天缓冲开始 / 到期 / 取消等事件会写入这里。" },
   };
 
   function navItems() {
@@ -455,15 +625,27 @@
     if (role === "admin") {
       return [
         { id: "models", label: "模型管理", iconName: "cube" },
-        { id: "authors", label: "作者审批", iconName: "userCheck", badge: true },
+        { id: "market", label: "公开市场", iconName: "spark" },
+        { id: "authors", label: "作者管理", iconName: "userCheck", badge: true },
+        { id: "users", label: "用户管理", iconName: "user" },
+        { id: "queues", label: "删除 / 撤销队列", iconName: "clock" },
+        { id: "adminnotes", label: "通知记录", iconName: "inbox" },
         { id: "apikeys", label: "API Key", iconName: "key" },
         { id: "settings", label: "系统设置", iconName: "sliders" },
       ];
     }
     if (role === "author") {
-      return [{ id: "models", label: "我的模型", iconName: "cube" }];
+      return [
+        { id: "market", label: "模型市场", iconName: "spark" },
+        { id: "models", label: "我的模型", iconName: "cube" },
+        { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread" },
+      ];
     }
-    return [{ id: "my", label: "我的授权", iconName: "shield" }];
+    return [
+      { id: "market", label: "模型市场", iconName: "spark" },
+      { id: "my", label: "我的授权", iconName: "shield" },
+      { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread" },
+    ];
   }
 
   function buildNav() {
@@ -471,7 +653,8 @@
     const role = state.user ? state.user.role : "player";
     const groupLabel = role === "admin" ? "管理后台" : role === "author" ? "作者工作台" : "玩家中心";
     $("nav").innerHTML = `<div class="nav-label">${groupLabel}</div>` + items.map((item) => {
-      const badge = item.badge ? `<span class="nav-badge${state.pendingCount > 0 ? "" : " hidden"}">${state.pendingCount}</span>` : "";
+      const badgeCount = item.badge === "unread" ? state.unreadCount : state.pendingCount;
+      const badge = item.badge ? `<span class="nav-badge${badgeCount > 0 ? "" : " hidden"}">${badgeCount}</span>` : "";
       return `<button type="button" class="nav-item${state.view === item.id ? " is-active" : ""}" data-view="${item.id}">${icon(item.iconName, 18)}<span>${item.label}</span>${badge}</button>`;
     }).join("");
   }
@@ -482,6 +665,20 @@
       badge.textContent = String(count);
       badge.classList.toggle("hidden", count === 0);
     }
+  }
+  function setUnreadBadge(count) {
+    state.unreadCount = count;
+    document.querySelectorAll('#nav [data-view="notifications"] .nav-badge').forEach((badge) => {
+      badge.textContent = String(count);
+      badge.classList.toggle("hidden", count === 0);
+    });
+  }
+  async function refreshUnreadCount() {
+    if (!state.token) return;
+    try {
+      const data = await api("/api/notifications/unread-count");
+      setUnreadBadge(Number(data.unread_count || 0));
+    } catch (_) { /* 静默失败 */ }
   }
   async function refreshPendingCount() {
     try {
@@ -495,11 +692,13 @@
     $("app-screen").classList.remove("hidden");
     state.view = null;
     state.pendingCount = 0;
+    state.unreadCount = 0;
     renderUser();
     buildNav();
     const start = state.user.role === "player" ? "my" : "models";
     navigate(start);
     if (state.user.role === "admin") refreshPendingCount();
+    refreshUnreadCount();
   }
 
   function navigate(view) {
@@ -513,9 +712,14 @@
     window.scrollTo(0, 0);
     if (view === "models") loadModels();
     else if (view === "authors") loadAuthors();
+    else if (view === "users") loadAdminUsers();
+    else if (view === "queues") loadQueues();
+    else if (view === "adminnotes") loadAdminNotifications();
     else if (view === "apikeys") loadApiKeys();
     else if (view === "settings") loadSettings();
     else if (view === "my") loadMyModels();
+    else if (view === "market") loadMarket();
+    else if (view === "notifications") loadNotifications();
   }
 
   function renderViewLoading(message) {
@@ -555,13 +759,29 @@
       <div class="section-head"><h2>全部模型 <span class="count-badge">${models.length}</span></h2><div class="section-tools"><span class="section-note">按登记时间倒序 · SHA-256 在登记时自动计算</span><button type="button" class="btn btn-sm btn-primary" data-action="open-model-modal">${icon("plus", 15)}登记模型</button></div></div>
       <div class="model-grid">${cards}</div>
     </div>`;
+    hydrateAuthImages($("view-root"));
   }
 
   function modelCardHtml(model) {
     const isUrl = model.source_type === "url";
     const sourceTitle = isUrl ? (model.download_url || "") : "后端受控存储";
     const sourceText = isUrl ? truncateMiddle(model.download_url || "—", 34) : "后端受控存储";
+    const isAdmin = state.user && state.user.role === "admin";
+    const statusActions = [];
+    if (model.status === "pending_delete") {
+      statusActions.push(`<button type="button" class="btn btn-sm btn-success-soft" data-action="cancel-delete-model" data-id="${esc(model.id)}">取消删除</button>`);
+    }
+    if (isAdmin && model.status === "active") {
+      statusActions.push(`<button type="button" class="btn btn-sm btn-soft" data-action="takedown-model" data-id="${esc(model.id)}">下架</button>`);
+    }
+    if (isAdmin && model.status === "taken_down") {
+      statusActions.push(`<button type="button" class="btn btn-sm btn-success-soft" data-action="restore-takedown-model" data-id="${esc(model.id)}">恢复下架</button>`);
+    }
+    if (isAdmin) {
+      statusActions.push(`<button type="button" class="btn btn-sm btn-soft" data-action="transfer-model" data-id="${esc(model.id)}">转移作者</button>`);
+    }
     return `<article class="model-card">
+      <div class="model-cover-wrap">${coverImageHtml(model, "model-cover")}<div class="model-cover-badges">${visibilityBadge(model.is_public)}${modelStatusBadge(model.status)}</div></div>
       <div class="model-card-top">
         <div class="model-icon ${isUrl ? "url" : "upload"}">${icon(isUrl ? "link" : "upload", 21)}</div>
         <div class="model-title">
@@ -569,19 +789,27 @@
           <div class="badge-row">
             <span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span>
             <span class="badge">#${esc(model.id)}</span>
-            <span class="badge">作者 #${esc(model.author_id)}</span>
+            <span class="badge">作者 ${esc(model.author_name || "#" + model.author_id)}</span>
+            <span class="badge is-violet">${esc(model.version || "未标注")}</span>
+            <span class="badge">授权 ${esc(model.authorization_count ?? 0)}</span>
           </div>
         </div>
       </div>
+      ${model.description ? `<p class="model-desc">${esc(model.description)}</p>` : ""}
       <dl class="model-meta">
         <div><dt>文件大小</dt><dd>${esc(fmtBytes(model.file_size))}</dd></div>
         <div><dt>来源</dt><dd title="${esc(sourceTitle)}">${esc(sourceText)}</dd></div>
+        <div><dt>登记于</dt><dd>${esc(fmtDate(model.created_at))}</dd></div>
+        <div><dt>更新于</dt><dd>${esc(fmtDate(model.updated_at))}</dd></div>
         <div class="wide"><dt>SHA-256</dt><dd class="hash-line"><code title="${esc(model.sha256_hash)}">${esc(shortSha(model.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(model.sha256_hash)}" title="复制完整 SHA-256" aria-label="复制完整 SHA-256">${icon("copy", 14)}</button></dd></div>
       </dl>
       <div class="model-foot">
-        <div class="model-foot-meta"><span>登记于 ${esc(fmtDate(model.created_at))}</span></div>
+        <div class="model-foot-meta"><span>最后更新 ${esc(fmtDate(model.updated_at))}</span></div>
         <div class="card-actions">
+          <button type="button" class="btn btn-sm btn-soft" data-action="edit-model" data-id="${esc(model.id)}">${icon("sliders", 14)}更新模型</button>
+          <button type="button" class="btn btn-sm btn-soft" data-action="view-versions" data-id="${esc(model.id)}">${icon("clock", 14)}版本记录</button>
           <button type="button" class="btn btn-sm btn-soft" data-action="manage-authz" data-id="${esc(model.id)}">${icon("shield", 14)}授权管理</button>
+          ${statusActions.join("")}
           <button type="button" class="btn btn-sm btn-ghost-danger" data-action="delete-model" data-id="${esc(model.id)}" title="删除模型">${icon("trash", 14)}删除</button>
         </div>
       </div>
@@ -626,6 +854,8 @@
     setSourceType("url");
     const checked = document.querySelector('#model-form input[name="source_type"]:checked');
     if (checked) checked.checked = true;
+    const publicDefault = document.querySelector('#model-form input[name="is_public"][value="false"]');
+    if (publicDefault) publicDefault.checked = true;
   }
   function openModelModal() {
     resetModelForm();
@@ -643,6 +873,15 @@
       return;
     }
     const source = document.querySelector('#model-form input[name="source_type"]:checked').value;
+    const versionLabel = $("model-version") ? $("model-version").value.trim() : "";
+    const description = $("model-description") ? $("model-description").value.trim() : "";
+    const publicInput = document.querySelector('#model-form input[name="is_public"]:checked');
+    if (!publicInput) {
+      showFormError($("model-form-error"), "请选择公开或不公开");
+      return;
+    }
+    const isPublic = publicInput.value === "true";
+    const coverFile = $("model-cover") && $("model-cover").files ? $("model-cover").files[0] : null;
     const btn = $("model-submit");
     let path;
     let body;
@@ -654,7 +893,7 @@
         $("model-url").focus();
         return;
       }
-      body = { name, url };
+      body = { name, url, is_public: isPublic, version: versionLabel, description };
       const sha = $("model-sha").value.trim();
       const sizeRaw = $("model-size").value.trim();
       if (sha) {
@@ -682,8 +921,15 @@
         showFormError($("model-form-error"), "请选择要上传的模型文件");
         return;
       }
+      if (!file.name.toLowerCase().endsWith(".ysm")) {
+        showFormError($("model-form-error"), "模型文件仅允许 .ysm 格式");
+        return;
+      }
       body = new FormData();
       body.append("name", name);
+      body.append("is_public", isPublic ? "true" : "false");
+      body.append("version", versionLabel);
+      body.append("description", description);
       body.append("file", file);
       path = "/api/models/upload";
       busyText = "正在上传并计算 SHA-256…";
@@ -698,27 +944,42 @@
       setBusy(btn, false);
     }
     if (!created) return;
+    let coverError = "";
+    if (coverFile) {
+      const coverBody = new FormData();
+      coverBody.append("file", coverFile);
+      try {
+        await api(`/api/models/${created.id}/cover`, { method: "POST", body: coverBody });
+      } catch (err) {
+        coverError = err.message;
+      }
+    }
     closeModal("model-modal");
     resetModelForm();
-    toast(`模型「${created.name}」已登记，SHA-256 已计算`, "success");
+    if (coverError) toast(`模型已创建，但封面上传失败：${coverError}`, "error", 6000);
+    else toast(`模型「${created.name}」已登记，SHA-256 已计算`, "success");
     if (state.view === "models") await loadModels();
   }
 
   async function handleDeleteModel(id, btn) {
     const model = state.models.find((m) => m.id === id);
     if (!model) return;
-    const storedPart = model.source_type === "upload" ? "以及后端保存的文件本体" : "";
-    const ok = await askConfirm({
-      title: "删除这个模型？",
-      message: `将永久删除模型「${model.name}」、它的全部授权记录${storedPart}。此操作不可撤销。`,
+    const mode = await askChoice({
+      title: `删除模型「${model.name}」`,
+      message: "请选择删除方式。删除使用状态标记，不立即物理删除文件；已授权用户会收到站内通知。",
+      options: [
+        { value: "immediate", label: "立即执行", desc: "立即删除并撤销全部授权，通知用户；7 天后清理文件与旧版本。" },
+        { value: "buffer", label: "7 天缓冲", desc: "通知被授权用户，7 天内仍可访问且可取消；到期后执行删除。" },
+      ],
       confirmText: "确认删除",
     });
-    if (!ok) return;
+    if (!mode) return;
     setBusy(btn, true);
     try {
-      await api(`/api/models/${id}`, { method: "DELETE" });
-      toast(`模型「${model.name}」已删除`, "success");
+      await api(`/api/models/${id}?mode=${mode}`, { method: "DELETE" });
+      toast(mode === "buffer" ? `模型「${model.name}」已进入 7 天删除缓冲` : `模型「${model.name}」已删除（7 天后物理清理）`, "success");
       await loadModels();
+      refreshUnreadCount();
     } catch (err) {
       if (!err.handled) toast(err.message, "error");
       setBusy(btn, false);
@@ -766,11 +1027,14 @@
       <div class="auth-row-info">
         <code class="auth-row-uuid">${esc(a.player_uuid)}</code>
         <div class="auth-row-sub">
+          ${authorizationStatusBadge(a.status)}
           ${a.user_id ? `<span class="linked">已关联注册账号 #${esc(a.user_id)}</span>` : `<span class="unlinked">未关联已注册账号，玩家注册后按 UUID 自动匹配</span>`}
           <span class="sep"></span><span>授权于 ${esc(fmtDate(a.created_at))}</span>
+          ${a.revoke_after ? `<span class="sep"></span><span>计划撤销于 ${esc(fmtDate(a.revoke_after))}</span>` : ""}
         </div>
       </div>
-      <button type="button" class="btn btn-xs btn-ghost-danger" data-revoke="${esc(a.id)}">撤销</button>
+      ${a.status === "active" ? `<button type="button" class="btn btn-xs btn-ghost-danger" data-revoke="${esc(a.id)}">撤销</button>` : ""}
+      ${a.status === "pending_revoke" ? `<button type="button" class="btn btn-xs btn-success-soft" data-cancel-revoke="${esc(a.id)}">取消撤销</button>` : ""}
     </div>`).join("");
   }
 
@@ -808,21 +1072,764 @@
     const model = state.activeModel;
     const auth = state.activeAuths.find((a) => a.id === authId);
     if (!model || !auth) return;
-    const ok = await askConfirm({
+    const mode = await askChoice({
       title: "撤销这条授权？",
-      message: `撤销后，UUID ${auth.player_uuid} 将不再在 /api/models/mine 与查询接口中看到「${model.name}」。已经下载到玩家本地的文件不会被远程删除。`,
+      message: `UUID ${auth.player_uuid} 将不再在 /api/models/mine 与查询接口中看到「${model.name}」。已下载到本地的文件不会被远程删除。`,
+      options: [
+        { value: "immediate", label: "立即撤销", desc: "立即失效并通知玩家；7 天后清理授权记录。" },
+        { value: "buffer", label: "7 天缓冲", desc: "通知玩家，缓冲期内仍可访问且可取消；到期后撤销。" },
+      ],
       confirmText: "确认撤销",
     });
-    if (!ok) return;
+    if (!mode) return;
     setBusy(btn, true);
     try {
-      await api(`/api/models/${model.id}/authorizations/${authId}`, { method: "DELETE" });
-      toast("授权已撤销", "success");
+      await api(`/api/models/${model.id}/authorizations/${authId}?mode=${mode}`, { method: "DELETE" });
+      toast(mode === "buffer" ? "已进入 7 天撤销缓冲" : "授权已立即撤销", "success");
       await loadAuthorizations(model.id);
+      refreshUnreadCount();
     } catch (err) {
       if (!err.handled) toast(err.message, "error");
       setBusy(btn, false);
     }
+  }
+  async function handleCancelAuthorizationRevoke(authId, btn) {
+    const model = state.activeModel;
+    if (!model) return;
+    setBusy(btn, true);
+    try {
+      await api(`/api/models/${model.id}/authorizations/${authId}/cancel-revoke`, { method: "POST" });
+      toast("已取消撤销缓冲，授权继续有效", "success");
+      await loadAuthorizations(model.id);
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  // ----------------------------- 模型更新 / 版本记录 -----------------------------
+
+  function findModel(id) {
+    return (state.models || []).find((m) => m.id === id);
+  }
+  function setEditSourceFields() {
+    const selected = document.querySelector('#edit-model-form input[name="edit-source"]:checked');
+    const mode = selected ? selected.value : "keep";
+    $("edit-model-url-fields").classList.toggle("hidden", mode !== "url");
+    $("edit-model-file-fields").classList.toggle("hidden", mode !== "upload");
+    $("edit-model-url").disabled = mode !== "url";
+    $("edit-model-file").disabled = mode !== "upload";
+  }
+  function openEditModel(id) {
+    const model = findModel(id);
+    if (!model) return;
+    state.editingModelId = id;
+    $("edit-model-form").reset();
+    showFormError($("edit-model-error"), "");
+    $("edit-model-title").textContent = `更新模型 · ${model.name}`;
+    $("edit-model-name").value = model.name || "";
+    $("edit-model-version").value = model.version === "未标注" ? "" : (model.version || "");
+    $("edit-model-description").value = model.description || "";
+    const publicValue = model.is_public ? "true" : "false";
+    const publicRadio = document.querySelector(`#edit-model-form input[name="edit-is-public"][value="${publicValue}"]`);
+    if (publicRadio) publicRadio.checked = true;
+    const keep = document.querySelector('#edit-model-form input[name="edit-source"][value="keep"]');
+    if (keep) keep.checked = true;
+    $("edit-model-url").value = "";
+    $("edit-model-sha").value = "";
+    $("edit-model-size").value = "";
+    $("edit-model-unpublish-action").value = "keep";
+    $("edit-model-unpublish-mode").value = "immediate";
+    $("edit-model-remove-cover").checked = false;
+    setEditSourceFields();
+    openModal("edit-model-modal");
+    window.setTimeout(() => $("edit-model-name").focus(), 30);
+  }
+  async function onEditModelSubmit(event) {
+    event.preventDefault();
+    showFormError($("edit-model-error"), "");
+    const id = state.editingModelId;
+    const model = findModel(id);
+    if (!model) return;
+    const name = $("edit-model-name").value.trim();
+    if (!name) {
+      showFormError($("edit-model-error"), "请输入模型名称");
+      return;
+    }
+    const version = $("edit-model-version").value.trim();
+    const description = $("edit-model-description").value.trim();
+    const publicValue = document.querySelector('#edit-model-form input[name="edit-is-public"]:checked');
+    if (!publicValue) {
+      showFormError($("edit-model-error"), "请选择公开或不公开");
+      return;
+    }
+    const isPublic = publicValue.value === "true";
+    const unpublishAction = $("edit-model-unpublish-action").value;
+    const unpublishMode = $("edit-model-unpublish-mode").value;
+    const sourceChoice = (document.querySelector('#edit-model-form input[name="edit-source"]:checked') || {}).value || "keep";
+    const btn = $("edit-model-submit");
+    setBusy(btn, true, "正在保存…");
+    let saved = null;
+    try {
+      if (sourceChoice === "upload") {
+        const file = $("edit-model-file").files && $("edit-model-file").files[0];
+        if (!file) throw new Error("请选择要重新上传的 .ysm 文件");
+        if (!file.name.toLowerCase().endsWith(".ysm")) throw new Error("模型文件仅允许 .ysm 格式");
+        const body = new FormData();
+        body.append("name", name);
+        body.append("version", version);
+        body.append("description", description);
+        body.append("is_public", isPublic ? "true" : "false");
+        if (model.is_public && !isPublic) {
+          body.append("unpublish_authorization_action", unpublishAction);
+          body.append("unpublish_revoke_mode", unpublishMode);
+        }
+        body.append("file", file);
+        saved = await api(`/api/models/${id}/file`, { method: "POST", body });
+      } else {
+        const payload = { name, version, description, is_public: isPublic };
+        if (model.is_public && !isPublic) {
+          payload.unpublish_authorization_action = unpublishAction;
+          payload.unpublish_revoke_mode = unpublishMode;
+        }
+        if (sourceChoice === "url") {
+          const url = $("edit-model-url").value.trim();
+          if (!/^https?:\/\/[^\s]+$/i.test(url)) throw new Error("请输入合法的 http/https 下载地址");
+          payload.url = url;
+          const sha = $("edit-model-sha").value.trim();
+          const sizeRaw = $("edit-model-size").value.trim();
+          if (sha) payload.sha256_hash = sha;
+          if (sizeRaw !== "") payload.file_size = Number(sizeRaw);
+        }
+        saved = await api(`/api/models/${id}`, { method: "PATCH", body: payload });
+      }
+      // 封面：移除或替换（在模型更新成功后执行）
+      try {
+        if ($("edit-model-remove-cover").checked) {
+          await api(`/api/models/${id}/cover`, { method: "DELETE" });
+        } else if ($("edit-model-cover").files && $("edit-model-cover").files[0]) {
+          const coverBody = new FormData();
+          coverBody.append("file", $("edit-model-cover").files[0]);
+          await api(`/api/models/${id}/cover`, { method: "POST", body: coverBody });
+        }
+      } catch (coverErr) {
+        if (!coverErr.handled) toast(`模型已保存，但封面更新失败：${coverErr.message}`, "error", 6000);
+      }
+    } catch (err) {
+      if (!err.handled) showFormError($("edit-model-error"), err.message);
+      setBusy(btn, false);
+      return;
+    }
+    setBusy(btn, false);
+    if (!saved) return;
+    closeModal("edit-model-modal");
+    state.editingModelId = null;
+    toast(`模型「${saved.name}」已更新`, "success");
+    await loadModels();
+  }
+
+  function renderVersionItem(version, model) {
+    const action = version.source_type === "url"
+      ? (version.file_available ? `<button type="button" class="btn btn-xs btn-soft" data-action="open-version-url" data-url="${esc(version.download_url || "")}">打开旧外链</button>` : "")
+      : (version.file_available ? `<button type="button" class="btn btn-xs btn-soft" data-action="download-version" data-model="${esc(model.id)}" data-version="${esc(version.id)}">${icon("upload", 13)}下载此版本</button>` : "");
+    return `<div class="version-row">
+      <div class="version-main">
+        <span class="badge ${version.is_current ? "is-success" : ""}">${version.is_current ? "当前版本" : "历史版本"}</span>
+        <strong>${esc(version.version || "未标注")}</strong>
+        <span class="version-meta">${esc(fmtDate(version.created_at))} · ${esc(fmtBytes(version.file_size))} · ${sourceLabel(version.source_type)}</span>
+        <div class="version-sub">${version.description ? esc(version.description) : "（无简介）"}</div>
+        <div class="version-sub mono">SHA-256：${esc(shortSha(version.sha256_hash))}${version.file_deleted_at ? ` · 文件已按保留策略清理（${esc(fmtDate(version.file_deleted_at))}）` : ""}</div>
+      </div>
+      <div class="version-actions">${action}</div>
+    </div>`;
+  }
+  async function openVersionsModal(model) {
+    state.versionsModel = model;
+    $("versions-title").textContent = `版本记录 · ${model.name}`;
+    $("versions-list").innerHTML = `<div class="loading-state"><span class="spinner"></span>正在读取版本记录…</div>`;
+    openModal("versions-modal");
+    try {
+      const versions = await api(`/api/models/${model.id}/versions`);
+      state.versions = versions;
+      $("versions-list").innerHTML = versions.length
+        ? versions.map((v) => renderVersionItem(v, model)).join("")
+        : `<div class="empty-inline">暂无版本记录</div>`;
+    } catch (err) {
+      if (!err.handled) $("versions-list").innerHTML = `<div class="empty-inline">${esc(err.message)}</div>`;
+    }
+  }
+  function handleDownloadVersion(btn) {
+    const modelId = Number(btn.dataset.model);
+    const versionId = Number(btn.dataset.version);
+    const version = (state.versions || []).find((v) => v.id === versionId);
+    const suffix = version && version.version ? `-${version.version}` : "";
+    downloadWithAuth(`/api/models/${modelId}/versions/${versionId}/download`, `model-${modelId}${suffix}.ysm`);
+  }
+  async function handleCancelDeleteModel(id, btn) {
+    setBusy(btn, true);
+    try {
+      await api(`/api/models/${id}/cancel-delete`, { method: "POST" });
+      toast("已取消删除缓冲", "success");
+      await loadModels();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+
+  // ----------------------------- 管理员：模型下架 / 恢复 / 转移 -----------------------------
+
+  async function handleTakedownModel(id, btn) {
+    const model = findModel(id);
+    if (!model) return;
+    const choice = await askChoice({
+      title: `下架模型「${model.name}」`,
+      message: "下架后模型立即从公开市场隐藏，作者不能自行重新公开。可选择如何处理已有授权。",
+      options: [
+        { value: "keep", label: "仅下架", desc: "保留已有授权，已授权玩家仍可访问。" },
+        { value: "revoke_immediate", label: "下架并立即撤销授权", desc: "立即撤销全部有效授权并通知用户。" },
+        { value: "revoke_buffer", label: "下架并 7 天缓冲撤销授权", desc: "通知用户，7 天后撤销。" },
+      ],
+      confirmText: "确认下架",
+    });
+    if (!choice) return;
+    setBusy(btn, true);
+    try {
+      const payload = {
+        revoke_authorizations: choice !== "keep",
+        revoke_mode: choice === "revoke_buffer" ? "buffer" : "immediate",
+      };
+      await api(`/api/admin/models/${id}/takedown`, { method: "POST", body: payload });
+      toast(`模型「${model.name}」已下架`, "success");
+      await loadModels();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function handleRestoreTakedown(id, btn) {
+    const model = findModel(id);
+    if (!model) return;
+    const ok = await askConfirm({
+      title: "恢复下架模型？",
+      message: `模型「${model.name}」将恢复为正常状态（仍保持不公开，可再次编辑公开状态）。`,
+      confirmText: "确认恢复",
+    });
+    if (!ok) return;
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/models/${id}/restore-takedown`, { method: "POST" });
+      toast("模型已恢复", "success");
+      await loadModels();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function handleTransferModel(id, btn) {
+    const model = findModel(id);
+    if (!model) return;
+    let candidates = [];
+    try {
+      const [authors, admins] = await Promise.all([
+        api("/api/admin/users?role=author"),
+        api("/api/admin/users?role=admin"),
+      ]);
+      candidates = [...authors, ...admins].filter((u) => u.status === "active" && !u.deleted_at && u.role !== "player");
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      return;
+    }
+    if (!candidates.length) {
+      toast("没有可用的目标作者或管理员", "error");
+      return;
+    }
+    const target = await askSelect({
+      title: "转移模型作者",
+      message: `把模型「${model.name}」转移给其他作者（删除作者前必须先转移或下架其模型）。`,
+      options: candidates.map((u) => ({ value: String(u.id), label: `${displayName(u)} (@${u.username} · ${ROLE_LABELS[u.role] || u.role} · #${u.id})` })),
+      confirmText: "转移作者",
+    });
+    if (!target) return;
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/models/${id}/transfer`, { method: "POST", body: { author_id: Number(target) } });
+      toast("已转移模型作者", "success");
+      await loadModels();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+
+  // ----------------------------- 公开模型市场 -----------------------------
+
+  async function loadMarket() {
+    renderViewLoading("正在加载公开模型市场…");
+    const m = state.market || (state.market = { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" });
+    const params = new URLSearchParams({ page: String(m.page || 1), page_size: "12", sort: m.sort || "updated" });
+    if (m.q) params.set("q", m.q);
+    try {
+      const data = await api(`/api/market/models?${params.toString()}`, { auth: false });
+      if (state.view !== "market") return;
+      state.market = { items: data.items, total: data.total, page: data.page, pages: data.pages, q: m.q, sort: m.sort || "updated" };
+      renderMarket();
+    } catch (err) {
+      if (!err.handled && state.view === "market") renderViewError(err);
+    }
+  }
+  function marketCardHtml(item) {
+    return `<article class="market-card" data-action="market-detail" data-id="${esc(item.id)}">
+      <div class="market-cover-wrap"><img class="market-cover" alt="" src="${esc(item.cover_url)}" loading="lazy"></div>
+      <div class="market-card-body">
+        <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
+        <h3>${esc(item.name)}</h3>
+        <p class="market-author">作者：${esc(item.author_name)}</p>
+        <p class="market-desc">${esc(item.description || "暂无简介")}</p>
+        <div class="market-dates"><span>上传 ${esc(fmtDate(item.created_at))}</span><span>更新 ${esc(fmtDate(item.updated_at))}</span></div>
+        <button type="button" class="btn btn-sm btn-soft" data-action="market-detail" data-id="${esc(item.id)}">查看详情</button>
+      </div>
+    </article>`;
+  }
+  function renderMarket() {
+    const m = state.market || { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" };
+    const cards = m.items.length
+      ? m.items.map(marketCardHtml).join("")
+      : `<div class="empty-state"><div class="empty-icon">${icon("inbox", 27)}</div><h3>没有找到公开模型</h3><p>尝试更换搜索关键词，或等待作者在后台将模型设为公开。</p></div>`;
+    const pager = m.pages > 1
+      ? `<div class="pager"><button type="button" class="btn btn-sm btn-ghost" data-action="market-page" data-page="${m.page - 1}" ${m.page <= 1 ? "disabled" : ""}>上一页</button><span class="pager-info">第 ${m.page} / ${m.pages} 页 · 共 ${m.total} 个</span><button type="button" class="btn btn-sm btn-ghost" data-action="market-page" data-page="${m.page + 1}" ${m.page >= m.pages ? "disabled" : ""}>下一页</button></div>`
+      : "";
+    $("view-root").innerHTML = `<div class="view view-enter">
+      <div class="panel market-toolbar">
+        <form id="market-search-form" class="inline-form" novalidate>
+          <div class="field grow"><label for="market-q">搜索公开模型</label><input id="market-q" type="search" maxlength="100" placeholder="名称、简介、版本或作者" value="${esc(m.q || "")}" autocomplete="off"></div>
+          <div class="field"><label for="market-sort">排序</label><select id="market-sort"><option value="updated" ${m.sort === "updated" ? "selected" : ""}>最近更新</option><option value="newest" ${m.sort === "newest" ? "selected" : ""}>最新上传</option><option value="name" ${m.sort === "name" ? "selected" : ""}>名称</option></select></div>
+          <button type="submit" class="btn btn-primary">${icon("spark", 15)}搜索</button>
+        </form>
+        <p class="panel-lead">公开模型可被浏览；登录且 Minecraft UUID 已验证的用户可以点击「自助领取」直接获得授权，无需作者审批。</p>
+      </div>
+      <div class="section-head"><h2>公开模型 <span class="count-badge">${m.total}</span></h2><span class="section-note">${m.q ? `搜索：${esc(m.q)}` : "全部公开模型"}</span></div>
+      <div class="market-grid">${cards}</div>
+      ${pager}
+    </div>`;
+  }
+  async function loadMarketDetail(id) {
+    state.view = "marketDetail";
+    renderViewLoading("正在加载模型详情…");
+    window.scrollTo(0, 0);
+    try {
+      const item = await api(`/api/market/models/${id}`, { auth: false });
+      state.marketDetail = item;
+      renderMarketDetail();
+    } catch (err) {
+      if (!err.handled) {
+        $("view-root").innerHTML = `<div class="view view-enter"><div class="empty-state"><div class="empty-icon">${icon("alert", 26)}</div><h3>模型不存在或已下架</h3><p>${esc(err.message)}</p><button type="button" class="btn btn-ghost" data-action="market-back">返回市场</button></div></div>`;
+      }
+    }
+  }
+  function renderMarketDetail() {
+    const item = state.marketDetail;
+    if (!item) return;
+    const verified = Boolean(state.user && state.user.minecraft_verified);
+    $("view-root").innerHTML = `<div class="view view-enter">
+      <div class="detail-top-actions"><button type="button" class="btn btn-sm btn-ghost" data-action="market-back">← 返回市场</button></div>
+      <div class="market-detail panel">
+        <div class="market-detail-cover"><img alt="" src="${esc(item.cover_url)}"></div>
+        <div class="market-detail-body">
+          <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
+          <h2>${esc(item.name)}</h2>
+          <p class="market-author">作者：${esc(item.author_name)}</p>
+          <p class="market-detail-desc">${esc(item.description || "暂无简介")}</p>
+          <dl class="detail-meta">
+            <div><dt>模型大小</dt><dd>${esc(fmtBytes(item.file_size))}</dd></div>
+            <div><dt>模型版本</dt><dd>${esc(item.version || "未标注")}</dd></div>
+            <div><dt>上传日期</dt><dd>${esc(fmtDate(item.created_at))}</dd></div>
+            <div><dt>更新日期</dt><dd>${esc(fmtDate(item.updated_at))}</dd></div>
+            <div class="wide"><dt>SHA-256</dt><dd class="hash-line"><code title="${esc(item.sha256_hash)}">${esc(shortSha(item.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(item.sha256_hash)}" aria-label="复制 SHA-256">${icon("copy", 14)}</button></dd></div>
+          </dl>
+          ${verified
+            ? `<button type="button" class="btn btn-primary btn-lg" data-action="claim-model" data-id="${esc(item.id)}">${icon("shield", 16)}自助领取授权</button><p class="field-hint">领取后将直接授权给当前已验证的 Minecraft UUID：<code>${esc(state.user.minecraft_uuid || "")}</code>，无需作者审批。</p>`
+            : `<div class="oauth-status is-warning">${icon("alert", 17)}<div><strong>当前账号尚未验证正版 Minecraft UUID</strong><p>请使用 Microsoft 账号登录 / 注册并完成验证后，再回到市场领取公开模型。</p></div></div>`}
+        </div>
+      </div>
+    </div>`;
+  }
+  async function handleClaimModel(id, btn) {
+    setBusy(btn, true, "领取中…");
+    try {
+      const result = await api(`/api/market/models/${id}/claim`, { method: "POST" });
+      toast(result.already_authorized ? "你已拥有该模型的授权，无需重复领取" : "授权已到账，可在「我的授权」中查看", "success");
+      refreshUnreadCount();
+      await loadMarketDetail(id);
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+
+  // ----------------------------- 站内通知 -----------------------------
+
+  function notificationTypeLabel(type) {
+    const labels = {
+      authorization_granted: "授权已到账",
+      authorization_revoke_scheduled: "授权撤销缓冲",
+      authorization_revoked: "授权已撤销",
+      authorization_revoke_cancelled: "授权撤销已取消",
+      model_delete_scheduled: "模型删除缓冲",
+      model_deleted: "模型已删除",
+      model_delete_cancelled: "模型删除已取消",
+      model_taken_down: "模型已下架",
+      model_restored: "模型已恢复",
+      model_transferred: "模型已转移",
+      model_transferred_away: "模型已转出",
+    };
+    return labels[type] || type;
+  }
+  async function loadNotifications() {
+    renderViewLoading("正在加载消息通知…");
+    try {
+      const data = await api("/api/notifications?limit=100");
+      if (state.view !== "notifications") return;
+      state.notifications = data;
+      setUnreadBadge(data.unread_count || 0);
+      renderNotifications();
+    } catch (err) {
+      if (!err.handled && state.view === "notifications") renderViewError(err);
+    }
+  }
+  function renderNotifications() {
+    const data = state.notifications || { items: [], total: 0, unread_count: 0 };
+    const rows = data.items.length
+      ? data.items.map((n) => `<div class="notification-row ${n.is_read ? "is-read" : "is-unread"}">
+          <div class="notification-icon">${icon(n.is_read ? "check" : "inbox", 17)}</div>
+          <div class="notification-main">
+            <div class="notification-head"><strong>${esc(n.title)}</strong><span class="badge ${n.is_read ? "" : "is-pending"}">${n.is_read ? "已读" : "未读"}</span><span class="notification-type">${esc(notificationTypeLabel(n.type))}</span></div>
+            <p>${esc(n.message)}</p>
+            <small>${esc(fmtDate(n.created_at))}${n.model_id ? ` · 模型 #${esc(n.model_id)}` : ""}</small>
+          </div>
+          ${n.is_read ? "" : `<button type="button" class="btn btn-xs btn-soft" data-action="read-notification" data-id="${esc(n.id)}">标为已读</button>`}
+        </div>`).join("")
+      : `<div class="empty-inline">暂时没有通知。取消授权、删除模型或 7 天缓冲开始 / 到期 / 取消时会通知你。</div>`;
+    $("view-root").innerHTML = `<div class="view view-enter">
+      <div class="section-head"><h2>消息通知 <span class="count-badge">${data.unread_count} 未读</span></h2><div class="section-tools"><span class="section-note">共 ${data.total} 条</span><button type="button" class="btn btn-sm btn-soft" data-action="refresh-notifications">${icon("clock", 14)}刷新</button><button type="button" class="btn btn-sm btn-primary" data-action="read-all-notifications" ${data.unread_count ? "" : "disabled"}>全部标为已读</button></div></div>
+      <div class="panel notification-list">${rows}</div>
+    </div>`;
+  }
+  async function handleReadNotification(id, btn) {
+    setBusy(btn, true);
+    try {
+      await api(`/api/notifications/${id}/read`, { method: "POST" });
+      await loadNotifications();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function handleReadAllNotifications(btn) {
+    setBusy(btn, true, "处理中…");
+    try {
+      await api("/api/notifications/read-all", { method: "POST" });
+      toast("全部通知已标为已读", "success");
+      await loadNotifications();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+
+  // ----------------------------- 管理员：用户管理 -----------------------------
+
+  function allKnownUsers() {
+    return [...(state.adminUsers || []), ...(state.authors || [])];
+  }
+  function findKnownUser(id) {
+    if (state.view === "authors") return (state.authors || []).find((u) => u.id === id);
+    if (state.view === "users") return (state.adminUsers || []).find((u) => u.id === id);
+    return allKnownUsers().find((u) => u.id === id);
+  }
+  async function loadAdminUsers() {
+    renderViewLoading("正在加载用户列表…");
+    try {
+      const users = await api("/api/admin/users");
+      if (state.view !== "users") return;
+      state.adminUsers = users;
+      renderAdminUsers();
+    } catch (err) {
+      if (!err.handled && state.view === "users") renderViewError(err);
+    }
+  }
+  function renderAdminUsers() {
+    const users = state.adminUsers || [];
+    const verifyBadge = (v) => v ? '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>' : '<span class="badge is-pending">未验证</span>';
+    const rows = users.length ? users.map((u) => {
+      const authHtml = (u.authorized_models || []).length
+        ? u.authorized_models.map((a) => `<div class="inline-auth"><span>${esc(a.model_name)} ${authorizationStatusBadge(a.status)}</span>${a.status === "pending_revoke" ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="admin-cancel-auth-revoke" data-auth-id="${esc(a.id)}">取消撤销</button>` : `<button type="button" class="btn btn-xs btn-ghost-danger" data-action="admin-revoke-auth" data-auth-id="${esc(a.id)}">取消授权</button>`}</div>`).join("")
+        : '<span class="cell-sub">无</span>';
+      const active = u.status === "active";
+      return `<tr>
+        <td><span class="cell-main">${esc(displayName(u))}</span><span class="cell-sub">@${esc(u.username)} · #${esc(u.id)} · ${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
+        <td><code class="mono-text">${esc(u.minecraft_uuid || "—")}</code></td>
+        <td>${verifyBadge(u.minecraft_verified)}</td>
+        <td>${authHtml}${u.model_count ? `<span class="cell-sub">名下模型 ${esc(u.model_count)} 个</span>` : ""}</td>
+        <td>${u.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : u.status === "disabled" ? '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>' : `<span class="badge">${esc(userStatusLabel(u.status))}</span>`}</td>
+        <td class="nowrap">${esc(fmtDate(u.created_at))}</td>
+        <td><div class="table-actions">
+          <button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(u.id)}">修改</button>
+          <button type="button" class="btn btn-xs ${active ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-user-status" data-id="${esc(u.id)}">${active ? "禁用" : "启用"}</button>
+          <button type="button" class="btn btn-xs btn-soft" data-action="reset-password" data-id="${esc(u.id)}">重置密码</button>
+          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(u.id)}">软删除</button>
+        </div></td>
+      </tr>`;
+    }).join("") : `<tr><td colspan="7"><div class="empty-inline">暂无用户</div></td></tr>`;
+    $("view-root").innerHTML = `<div class="view view-enter">
+      <div class="stats-grid">
+        <div class="stat-card"><div class="stat-icon">${icon("user", 19)}</div><div class="stat-copy"><small>用户总数（未删除）</small><strong>${users.length}</strong></div></div>
+        <div class="stat-card"><div class="stat-icon is-teal">${icon("shield", 19)}</div><div class="stat-copy"><small>已验证正版 UUID</small><strong>${users.filter((u) => u.minecraft_verified).length}</strong></div></div>
+        <div class="stat-card"><div class="stat-icon is-rose">${icon("alert", 19)}</div><div class="stat-copy"><small>已禁用</small><strong>${users.filter((u) => u.status === "disabled").length}</strong></div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 UUID 验证状态与已授权模型，取消授权、禁用、重置密码或软删除账号</p></div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>用户</th><th>Minecraft UUID</th><th>UUID 验证</th><th>已授权模型</th><th>状态</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </div>
+      <div class="info-strip">${icon("info", 16)}<span>「不能删除最后一个管理员」：禁用 / 降级 / 软删除最后一个管理员会被拒绝；删除作者前必须先转移或下架其全部未处理模型。</span></div>
+    </div>`;
+  }
+  async function handleAdminRevokeAuth(authId, btn) {
+    const mode = await askChoice({
+      title: "取消这条授权？",
+      message: "请选择立即执行或 7 天缓冲。撤销后会通知被授权用户。",
+      options: [
+        { value: "immediate", label: "立即撤销", desc: "立即失效并通知用户。" },
+        { value: "buffer", label: "7 天缓冲", desc: "缓冲期内仍有效，可取消。" },
+      ],
+      confirmText: "确认撤销",
+    });
+    if (!mode) return;
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/authorizations/${authId}?mode=${mode}`, { method: "DELETE" });
+      toast("授权已处理", "success");
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function handleAdminCancelAuthRevoke(authId, btn) {
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/authorizations/${authId}/cancel-revoke`, { method: "POST" });
+      toast("已取消撤销缓冲", "success");
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function reloadAdminUserView() {
+    if (state.view === "authors") await loadAuthors();
+    else if (state.view === "users") await loadAdminUsers();
+    else if (state.view === "queues") await loadQueues();
+  }
+  async function handleToggleUserStatus(id, btn) {
+    const user = findKnownUser(id);
+    if (!user) return;
+    const next = user.status === "active" ? "disabled" : "active";
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/users/${id}`, { method: "PATCH", body: { status: next } });
+      toast(next === "disabled" ? `已禁用账号 @${user.username}` : `已启用账号 @${user.username}`, "success");
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function handleDeleteUser(id, btn) {
+    const user = findKnownUser(id);
+    if (!user) return;
+    const ok = await askConfirm({
+      title: "软删除这个账号？",
+      message: `账号「${displayName(user)}」(@${user.username}) 将被软删除，无法再登录；已有站内通知与审计记录保留。\n\n若该账号是最后一个管理员，或作者仍有未处理模型，删除会被拒绝。`,
+      confirmText: "确认软删除",
+    });
+    if (!ok) return;
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/users/${id}`, { method: "DELETE" });
+      toast(`账号 @${user.username} 已软删除`, "success");
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error", 6000);
+      setBusy(btn, false);
+    }
+  }
+  function openEditUserModal(id) {
+    const user = findKnownUser(id);
+    if (!user) return;
+    state.editingUserId = id;
+    $("edit-user-form").reset();
+    showFormError($("edit-user-error"), "");
+    $("edit-user-title").textContent = `修改账号 · ${displayName(user)}`;
+    $("edit-user-username").value = user.username;
+    $("edit-user-role").value = user.role;
+    $("edit-user-status").value = user.status === "pending" ? "pending" : (user.status === "active" ? "active" : "disabled");
+    $("edit-user-mcname").value = user.minecraft_name || "";
+    openModal("edit-user-modal");
+  }
+  async function onEditUserSubmit(event) {
+    event.preventDefault();
+    showFormError($("edit-user-error"), "");
+    const id = state.editingUserId;
+    if (!id) return;
+    const btn = $("edit-user-submit");
+    const payload = {
+      role: $("edit-user-role").value,
+      minecraft_name: $("edit-user-mcname").value.trim(),
+    };
+    const statusValue = $("edit-user-status").value;
+    if (statusValue !== "pending") payload.status = statusValue;
+    setBusy(btn, true, "保存中…");
+    try {
+      await api(`/api/admin/users/${id}`, { method: "PATCH", body: payload });
+      toast("账号信息已更新", "success");
+      closeModal("edit-user-modal");
+      state.editingUserId = null;
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) showFormError($("edit-user-error"), err.message);
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+  async function handleResetPassword(id, btn) {
+    const user = findKnownUser(id);
+    if (!user) return;
+    const ok = await askConfirm({
+      title: "重置登录密码？",
+      message: `将为账号 @${user.username} 生成一次临时密码并替换原有本地密码哈希。临时密码只在接下来弹窗中显示一次。`,
+      confirmText: "生成临时密码",
+    });
+    if (!ok) return;
+    setBusy(btn, true, "生成中…");
+    try {
+      const result = await api(`/api/admin/users/${id}/reset-password`, { method: "POST", body: {} });
+      state.tempPassword = result.temporary_password;
+      $("password-modal-title").textContent = `临时密码 · @${result.username}`;
+      $("password-modal-value").textContent = result.temporary_password;
+      $("password-modal-copy").dataset.copy = result.temporary_password;
+      openModal("password-modal");
+      toast("临时密码已生成，请立即复制", "success");
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+    } finally {
+      setBusy(btn, false);
+    }
+  }
+
+  // ----------------------------- 管理员：删除 / 撤销队列与通知记录 -----------------------------
+
+  async function loadQueues() {
+    renderViewLoading("正在加载队列…");
+    try {
+      const data = await api("/api/admin/queues");
+      if (state.view !== "queues") return;
+      state.queues = data;
+      renderQueues();
+    } catch (err) {
+      if (!err.handled && state.view === "queues") renderViewError(err);
+    }
+  }
+  function renderQueueTable(items, emptyText, kind) {
+    if (!items || !items.length) return `<div class="empty-inline">${esc(emptyText)}</div>`;
+    const rows = items.map((item) => {
+      const action = kind === "pendingModel"
+        ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="admin-cancel-model-delete" data-id="${esc(item.id)}">取消删除</button>`
+        : kind === "pendingAuth"
+          ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="admin-cancel-auth-revoke" data-auth-id="${esc(item.id)}">取消撤销</button>`
+          : "";
+      return `<tr>
+        <td>${esc(item.kind === "model_delete" ? "模型删除" : "授权撤销")}</td>
+        <td><span class="cell-main">${esc(item.model_name || "—")}</span><span class="cell-sub">${esc(item.target || "—")} · #${esc(item.id)}</span></td>
+        <td><span class="badge">${esc(item.mode === "buffer" ? "7 天缓冲" : "立即执行")}</span></td>
+        <td>${esc(item.status)}</td>
+        <td class="nowrap">${esc(fmtDate(item.execute_after || item.purge_after || item.created_at))}</td>
+        <td>${action}</td>
+      </tr>`;
+    }).join("");
+    return `<div class="table-wrap"><table class="data-table"><thead><tr><th>类型</th><th>模型 / 目标</th><th>方式</th><th>状态</th><th>执行 / 清理时间</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  }
+  function renderQueues() {
+    const q = state.queues || { pending_model_deletions: [], pending_authorization_revocations: [], awaiting_purge_models: [], awaiting_purge_authorizations: [], history: [] };
+    $("view-root").innerHTML = `<div class="view view-enter">
+      <div class="panel">
+        <div class="panel-head"><h2>${icon("clock", 17)}到期清理</h2><p>后台任务按清理间隔自动执行；也可手动立即执行一次</p></div>
+        <p class="panel-lead">7 天缓冲到期后撤销授权 / 删除模型并发送通知；已删除模型与已撤销授权在清理宽限期结束后清理文件、保留版本与审计记录。</p>
+        <button type="button" class="btn btn-primary" data-action="admin-run-cleanup">${icon("clock", 16)}立即执行到期清理</button>
+      </div>
+      <div class="panel"><div class="panel-head"><h2>待执行模型删除 <span class="count-badge">${q.pending_model_deletions.length}</span></h2></div>${renderQueueTable(q.pending_model_deletions, "没有处于 7 天删除缓冲的模型。", "pendingModel")}</div>
+      <div class="panel"><div class="panel-head"><h2>待执行授权撤销 <span class="count-badge">${q.pending_authorization_revocations.length}</span></h2></div>${renderQueueTable(q.pending_authorization_revocations, "没有处于 7 天撤销缓冲的授权。", "pendingAuth")}</div>
+      <div class="panel"><div class="panel-head"><h2>等待清理的已删除模型 <span class="count-badge">${q.awaiting_purge_models.length}</span></h2></div>${renderQueueTable(q.awaiting_purge_models, "没有等待清理的已删除模型。", "")}</div>
+      <div class="panel"><div class="panel-head"><h2>等待清理的已撤销授权 <span class="count-badge">${q.awaiting_purge_authorizations.length}</span></h2></div>${renderQueueTable(q.awaiting_purge_authorizations, "没有等待清理的已撤销授权。", "")}</div>
+      <div class="panel"><div class="panel-head"><h2>最近队列 / 历史 <span class="count-badge">${q.history.length}</span></h2><p>最多显示 100 条当前队列与已执行记录</p></div>${renderQueueTable(q.history, "暂无记录。", "")}</div>
+    </div>`;
+  }
+  async function handleAdminRunCleanup(btn) {
+    setBusy(btn, true, "清理中…");
+    try {
+      const result = await api("/api/admin/cleanup/run", { method: "POST" });
+      toast(`清理完成：撤销授权 ${result.authorizations_revoked}、到期删除模型 ${result.models_deleted}、清理模型 ${result.models_purged}、清理旧版本文件 ${result.version_files_deleted}`, "success", 6500);
+      await loadQueues();
+      refreshUnreadCount();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function handleAdminCancelModelDelete(id, btn) {
+    setBusy(btn, true);
+    try {
+      await api(`/api/admin/models/${id}/cancel-delete`, { method: "POST" });
+      toast("已取消模型删除缓冲", "success");
+      await loadQueues();
+    } catch (err) {
+      if (!err.handled) toast(err.message, "error");
+      setBusy(btn, false);
+    }
+  }
+  async function loadAdminNotifications() {
+    renderViewLoading("正在加载通知记录…");
+    try {
+      const data = await api("/api/admin/notifications?limit=200");
+      if (state.view !== "adminnotes") return;
+      state.adminNotifications = data;
+      renderAdminNotifications();
+    } catch (err) {
+      if (!err.handled && state.view === "adminnotes") renderViewError(err);
+    }
+  }
+  function renderAdminNotifications() {
+    const data = state.adminNotifications || { items: [], total: 0 };
+    const rows = data.items.length ? data.items.map((n) => `<tr>
+        <td class="nowrap">${esc(fmtDate(n.created_at))}</td>
+        <td><span class="cell-main">${esc(n.username || (n.user_id ? `#${n.user_id}` : "未关联账号"))}</span><span class="cell-sub">${esc(n.player_uuid || "")}</span></td>
+        <td><span class="badge">${esc(notificationTypeLabel(n.type))}</span></td>
+        <td><span class="cell-main">${esc(n.title)}</span><span class="cell-sub">${esc(n.message)}</span></td>
+        <td>${n.is_read ? "已读" : "未读"}</td>
+      </tr>`).join("") : `<tr><td colspan="5"><div class="empty-inline">暂无通知记录</div></td></tr>`;
+    $("view-root").innerHTML = `<div class="view view-enter">
+      <div class="panel">
+        <div class="panel-head"><h2>${icon("inbox", 17)}通知记录 <span class="count-badge">${data.total}</span></h2><p>最新 ${data.items.length} 条 · 仅管理员可查看</p></div>
+        <div class="table-wrap"><table class="data-table">
+          <thead><tr><th>时间</th><th>接收用户 / UUID</th><th>类型</th><th>标题与内容</th><th>状态</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+      </div>
+    </div>`;
   }
 
   // ----------------------------- 作者审批 -----------------------------
@@ -843,6 +1850,7 @@
     const authors = state.authors;
     const pending = authors.filter((a) => a.status === "pending");
     const active = authors.filter((a) => a.status === "active");
+    const disabled = authors.filter((a) => a.status === "disabled");
     const requests = pending.map((a) => `<div class="author-request">
       <div class="request-main">
         <div class="avatar" aria-hidden="true">${esc((displayName(a) || "?").slice(0, 1).toUpperCase())}</div>
@@ -857,29 +1865,30 @@
       </div>
     </div>`).join("");
     const table = authors.length ? `<div class="table-wrap"><table class="data-table">
-      <thead><tr><th>作者</th><th>Minecraft UUID</th><th>状态</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
+      <thead><tr><th>作者</th><th>Minecraft UUID</th><th>状态</th><th>已上传模型</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
       <tbody>${authors.map((a) => `<tr>
         <td><span class="cell-main">${esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span></td>
         <td><code class="mono-text">${esc(a.minecraft_uuid || "—")}</code></td>
-        <td>${statusBadge(a.status)}</td>
+        <td>${a.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : a.status === "pending" ? '<span class="badge is-pending"><span class="badge-dot"></span>待审批</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>'}</td>
+        <td>${esc(a.model_count ?? 0)}</td>
         <td class="nowrap">${esc(fmtDate(a.created_at))}</td>
         <td><div class="table-actions">${a.status === "pending"
           ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="approve-author" data-id="${esc(a.id)}">通过</button><button type="button" class="btn btn-xs btn-ghost-danger" data-action="reject-author" data-id="${esc(a.id)}">拒绝</button>`
-          : `<span class="cell-sub">审核已完成</span>`}</div></td>
+          : `<button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(a.id)}">修改</button><button type="button" class="btn btn-xs ${a.status === "active" ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-user-status" data-id="${esc(a.id)}">${a.status === "active" ? "禁用" : "启用"}</button><button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(a.id)}">删除</button>`}</div></td>
       </tr>`).join("")}</tbody>
     </table></div>` : `<div class="empty-inline">暂无作者账号注册。新作者完成注册后会出现在这里。</div>`;
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="stats-grid">
         <div class="stat-card"><div class="stat-icon is-rose">${icon("clock", 19)}</div><div class="stat-copy"><small>待审批申请</small><strong>${pending.length}</strong></div></div>
         <div class="stat-card"><div class="stat-icon is-green">${icon("userCheck", 19)}</div><div class="stat-copy"><small>已通过作者</small><strong>${active.length}</strong></div></div>
-        <div class="stat-card"><div class="stat-icon is-violet">${icon("user", 19)}</div><div class="stat-copy"><small>作者账号总数</small><strong>${authors.length}</strong></div></div>
+        <div class="stat-card"><div class="stat-icon is-violet">${icon("user", 19)}</div><div class="stat-copy"><small>已禁用 / 作者总数</small><strong>${disabled.length} / ${authors.length}</strong></div></div>
       </div>
       <div class="panel">
         <div class="panel-head"><h2>${icon("clock", 17)}待审批申请 <span class="count-badge">${pending.length}</span></h2><p>通过后作者可立即登录并登记模型</p></div>
         ${pending.length ? `<div class="request-list">${requests}</div>` : `<div class="empty-ok"><span class="ok-icon">${icon("check", 16)}</span><span>当前没有待审批的作者申请，所有申请都已处理。</span></div>`}
       </div>
       <div class="panel">
-        <div class="panel-head"><h2>${icon("userCheck", 17)}全部作者 <span class="count-badge">${authors.length}</span></h2><p>包含待审批与已通过的作者账号</p></div>
+        <div class="panel-head"><h2>${icon("userCheck", 17)}全部作者 <span class="count-badge">${authors.length}</span></h2><p>包含待审批、正常与已禁用的作者账号；删除作者前需先转移或下架其未处理模型</p></div>
         ${table}
       </div>
     </div>`;
@@ -1155,6 +2164,44 @@
         <div id="storage-form-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
         <div class="setting-actions"><button type="button" id="storage-save" class="btn btn-primary" data-action="save-storage-settings">保存存储设置</button></div>
       </div>
+
+      <div class="panel setting-card" id="limits-settings-card">
+        <div class="panel-head">
+          <h2><span class="storage-title-icon">${icon("upload", 16)}</span>上传限制与版本保留</h2>
+          <span class="admin-only-tag">${icon("lock", 12)}仅管理员可查看 / 修改</span>
+        </div>
+        <p class="panel-lead">模型文件只允许 <code>.ysm</code>（检查 YSGP 文件头），封面只允许 jpg / png / webp（检查文件头）。修改后立即生效；超限上传返回 413。</p>
+        <div class="oauth-form-grid">
+          <div class="field">
+            <label for="setting-max-model-mb">模型文件最大大小（MB）</label>
+            <input id="setting-max-model-mb" type="number" min="0.01" step="0.01" value="${esc(((Number(s.max_model_upload_bytes || 0)) / 1048576).toFixed(2))}">
+            <p class="field-hint">默认 20 MB。同时用于外链自动哈希的大小上限。</p>
+          </div>
+          <div class="field">
+            <label for="setting-max-cover-mb">封面图片最大大小（MB）</label>
+            <input id="setting-max-cover-mb" type="number" min="0.01" step="0.01" value="${esc(((Number(s.max_cover_upload_bytes || 0)) / 1048576).toFixed(2))}">
+            <p class="field-hint">默认 5 MB。单张封面保存到 <code>covers/</code>，替换时删除旧文件。</p>
+          </div>
+          <div class="field">
+            <label for="setting-retention-mode">旧版本文件清理策略</label>
+            <select id="setting-retention-mode">
+              <option value="count" ${s.model_version_retention_mode !== "days" ? "selected" : ""}>按最近版本数量保留（默认最近 3 个旧版本）</option>
+              <option value="days" ${s.model_version_retention_mode === "days" ? "selected" : ""}>按最近天数保留（默认最近 30 天）</option>
+            </select>
+            <p class="field-hint">版本记录永久保留；这里只决定旧版本文件是否清理，清理后旧版本记录仍可查看。</p>
+          </div>
+          <div class="field">
+            <label for="setting-retention-count">保留旧版本数量（count 模式）</label>
+            <input id="setting-retention-count" type="number" min="0" max="100" step="1" value="${esc(s.model_version_retention_count ?? 3)}">
+          </div>
+          <div class="field">
+            <label for="setting-retention-days">保留旧版本天数（days 模式）</label>
+            <input id="setting-retention-days" type="number" min="0" max="3650" step="1" value="${esc(s.model_version_retention_days ?? 30)}">
+          </div>
+        </div>
+        <div id="limits-form-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
+        <div class="setting-actions"><button type="button" id="limits-save" class="btn btn-primary" data-action="save-limit-settings">保存上传限制与版本保留</button></div>
+      </div>
     </div>`;
     const toggle = $("setting-auto-approve");
     if (toggle) {
@@ -1310,6 +2357,51 @@
     toast(`存储迁移完成：复制并校验 ${result.files_copied} 个文件，复用 ${result.files_reused} 个，已切换到新目录`, "success", 6500);
   }
 
+  async function handleSaveLimitSettings(btn) {
+    const errorEl = $("limits-form-error");
+    showFormError(errorEl, "");
+    const modelMb = Number($("setting-max-model-mb").value);
+    const coverMb = Number($("setting-max-cover-mb").value);
+    const count = Number($("setting-retention-count").value);
+    const days = Number($("setting-retention-days").value);
+    if (!Number.isFinite(modelMb) || modelMb <= 0) {
+      showFormError(errorEl, "模型文件最大大小必须是大于 0 的数字（MB）");
+      return;
+    }
+    if (!Number.isFinite(coverMb) || coverMb <= 0) {
+      showFormError(errorEl, "封面图片最大大小必须是大于 0 的数字（MB）");
+      return;
+    }
+    if (!Number.isInteger(count) || count < 0) {
+      showFormError(errorEl, "保留旧版本数量必须是非负整数");
+      return;
+    }
+    if (!Number.isInteger(days) || days < 0) {
+      showFormError(errorEl, "保留旧版本天数必须是非负整数");
+      return;
+    }
+    const payload = {
+      max_model_upload_bytes: Math.max(1, Math.round(modelMb * 1024 * 1024)),
+      max_cover_upload_bytes: Math.max(1, Math.round(coverMb * 1024 * 1024)),
+      model_version_retention_mode: $("setting-retention-mode").value,
+      model_version_retention_count: count,
+      model_version_retention_days: days,
+    };
+    setBusy(btn, true, "保存中…");
+    let saved = null;
+    try {
+      saved = await api("/api/admin/settings", { method: "PUT", body: payload });
+    } catch (err) {
+      if (!err.handled) showFormError(errorEl, err.message);
+    } finally {
+      setBusy(btn, false);
+    }
+    if (!saved) return;
+    state.settings = saved;
+    toast("上传限制与版本保留策略已保存并立即生效", "success");
+    if (state.view === "settings") renderSettings();
+  }
+
   async function handleMigrateLegacyStorage(btn) {
     const s = state.settings || {};
     const count = Number(s.storage_legacy_file_count || 0);
@@ -1352,6 +2444,9 @@
   }
   function myCardHtml(model) {
     const isUrl = model.source_type === "url";
+    const downloadBtn = isUrl
+      ? `<button type="button" class="btn btn-sm btn-primary" data-action="open-model-url" data-url="${esc(model.download_url)}">打开下载外链</button>`
+      : `<button type="button" class="btn btn-sm btn-primary" data-action="download-model" data-id="${esc(model.id)}" data-name="${esc(model.name)}">下载当前版本</button>`;
     return `<article class="my-card">
       <div class="model-icon ${isUrl ? "url" : "upload"}">${icon(isUrl ? "link" : "upload", 20)}</div>
       <div class="my-card-info">
@@ -1359,6 +2454,7 @@
         <div class="badge-row"><span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span><span class="badge">${esc(fmtBytes(model.file_size))}</span><span class="badge">#${esc(model.id)}</span></div>
         <div class="hash-line"><code title="${esc(model.sha256_hash)}">${esc(shortSha(model.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(model.sha256_hash)}" title="复制完整 SHA-256" aria-label="复制完整 SHA-256">${icon("copy", 14)}</button></div>
       </div>
+      <div class="my-card-actions">${downloadBtn}</div>
     </article>`;
   }
   function renderMyModels(models) {
@@ -1368,7 +2464,7 @@
       : `<div class="empty-state"><div class="empty-icon">${icon("inbox", 27)}</div><h3>暂无授权模型</h3><p>当作者或管理员为你的 Minecraft UUID 授予模型后，它们会出现在这里。你无需进行任何操作。</p></div>`;
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="player-hero">
-        <div><h2>${hello}</h2><p>这里展示你已获授权的模型列表。当前为阶段一，仅提供列表查询；客户端同步、下载与校验将在阶段二提供。平台只返回授权列表，不会自动切换你的当前模型。</p></div>
+        <div><h2>${hello}</h2><p>这里展示你已获授权的模型。可下载当前生效版本；客户端自动同步、临时文件校验替换与游戏内提示将在阶段二提供（见 SPEC 阶段二备注）。</p></div>
         <span class="badge is-violet">${icon("shield", 13)}${models.length} 个授权模型</span>
       </div>
       ${content}
@@ -1392,6 +2488,35 @@
       const model = state.models.find((m) => m.id === id);
       if (model) await openAuthzModal(model);
     } else if (action === "delete-model") await handleDeleteModel(id, btn);
+    else if (action === "edit-model") openEditModel(id);
+    else if (action === "view-versions") {
+      const model = findModel(id);
+      if (model) await openVersionsModal(model);
+    } else if (action === "download-version") handleDownloadVersion(btn);
+    else if (action === "open-version-url" || action === "open-model-url") {
+      if (btn.dataset.url) window.open(btn.dataset.url, "_blank", "noopener");
+    } else if (action === "download-model") downloadWithAuth(`/api/models/${id}/download`, `${btn.dataset.name || "model"}.ysm`);
+    else if (action === "cancel-delete-model") await handleCancelDeleteModel(id, btn);
+    else if (action === "takedown-model") await handleTakedownModel(id, btn);
+    else if (action === "restore-takedown-model") await handleRestoreTakedown(id, btn);
+    else if (action === "transfer-model") await handleTransferModel(id, btn);
+    else if (action === "market-detail") await loadMarketDetail(id);
+    else if (action === "market-back") navigate("market");
+    else if (action === "market-page") {
+      if (state.market) state.market.page = Number(btn.dataset.page || 1);
+      await loadMarket();
+    } else if (action === "claim-model") await handleClaimModel(id, btn);
+    else if (action === "read-notification") await handleReadNotification(id, btn);
+    else if (action === "read-all-notifications") await handleReadAllNotifications(btn);
+    else if (action === "refresh-notifications") await loadNotifications();
+    else if (action === "admin-revoke-auth") await handleAdminRevokeAuth(Number(btn.dataset.authId), btn);
+    else if (action === "admin-cancel-auth-revoke") await handleAdminCancelAuthRevoke(Number(btn.dataset.authId), btn);
+    else if (action === "admin-cancel-model-delete") await handleAdminCancelModelDelete(id, btn);
+    else if (action === "admin-run-cleanup") await handleAdminRunCleanup(btn);
+    else if (action === "edit-user") openEditUserModal(id);
+    else if (action === "toggle-user-status") await handleToggleUserStatus(id, btn);
+    else if (action === "delete-user") await handleDeleteUser(id, btn);
+    else if (action === "reset-password") await handleResetPassword(id, btn);
     else if (action === "approve-author") await handleApproveAuthor(id, btn);
     else if (action === "reject-author") await handleRejectAuthor(id, btn);
     else if (action === "dismiss-key") {
@@ -1402,6 +2527,7 @@
     else if (action === "save-settings") await handleSaveSettings(btn);
     else if (action === "save-oauth-settings") await handleSaveOAuthSettings(btn);
     else if (action === "save-storage-settings") await handleSaveStorageSettings(btn);
+    else if (action === "save-limit-settings") await handleSaveLimitSettings(btn);
     else if (action === "migrate-legacy-storage") await handleMigrateLegacyStorage(btn);
   }
 
@@ -1433,16 +2559,35 @@
     $("authz-list").addEventListener("click", (event) => {
       const btn = event.target.closest("[data-revoke]");
       if (btn) void handleRevokeAuthorization(Number(btn.dataset.revoke), btn);
+      const cancelBtn = event.target.closest("[data-cancel-revoke]");
+      if (cancelBtn) void handleCancelAuthorizationRevoke(Number(cancelBtn.dataset.cancelRevoke), cancelBtn);
     });
+    $("edit-model-form").addEventListener("submit", onEditModelSubmit);
+    $("edit-model-form").addEventListener("change", (event) => {
+      if (event.target.name === "edit-source") setEditSourceFields();
+    });
+    $("edit-user-form").addEventListener("submit", onEditUserSubmit);
     // 动态渲染的 API Key 表单走文档级提交委托
     document.addEventListener("submit", (event) => {
       if (event.target && event.target.id === "key-form") {
         event.preventDefault();
         void handleCreateKey();
+      } else if (event.target && event.target.id === "market-search-form") {
+        event.preventDefault();
+        if (!state.market) state.market = { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" };
+        state.market.q = $("market-q").value.trim();
+        state.market.sort = $("market-sort").value;
+        state.market.page = 1;
+        void loadMarket();
       }
     });
 
     document.addEventListener("click", (event) => {
+      const modalCopy = event.target.closest("[data-copy]");
+      if (modalCopy && !event.target.closest("#view-root")) {
+        void copyText(modalCopy.dataset.copy || "");
+        return;
+      }
       const closer = event.target.closest("[data-close-modal]");
       if (closer) {
         const backdrop = closer.closest(".modal-backdrop");

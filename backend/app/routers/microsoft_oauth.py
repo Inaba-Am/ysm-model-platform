@@ -37,6 +37,7 @@ from ..services.oauth_config import (
     normalize_tenant_id,
 )
 from ..services.secret_box import SecretBoxError, decrypt_secret
+from ..services.notifications import backfill_user_notifications
 from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
     DEFAULT_AUTO_APPROVE_AUTHORS,
@@ -190,8 +191,13 @@ def _provision_oauth_user(db: Session, identity: MinecraftIdentity, requested_ro
             .where(Authorization.player_uuid == identity.minecraft_uuid, Authorization.user_id.is_(None))
             .values(user_id=existing.id)
         )
+        backfill_user_notifications(db, existing)
         db.commit()
         db.refresh(existing)
+        if existing.deleted_at is not None or existing.status == "deleted":
+            raise OAuthFlowError("account_disabled", "该账号已被管理员删除或禁用，无法登录")
+        if existing.status == "disabled":
+            raise OAuthFlowError("account_disabled", "该账号已被管理员禁用，无法登录")
         if existing.status != "active":
             raise OAuthFlowError("author_pending", "作者账号正在等待管理员审批，通过后即可使用 Microsoft 账号登录")
         return existing, False
@@ -219,6 +225,7 @@ def _provision_oauth_user(db: Session, identity: MinecraftIdentity, requested_ro
             .where(Authorization.player_uuid == identity.minecraft_uuid, Authorization.user_id.is_(None))
             .values(user_id=user.id)
         )
+        backfill_user_notifications(db, user)
         db.commit()
     except IntegrityError:
         db.rollback()

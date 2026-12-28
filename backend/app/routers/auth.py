@@ -48,6 +48,12 @@ def login(payload: LoginRequest, request: Request, db: DbSession, settings: AppS
     if not verify_password(payload.password, user.password_hash):
         logger.info("login failed username=%s reason=bad_password", username)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="用户名或密码错误")
+    if user.deleted_at is not None or user.status == "deleted":
+        logger.info("login blocked id=%s reason=deleted", user.id)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已被删除")
+    if user.status == "disabled":
+        logger.info("login blocked id=%s reason=disabled", user.id)
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="账号已被管理员禁用")
     if user.status != "active":
         logger.info("login blocked id=%s reason=status_%s", user.id, user.status)
         raise HTTPException(

@@ -36,9 +36,15 @@ class Settings(BaseSettings):
     # 新上传统一写入 DB 配置 storage_root 下的 models/。
     # storage_root 为相对路径时锚定此目录（默认 backend/）。
     storage_base_dir: Path = BACKEND_DIR
-    max_upload_bytes: int = 512 * 1024 * 1024  # 上传 / 远程计算哈希共用的体积上限
+    # 阶段一增量：模型文件默认最大 20MB（后台可配置）；外链自动哈希也使用该上限
+    max_upload_bytes: int = 20 * 1024 * 1024
+    # 封面图片默认最大 5MB（后台可配置）
+    max_cover_upload_bytes: int = 5 * 1024 * 1024
     remote_hash_enabled: bool = True
     remote_hash_timeout_seconds: float = 30.0
+    # 到期软删除 / 旧版本清理的后台任务间隔；测试可关闭或改小
+    cleanup_interval_seconds: float = 300.0
+    cleanup_background_enabled: bool = True
 
     @property
     def is_sqlite(self) -> bool:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import asyncio
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -14,14 +15,33 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import Settings, load_settings
 from .database import build_engine, build_session_factory, init_database
-from .routers import admin, auth, microsoft_oauth, models, users
+from .routers import admin, auth, market, microsoft_oauth, models, notifications, users
 from .security import make_dummy_hash
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import StorageConfigError, ensure_storage_layout, get_storage_config
+from .services.lifecycle import run_cleanup
 
 logger = logging.getLogger("app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+def _cleanup_once(app: FastAPI) -> None:
+    with app.state.session_factory() as db:
+        try:
+            run_cleanup(db, app.state.settings)
+        except Exception:  # pragma: no cover - 后台任务不能拖垮主服务
+            logger.exception("scheduled lifecycle cleanup failed")
+
+
+async def _cleanup_loop(app: FastAPI) -> None:
+    settings: Settings = app.state.settings
+    try:
+        while True:
+            await asyncio.sleep(max(1.0, float(settings.cleanup_interval_seconds)))
+            await asyncio.to_thread(_cleanup_once, app)
+    except asyncio.CancelledError:  # pragma: no cover - 正常关闭路径
+        return
 
 
 def configure_logging() -> None:
@@ -57,8 +77,19 @@ async def lifespan(app: FastAPI):
         "sqlite" if settings.is_sqlite else "postgresql",
         storage_display,
     )
-    yield
-    app.state.engine.dispose()
+    cleanup_task = None
+    if settings.cleanup_background_enabled:
+        cleanup_task = asyncio.create_task(_cleanup_loop(app))
+    try:
+        yield
+    finally:
+        if cleanup_task is not None:
+            cleanup_task.cancel()
+            try:
+                await cleanup_task
+            except asyncio.CancelledError:
+                pass
+        app.state.engine.dispose()
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -82,6 +113,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(microsoft_oauth.router)
     app.include_router(models.router)
+    app.include_router(market.router)
+    app.include_router(notifications.router)
     app.include_router(users.router)
     app.include_router(admin.router)
 

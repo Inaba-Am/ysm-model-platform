@@ -1,0 +1,52 @@
+# --- 本地工具 / 测试运行产物 ---
+.tools/
+.smoke/
+.dsh-publish-backup/
+backend/.venv/
+.venv/
+venv/
+node_modules/
+dist/
+build/
+backend/.test_runs/
+.pytest_cache/
+**/__pycache__/
+__pycache__/
+*.py[cod]
+*.log
+
+# --- 环境变量：仅提交占位样例 ---
+.env
+.env.*
+*.env
+!/.env.example
+!**/.env.example
+
+# --- 数据库文件（SQLite 及日志文件）---
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+backend/data/
+data/
+
+# --- 运行时上传的模型 / 图片 / 用户内容 ---
+backend/data/uploads/
+uploads/
+storage/
+*.ysm
+
+# --- 密钥、证书、API Key 等机密材料 ---
+secrets/
+.secrets*
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+api_keys*.json
+api_keys*.txt
+client_secret*

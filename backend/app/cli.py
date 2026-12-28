@@ -1,0 +1,142 @@
+"""运维命令行：创建管理员、重置密码、初始化数据库。
+
+用法（在 backend 目录下）：
+    .venv\\Scripts\\python.exe -m app.cli create-admin --username admin
+    .venv\\Scripts\\python.exe -m app.cli reset-password --username admin
+    .venv\\Scripts\\python.exe -m app.cli init-db
+"""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import sys
+from collections.abc import Sequence
+
+from sqlalchemy import select
+
+from .config import Settings, load_settings
+from .database import build_engine, build_session_factory, init_database
+from .models import User
+from .security import hash_password
+from .services.settings_service import ensure_default_settings
+from .services.storage_config import get_storage_config, validate_and_prepare_storage_root
+from .utils import normalize_minecraft_uuid, normalize_username
+
+
+def _prepare(settings: Settings):
+    engine = build_engine(settings)
+    init_database(engine)
+    session_factory = build_session_factory(engine)
+    with session_factory() as db:
+        ensure_default_settings(db)
+    return engine, session_factory
+
+
+def _validate_password(password: str) -> str:
+    if len(password) < 8:
+        raise ValueError("密码至少 8 个字符")
+    if len(password.encode("utf-8")) > 72:
+        raise ValueError("密码 UTF-8 编码后不能超过 72 字节")
+    return password
+
+
+def _read_password(args: argparse.Namespace) -> str:
+    if getattr(args, "password", None):
+        return _validate_password(args.password)
+    first = getpass.getpass("密码（输入不回显）: ")
+    second = getpass.getpass("再次输入密码: ")
+    if first != second:
+        raise ValueError("两次输入的密码不一致")
+    return _validate_password(first)
+
+
+def cmd_init_db(args: argparse.Namespace, settings: Settings) -> int:
+    engine, session_factory = _prepare(settings)
+    try:
+        with session_factory() as db:
+            config = get_storage_config(db, settings)
+            root = validate_and_prepare_storage_root(str(config.effective_root), settings)
+            print("数据库已初始化，默认设置已写入。")
+            print(f"存储根目录：{root}（子目录 models/ covers/ tmp/ 已就绪）")
+        return 0
+    finally:
+        engine.dispose()
+
+
+def cmd_create_admin(args: argparse.Namespace, settings: Settings) -> int:
+    username = normalize_username(args.username)
+    mc_uuid = normalize_minecraft_uuid(args.minecraft_uuid) if args.minecraft_uuid else None
+    password = _read_password(args)
+    engine, session_factory = _prepare(settings)
+    try:
+        with session_factory() as db:
+            if db.scalar(select(User.id).where(User.username == username)) is not None:
+                print(f"用户名 {username} 已存在；如需改密请使用 reset-password。", file=sys.stderr)
+                return 1
+            admin = User(
+                username=username,
+                password_hash=hash_password(password, settings.bcrypt_rounds),
+                minecraft_uuid=mc_uuid,
+                role="admin",
+                status="active",
+            )
+            db.add(admin)
+            db.commit()
+            db.refresh(admin)
+            print(f"管理员已创建：id={admin.id} username={admin.username}")
+            return 0
+    finally:
+        engine.dispose()
+
+
+def cmd_reset_password(args: argparse.Namespace, settings: Settings) -> int:
+    username = normalize_username(args.username)
+    password = _read_password(args)
+    engine, session_factory = _prepare(settings)
+    try:
+        with session_factory() as db:
+            user = db.scalar(select(User).where(User.username == username))
+            if user is None:
+                print(f"用户 {username} 不存在。", file=sys.stderr)
+                return 1
+            user.password_hash = hash_password(password, settings.bcrypt_rounds)
+            db.commit()
+            print(f"已重置用户 {username} 的密码。")
+            return 0
+    finally:
+        engine.dispose()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m app.cli", description="YES 平台运维命令行（阶段一）")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init-db", help="建表并写入默认系统设置")
+    p_init.set_defaults(func=cmd_init_db)
+
+    p_admin = sub.add_parser("create-admin", help="创建初始管理员（role=admin, status=active）")
+    p_admin.add_argument("--username", required=True, help="管理员用户名（3-32 位字母/数字/_.-）")
+    p_admin.add_argument("--password", help="密码；省略则交互式不回显输入（推荐）")
+    p_admin.add_argument("--minecraft-uuid", help="管理员的正版 Minecraft UUID（可选）")
+    p_admin.set_defaults(func=cmd_create_admin)
+
+    p_reset = sub.add_parser("reset-password", help="重置任意已存在账号的密码")
+    p_reset.add_argument("--username", required=True)
+    p_reset.add_argument("--password", help="新密码；省略则交互式不回显输入（推荐）")
+    p_reset.set_defaults(func=cmd_reset_password)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args, load_settings())
+    except ValueError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

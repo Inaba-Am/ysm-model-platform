@@ -1,0 +1,161 @@
+"""阶段一基础设施核对：表结构、OpenAPI 契约、静态 Web 后台与健康检查。"""
+
+from __future__ import annotations
+
+from sqlalchemy import create_engine, inspect, text
+
+
+def test_database_tables_match_minimal_contract(app, client):
+    inspector = inspect(app.state.engine)
+    tables = set(inspector.get_table_names())
+    assert {"users", "models", "authorizations", "system_settings", "api_keys", "oauth_states", "oauth_login_codes"} <= tables
+
+    columns = {table: {c["name"] for c in inspector.get_columns(table)} for table in tables}
+    assert {"id", "username", "password_hash", "minecraft_uuid", "minecraft_name", "minecraft_verified_at", "role", "status", "created_at"} <= columns["users"]
+    assert {
+        "id", "author_id", "name", "source_type", "download_url", "local_path",
+        "sha256_hash", "file_size", "created_at",
+    } <= columns["models"]
+    assert {"id", "model_id", "player_uuid", "user_id", "created_at"} <= columns["authorizations"]
+    assert {"key", "value"} <= columns["system_settings"]
+    assert {"id", "name", "key_hash", "enabled", "created_at"} <= columns["api_keys"]
+    # API Key 表不保存明文
+    assert "key" not in columns["api_keys"]
+    assert "key_raw" not in columns["api_keys"]
+    assert {"state_hash", "code_verifier", "role", "client_id", "tenant_id", "redirect_uri", "expires_at"} <= columns["oauth_states"]
+    assert {"code_hash", "user_id", "expires_at"} <= columns["oauth_login_codes"]
+
+    with app.state.session_factory() as db:
+        from app.models import SystemSetting
+
+        settings = {row.key: row.value for row in db.query(SystemSetting).all()}
+    assert settings["microsoft_oauth_enabled"] == "false"
+    assert settings["microsoft_client_id"] == ""
+    assert settings["microsoft_tenant_id"] == ""
+    assert settings["microsoft_redirect_uri"] == ""
+    assert settings["microsoft_client_secret_encrypted"] == ""
+    assert settings["storage_root"] == "./storage"
+
+
+def test_health_openapi_and_required_contract_operations(client):
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert health.json()["status"] == "ok"
+
+    spec = client.get("/openapi.json")
+    assert spec.status_code == 200
+    paths = spec.json()["paths"]
+    required = {
+        "/api/auth/login": {"post"},
+        "/api/auth/me": {"get"},
+        "/api/auth/microsoft/status": {"get"},
+        "/api/auth/microsoft/login": {"get"},
+        "/api/auth/microsoft/callback": {"get"},
+        "/api/auth/microsoft/exchange": {"post"},
+        "/api/models": {"get", "post"},
+        "/api/models/upload": {"post"},
+        "/api/models/mine": {"get"},
+        "/api/models/{model_id}/download": {"get"},
+        "/api/models/{model_id}/authorizations": {"get", "post"},
+        "/api/users/lookup/{minecraft_uuid}": {"get"},
+        "/api/admin/settings": {"get", "put"},
+        "/api/admin/storage/migrate": {"post"},
+        "/api/admin/users": {"get"},
+        "/api/admin/users/{user_id}/approve": {"post"},
+        "/api/admin/api-keys": {"get", "post"},
+    }
+    for path, methods in required.items():
+        assert path in paths, path
+        assert methods <= set(paths[path].keys()), (path, paths[path].keys())
+    # 手填 UUID 的公开注册已下线，不再出现在 OpenAPI 契约中
+    assert "/api/auth/register" not in paths
+    lookup_spec = paths["/api/users/lookup/{minecraft_uuid}"]["get"]
+    header_names = {p["name"].lower() for p in lookup_spec.get("parameters", [])}
+    assert "x-api-key" in header_names
+    assert spec.json()["info"]["title"].startswith("YES")
+
+
+def test_admin_web_assets_are_served_without_external_dependencies(client):
+    root = client.get("/", follow_redirects=False)
+    assert root.status_code in (302, 307)
+    assert root.headers["location"] == "/admin/"
+
+    index = client.get("/admin/")
+    assert index.status_code == 200
+    assert index.headers["content-type"].startswith("text/html")
+    html = index.text
+    for marker in ('id="auth-screen"', 'id="app-screen"', 'id="model-form"', 'id="authz-modal"', 'id="confirm-modal"', 'id="microsoft-login-btn"', 'id="microsoft-register-btn"', 'id="reg-role"'):
+        assert marker in html
+    # 注册页不再包含手填用户名 / UUID / 密码的输入框
+    for removed in ('id="reg-username"', 'id="reg-uuid"', 'id="reg-password"', 'id="reg-password2"', 'id="register-submit"'):
+        assert removed not in html
+    assert "Microsoft OAuth" in html and "Redirect URI" not in html  # 配置表单位于控制台，由 JS 动态渲染
+    assert "/admin/app.js" in html and "/admin/styles.css" in html
+    # 无任何外部脚本 / 样式资源（placeholder 文案不算）
+    assert '<script src="http' not in html
+    assert 'href="http' not in html
+    assert '<link rel="stylesheet" href="/admin/styles.css">' in html
+
+    js = client.get("/admin/app.js")
+    assert js.status_code == 200
+    assert "application/javascript" in js.headers["content-type"] or "text/javascript" in js.headers["content-type"]
+    assert "bootstrap();" in js.text
+    assert "/api/auth/microsoft/login" in js.text and "/api/admin/settings" in js.text
+    assert "microsoft_oauth_enabled" in js.text and "microsoft_client_secret" in js.text
+    assert "storage_root_effective" in js.text and "storage_legacy_file_count" in js.text
+    assert "save-storage-settings" in js.text and "storage_migration_required" in js.text
+    css = client.get("/admin/styles.css")
+    assert css.status_code == 200
+    assert "--accent" in css.text
+    assert ".btn-microsoft" in css.text and ".oauth-status" in css.text
+    assert ".storage-current" in css.text and "white-space: pre-line" in css.text
+
+
+def test_init_database_upgrades_legacy_phase1_sqlite_without_losing_data(workdir):
+    from app.database import init_database
+
+    db_path = workdir / "legacy.db"
+    engine = create_engine(f"sqlite:///{db_path.as_posix()}", future=True)
+    try:
+        with engine.begin() as conn:
+            # 阶段一旧版 users 表（没有 minecraft_name / minecraft_verified_at）
+            conn.execute(
+                text(
+                    "CREATE TABLE users ("
+                    "id INTEGER PRIMARY KEY AUTOINCREMENT, username VARCHAR(64) NOT NULL UNIQUE, "
+                    "password_hash VARCHAR(255) NOT NULL, minecraft_uuid VARCHAR(36), "
+                    "role VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, created_at DATETIME NOT NULL)"
+                )
+            )
+            conn.execute(
+                text(
+                    "INSERT INTO users (username, password_hash, minecraft_uuid, role, status, created_at) "
+                    "VALUES ('legacy_admin', '$2b$04$not.real.hash', NULL, 'admin', 'active', '2026-01-01 00:00:00')"
+                )
+            )
+            # 两条历史手填记录即使 UUID 相同也不阻塞迁移（都未验证）
+            for name in ("legacy_a", "legacy_b"):
+                conn.execute(
+                    text(
+                        "INSERT INTO users (username, password_hash, minecraft_uuid, role, status, created_at) "
+                        "VALUES (:name, '!oauth!legacy', '123e4567-e89b-12d3-a456-426614174000', 'player', 'active', '2026-01-01 00:00:00')"
+                    ),
+                    {"name": name},
+                )
+
+        init_database(engine)
+        inspector = inspect(engine)
+        tables = set(inspector.get_table_names())
+        assert {"users", "models", "authorizations", "system_settings", "api_keys", "oauth_states", "oauth_login_codes"} <= tables
+        columns = {col["name"] for col in inspector.get_columns("users")}
+        assert {"minecraft_name", "minecraft_verified_at"} <= columns
+        indexes = {idx["name"]: idx for idx in inspector.get_indexes("users")}
+        assert "uq_users_verified_minecraft_uuid" in indexes and indexes["uq_users_verified_minecraft_uuid"]["unique"]
+        with engine.begin() as conn:
+            rows = conn.execute(text("SELECT username, minecraft_verified_at, minecraft_name FROM users ORDER BY id")).all()
+        assert [r.username for r in rows] == ["legacy_admin", "legacy_a", "legacy_b"]
+        assert all(r.minecraft_verified_at is None and r.minecraft_name is None for r in rows)
+        # 迁移可重复执行
+        init_database(engine)
+    finally:
+        engine.dispose()

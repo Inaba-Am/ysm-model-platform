@@ -23,6 +23,7 @@ from ..models import (
 from ..schemas import (
     AuthorizationCreate,
     AuthorizationOut,
+    AuthorizedModelCardOut,
     AuthorizedModelOut,
     ConfirmationRequest,
     ModelOut,
@@ -418,8 +419,7 @@ def list_models(request: Request, db: DbSession, user: ManagerUser) -> list[Mode
     return [_to_model_out(request, db, model) for model in models]
 
 
-@router.get("/mine", response_model=list[AuthorizedModelOut])
-def my_models(request: Request, db: DbSession, user: CurrentUser) -> list[AuthorizedModelOut]:
+def _authorized_models_for(db: DbSession, user: User) -> list[Model]:
     if not user.minecraft_verified:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -443,13 +443,18 @@ def my_models(request: Request, db: DbSession, user: CurrentUser) -> list[Author
     conditions = [Authorization.user_id == user.id]
     if user.minecraft_uuid:
         conditions.append(Authorization.player_uuid == user.minecraft_uuid)
-    models = db.scalars(
+    return list(db.scalars(
         select(Model)
         .join(Authorization, Authorization.model_id == Model.id)
         .where(or_(*conditions), auth_available, model_available)
         .distinct()
         .order_by(Model.id.asc())
-    ).all()
+    ).all())
+
+
+@router.get("/mine", response_model=list[AuthorizedModelOut])
+def my_models(request: Request, db: DbSession, user: CurrentUser) -> list[AuthorizedModelOut]:
+    models = _authorized_models_for(db, user)
     return [
         AuthorizedModelOut(
             id=model.id,
@@ -461,6 +466,32 @@ def my_models(request: Request, db: DbSession, user: CurrentUser) -> list[Author
         )
         for model in models
     ]
+
+
+@router.get("/mine/cards", response_model=list[AuthorizedModelCardOut])
+def my_model_cards(
+    request: Request, db: DbSession, user: CurrentUser
+) -> list[AuthorizedModelCardOut]:
+    """「我的授权」卡片数据：仍只返回有效授权模型，额外附作者公开展示信息（不改变 /mine 精确契约）。"""
+
+    models = _authorized_models_for(db, user)
+    result: list[AuthorizedModelCardOut] = []
+    for model in models:
+        author = db.get(User, model.author_id)
+        result.append(
+            AuthorizedModelCardOut(
+                id=model.id,
+                name=model.name,
+                source_type=model.source_type,
+                download_url=_download_url_for(request, model),
+                sha256_hash=model.sha256_hash,
+                file_size=model.file_size,
+                author_id=model.author_id,
+                author_display_name=user_display_name(author) if author else None,
+                author_verified_badge=author.verified_badge if author else None,
+            )
+        )
+    return result
 
 
 @router.get("/{model_id}", response_model=ModelOut)

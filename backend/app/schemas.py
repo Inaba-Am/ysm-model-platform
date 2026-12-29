@@ -262,6 +262,14 @@ class AuthorizedModelOut(BaseModel):
     file_size: int
 
 
+class AuthorizedModelCardOut(AuthorizedModelOut):
+    """「我的授权」卡片用：保留精确字段契约，同时附带可跳转的公开作者展示信息。"""
+
+    author_id: int
+    author_display_name: str | None = None
+    author_verified_badge: str | None = None
+
+
 class AuthorizationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -291,6 +299,7 @@ class AuthorizationOut(BaseModel):
 
 class MarketModelOut(BaseModel):
     id: int
+    author_id: int
     name: str
     description: str
     version: str
@@ -312,6 +321,18 @@ class MarketPageOut(BaseModel):
     page: int
     page_size: int
     pages: int
+
+
+class PublicAuthorOut(BaseModel):
+    """公开作者资料：仅公开身份与公开活跃模型，不返回 UUID / 登录名 / 密码 / 私有模型。"""
+
+    id: int
+    display_name: str
+    minecraft_name: str | None = None
+    verified_badge: str | None = None
+    minecraft_verified: bool = False
+    bio: str | None = None
+    models: list[MarketModelOut] = Field(default_factory=list)
 
 
 class ClaimResultOut(BaseModel):

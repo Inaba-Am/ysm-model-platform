@@ -2,6 +2,16 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
+## 最新更新（续）：登录页清理 + 公开作者资料页与作者链接（2026-12-29）
+
+- **登录页彻底清理旧本地密码表单**：从 `index.html` 删除 `#login-form` / `#register-form` / 登录注册 tab / `login-username` / `login-password` / `login-submit` / “登录后台” / `microsoft-register-btn` / `reg-role` / 旧 register 区域；`app.js` 删除 `switchAuthTab` / `onLoginSubmit` / `onMicrosoftRegisterClick` 及对应事件绑定。新增统一 `renderAuthOptions()` 严格条件渲染：**DEV_TEST_LOGIN_ENABLED=false** 时仅 `#oauth-login-area`（首次登录身份 `#oauth-role` + 可点击 `#microsoft-login-btn`）可见；OAuth 未启用时仅 `#oauth-login-unavailable` 配置提示可见，**绝不回退本地密码表单**；**DEV_TEST_LOGIN_ENABLED=true** 时仅 `#dev-login-area` 的 TestAdmin / TestAuthor / TestUser 三快捷按钮 + “仅本地 / 自动化测试”说明可见，Microsoft 入口与任何通用密码表单都不显示。文案统一为“登录”，页脚不再出现测试账号名或“登录后台”。后端 `/api/auth/login` 仍仅在 dev=true 可用（旧自动化 / 种子账号接口兼容，前端不提供表单），默认 / 生产 403 `password_login_disabled`；`/api/auth/dev-login` 仍仅 dev=true 可用，默认 403。**检查 OAuth 配置读取**：`GET /api/auth/microsoft/status` 使用数据库 `microsoft_oauth_enabled + client_id + tenant_id + redirect_uri` 的 `config.ready`；测试中保存配置后 status 变 true，`GET /api/auth/microsoft/login?role=author` 302 到微软授权地址；浏览器用已配置 OAuth 的生产模式确认登录页显示可点击 Microsoft 按钮 + 身份选择，而 dev=false 且 OAuth 关闭时只显示配置提示、无任何本地密码入口 / tab / dev 按钮。
+- **公开作者资料接口**：新增 `GET /api/authors/{author_id}`（`PublicAuthorOut`，无需登录）返回 `id, display_name, minecraft_name, verified_badge, minecraft_verified, bio, models`；仅账号 active、未删除且 role=author/admin 可用，否则统一 404（禁用 / 删除 / 待审批 / 非作者）；`models` 只查询该作者 `is_public=true AND status=active` 的模型；`MarketModelOut` 增加 `author_id`。响应不含完整 UUID、username、email、password_hash、download_url、local_path、sha256_hash、授权用户、私有模型字段（测试逐一断言）。
+- **公开作者资料页**：新增静态 SPA 路由 `GET /authors/{author_id}`（返回 index.html）；前端 `publicAuthorIdFromPath()` 检测 `/authors/\d+` 后渲染 `#public-screen` 公开页：display_name、正版验证标识、bio（无则“作者暂未填写简介”）、公开模型卡片（封面 / 模型名 / 版本 / 大小 / 更新时间 / 简介）、空状态；模型卡片可点击进入同页公开模型详情（作者链接 / bio / 模型字段，无下载地址 / SHA-256），可返回作者资料页；匿名 / 已登录均可用；不展示完整 UUID 或敏感字段。
+- **作者名可点击**：模型管理卡片 `.badge.author-link`、公开市场卡片、市场详情、我的授权卡片、管理员作者列表（仅 active）与公开页模型详情中的作者名改为 `<a class="author-link" href="/authors/{author_id}">`，hover / focus 有颜色 / 下划线 / 背景反馈；`onViewClick` 对 `a.author-link` 直接放行避免被市场卡片 data-action 拦截。新增 `GET /api/models/mine/cards`（同 `/mine` 授权与验证过滤，保留原精确字段并额外返回 `author_id / author_display_name / author_verified_badge`）供我的授权卡片使用；旧 `/api/models/mine` 字段契约未变，前端 `loadMyModels` 改用新接口。
+- **测试**：新增 `backend/tests/test_public_author_page.py` 3 项（公开资料只含公开模型与安全身份、display_name / bio 同步；空状态 / 禁用 / 待审批 / 软删除 / 非作者 404；`/mine` 精确契约不变 + `/mine/cards` 作者字段与未验证 403）；`test_identity_profile_oauth.py` 新增 1 项 Microsoft OAuth 配置读取 / 启用后发起登录 302 / 登录页单入口契约；`test_platform_meta.py` 更新登录 DOM 清理断言并加 `.author-link` / 公开作者页静态契约。全量回归：**105 passed, 39 warnings in 约 42.1s**；`node --check app/static/app.js` 通过。
+- **浏览器验证（headless Chrome + CDP，临时数据已清理）**：**20/20 通过**，零 JS 异常 / console.error / Log error。验证 OAuth 启用生产登录仅 Microsoft 按钮 + 身份选择；OAuth 未启用生产仅配置提示（无密码 / tab / dev 按钮）；dev 登录仅三快捷按钮 + 仅本地测试说明；模型管理卡片 / 市场卡片 / 市场详情 / 我的授权卡片作者链接；匿名 `/authors/{id}` 作者资料页（display_name / 正版验证 TestAuthor · 222222 / bio / 2 个公开模型卡片，私有模型不可见、无完整 UUID / 敏感字段）；点击模型卡片进入详情并返回、点击市场卡片作者名整页跳转 `/authors/{id}`。
+- **验证地址**：<http://127.0.0.1:8000/admin/>；公开作者页 `/authors/{作者ID}`（可点击任意作者名进入）。本地 `.env` 当前 `DEV_TEST_LOGIN_ENABLED=true`，登录页只应显示 TestAdmin / TestAuthor / TestUser 三快捷按钮；生产置 false 后只显示 Microsoft 登录（未配置 OAuth 只显示配置提示）；已配置完整 OAuth 时显示 Microsoft 按钮。
+
 ## 最新更新（续）：强制 Microsoft OAuth + 侧边栏账号管理 + UI 统一（2026-12-29）
 
 > 本次修改本地提交：`7e2b7bf`（`feat: enforce Microsoft OAuth and add account profile UI`），未 push。
@@ -93,7 +103,7 @@
 | 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
 | 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
 | 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
-| 自动化测试 | ✅ | **101 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查 + 6 项 OAuth / 资料 / bootstrap + 1 项 UI 契约；最新见顶部） |
+| 自动化测试 | ✅ | **105 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查 + 6 项 OAuth / 资料 / bootstrap + 1 项 UI 契约 + 3 项公开作者资料 + 1 项 OAuth 配置 / 登录入口契约；最新见顶部） |
 | 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
 
 ### 0.2 增量 API 速查
@@ -119,10 +129,10 @@
 cd backend
 $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
-# 101 passed, 39 warnings in 40.5s（约）
+# 105 passed, 39 warnings in 42.1s（约）
 ```
 
-新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`、`tests/test_security_audit.py`、`tests/test_identity_profile_oauth.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
+新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`、`tests/test_security_audit.py`、`tests/test_identity_profile_oauth.py`、`tests/test_public_author_page.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
 
 浏览器冒烟临时数据 / 截图在 `backend/.test_runs/ui_check/`（已清理，不提交）。可检查页面地址：`http://127.0.0.1:8000/admin/`（启动后）；API 文档 `/docs`。
 
@@ -298,7 +308,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**101 passed, 39 warnings in 约 40.5s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
+最近一次执行结果：**105 passed, 39 warnings in 约 42.1s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
 
 测试文件：
 

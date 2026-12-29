@@ -1043,3 +1043,28 @@ table.data-table { width: 100%; border-collapse: collapse; }
 .profile-note { display: flex; gap: 6px; align-items: flex-start; line-height: 1.75; }
 .profile-form { display: flex; flex-direction: column; gap: 16px; }
 @media (max-width: 900px) { .profile-grid { grid-template-columns: 1fr; } }
+
+
+/* ---------------------------- 作者名链接 / 公开作者资料页 ---------------------------- */
+.author-link {
+  color: #ffe2a8; text-decoration: none; border-radius: 5px;
+  transition: color 0.16s, background 0.16s, border-color 0.16s;
+}
+.author-link:hover, .author-link:focus-visible {
+  color: #fff5dc; text-decoration: underline; text-underline-offset: 3px; outline: none;
+}
+.badge.author-link { color: #ffe2a8; border-color: rgba(246, 184, 75, 0.26); }
+.badge.author-link:hover { color: #fff5dc; background: rgba(246, 184, 75, 0.14); border-color: rgba(246, 184, 75, 0.5); }
+.market-author .author-link { font-weight: 600; }
+.my-card-author { margin: 4px 0 8px; display: flex; align-items: center; flex-wrap: wrap; gap: 5px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.public-screen { position: relative; z-index: 1; min-height: 100vh; padding: 22px clamp(16px, 4vw, 44px) 28px; }
+.public-header { max-width: 1200px; margin: 0 auto 20px; display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.public-header .brand { text-decoration: none; }
+.public-view-root { max-width: 1200px; margin: 0 auto; }
+.public-footer { max-width: 1200px; margin: 24px auto 0; padding-top: 14px; border-top: 1px solid rgba(148, 163, 184, 0.1); color: var(--faint); font-size: 12px; text-align: center; }
+.public-author-head { margin-bottom: 18px; }
+.public-author-head .profile-head { border-bottom: 0; margin-bottom: 0; padding-bottom: 0; }
+.public-author-bio { margin: 14px 0 0; padding-top: 14px; border-top: 1px solid rgba(148, 163, 184, 0.1); color: #c8d6ea; font-size: 13.5px; line-height: 1.8; white-space: pre-line; overflow-wrap: anywhere; }
+.public-model-card { cursor: pointer; }
+.public-model-card:hover, .public-model-card:focus-visible { transform: translateY(-2px); border-color: rgba(246, 184, 75, 0.36); box-shadow: 0 14px 34px rgba(0, 0, 0, 0.26); outline: none; }
+.public-view .info-strip { margin-top: 18px; }

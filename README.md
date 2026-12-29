@@ -14,10 +14,11 @@
 | 授权码 + PKCE | ✅ | 始终使用 `response_type=code`、`code_challenge_method=S256`、一次性 `state`；不依赖 Client Secret |
 | 可选 Client Secret | ✅ | 仅机密 Web 应用需要时填写；Fernet 认证加密入库，界面掩码，API 永不回传明文 / 密文，日志不记录 |
 | 后台 OAuth 配置 | ✅ | 仅管理员可读写；保存在数据库 `system_settings`，保存立即生效，无需重启；无任何代码 / `.env` 默认 Client ID / Tenant ID / Redirect URI |
-| 未配置 / 关闭行为 | ✅ | 前台隐藏 Microsoft 登录 / 注册按钮并提示未启用；直接访问发起地址返回 503；后台显示未配置或不完整缺项 |
+| 未配置 / 关闭行为 | ✅ | 登录页只显示 Microsoft 登录暂未启用的配置提示（绝不回退本地密码登录 / 表单 / 注册 tab）；直接访问发起地址返回 503；后台显示未配置或不完整缺项。已启用且配置完整时显示可点击的 Microsoft 登录按钮 + 首次登录身份选择 |
 | 正版 UUID 验证 | ✅ | OAuth-only 账号 `minecraft_verified_at` 非空；历史手填 UUID 的账号保持未验证，不能作为玩家使用 `/models/mine` 或受控下载 |
-| 密码登录 / DEV_TEST_LOGIN | ✅ | **默认 false / 生产强制 Microsoft OAuth**：本地密码登录、账号注册、管理员重置密码入口全部停用（403）；仅 `DEV_TEST_LOGIN_ENABLED=true` 本地 / 测试模式显示 TestAdmin / TestAuthor / TestUser 一键登录（及历史测试账号密码登录）。历史 `password_hash` 字段保留不破坏数据 |
+| 密码登录 / DEV_TEST_LOGIN | ✅ | **默认 false / 生产强制 Microsoft OAuth**：本地密码登录、账号注册、管理员重置密码入口全部停用（403）；登录页严格条件渲染：生产只显示 Microsoft OAuth 入口，`DEV_TEST_LOGIN_ENABLED=true` 时只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + “仅本地 / 自动化测试”说明，**两种模式都不显示通用用户名 / 密码表单与登录 / 注册账号 tab**（开发模式接口仍兼容旧自动化测试，但 UI 不提供密码表单）。历史 `password_hash` 字段保留不破坏数据 |
 | 账号资料 / 正版标识 | ✅ | `display_name` 可改（唯一、长度、保留词 / 敏感冒用词 / 非法字符校验），`bio` 作者可编辑；`minecraft_uuid` / `minecraft_name` / 角色不可自行修改；展示 `正版验证 minecraft_name · UUID 后 6 位`；侧边栏「账号管理」个人资料页；`BOOTSTRAP_ADMIN_MINECRAFT_UUID` OAuth 初始化管理员 |
+| 作者公开资料页 | ✅ | 新增 `GET /api/authors/{id}` + 前端路由 `/authors/{id}`：display_name、正版验证标识（minecraft_name · UUID 后 6 位）、bio、公开模型卡片；只展示 `is_public=true AND status=active` 模型；禁用 / 删除 / 待审批 / 非作者 404；不返回完整 UUID、登录名、下载地址、哈希、私有模型；模型管理卡片 / 市场卡片 / 详情 / 我的授权 / 作者资料页作者名均可点击跳转（hover 反馈） |
 | 搜索区 / 登记模型弹窗 UI | ✅ | 市场搜索输入框 / 排序下拉 / 搜索按钮统一深色主题、高度 46px、圆角 12px、边框 / 背景 / 内边距 / 字体 / 占位符颜色，说明独立一行不与输入框重叠，窄屏自动换行；登记模型文本域样式统一、封面自定义深色文件选择并显示已选文件名 / 未选择文件 |
 | 模型 / 授权 / API Key / 下载 | ✅ | 阶段一能力保留：上传与外链自动哈希、UUID 授权、`/models/mine`、`/api/users/lookup`（X-API-Key）、受控下载、API Key 哈希存储 |
 | 存储设置与安全迁移 | ✅ | 后台“系统设置 → 存储设置”共同管理 `storage_root`（默认 `./storage`）；固定 `models/`、`covers/`、`tmp/`；保存时规范化路径、自动创建、可写探测、拒绝穿越 / 系统关键目录 / 源码与 Web 静态目录；修改已有上传的根目录必须走复制 → SHA-256/大小校验 → 单事务更新相对 `local_path` 与配置；失败回滚保留旧配置与原文件；外链模型不迁移 |
@@ -30,11 +31,12 @@
 
 **本次自动化结果（实际运行）**
 
-- `pytest`：**101 passed**（94 项既有回归 + 6 项 Microsoft OAuth / 强制登录 / display_name / bio / 正版徽标 / bootstrap 管理员测试 + 1 项前端 UI 契约测试；OAuth Mock 首次建号、重复登录不重复、DEV_TEST_LOGIN 默认关闭、普通用户不能改别人资料、作者 bio、管理员升降级与最后管理员保护均覆盖）。
+- `pytest`：**105 passed**（101 项既有回归 + 3 项公开作者资料接口测试 + 1 项 Microsoft OAuth 配置读取 / 登录按钮契约测试；含 OAuth Mock 首次建号 / 重复登录不重复、DEV_TEST_LOGIN 默认关闭、display_name / bio / 正版徽标、bootstrap 管理员等）。
 - 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
 - 删除确认浏览器回归（headless Chrome + CDP，临时数据 + Network 请求统计）：弹窗显示对象 / 授权数量 / 影响范围；关闭弹窗不发 DELETE；7 天缓冲需名称输入、立即删除需勾选“我确认立即删除”；作者授权撤销、管理员软删除用户、物理清理均取消不发请求、确认后才带 confirmation 调用；**27/27 通过，零 JS 异常 / console.error / Log error**。
 - 安全自查回归：`tests/test_security_audit.py` **6 项**覆盖公开 / 私有模型下载授权、市场脱敏与外链 URL 授权后才返回、上传本体非静态直链且随机命名、作者全部接口所有权 / 普通玩家 403、全部管理路由非管理员 403、lookup X-API-Key 及 API Key 不写日志 / 列表不回明文 / 禁用失效；全量 **101 passed**（该轮 94 项 + 本轮 7 项）。
 - 本轮 UI / 账号资料浏览器回归（headless Chrome + CDP，临时数据）：**26/26 通过，零 JS 异常 / console.error / Log error**。验证开发模式 TestAdmin/TestAuthor/TestUser 按钮；市场搜索三控件高度 / 圆角 / 边框 / 背景 / 内边距 / 字体 / 占位符一致、标签对齐、说明文字独立一行间距 ≥12px、390px 窄屏自动换行无重叠 / 横向溢出；登记模型文本域与相邻输入框主题一致，自定义封面上传按钮初始显示“未选择文件”、选中文件后显示 `ui-cover.png`；作者账号管理页修改 display_name / bio 后顶部显示名、市场卡片、模型详情（正版验证 TestAuthor · 222222、作者简介）与管理员用户 / 作者列表同步；普通玩家无 bio 编辑框。生产模式登录页单独验证 **3/3 通过**：无可见本地用户名 / 密码 / 登录按钮与 dev 测试按钮，注册页无本地输入框（仅 Microsoft 角色选择 + 按钮）。
+- 登录页清理 / 公开作者资料页浏览器回归（headless Chrome + CDP，临时数据）：**20/20 通过，零 JS 异常 / console.error / Log error**。OAuth 启用生产登录仅显示 Microsoft 登录入口 + 身份选择；OAuth 未启用生产只显示配置提示且无本地密码兜底；dev 登录只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + 仅本地测试说明；模型管理卡片、公开市场卡片 / 详情、我的授权卡片的作者链接；匿名 `/authors/{id}` 作者资料页、公开模型卡片、bio、隐私字段检查；点击作者链接跳转、点击模型卡片进入详情并可返回。
 - 本轮无头 Chrome（137 + CDP，临时 SQLite / 临时 storage）：**25/25 通过，零 JS 异常 / console.error / Log error**。覆盖管理员登录、模型卡片新字段、编辑 / 版本 / 授权弹窗、公开市场列表与详情、用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面，以及玩家登录、自助领取、我的授权下载按钮、消息通知页面。
 - 真实 Uvicorn 进程 · OAuth（复制旧本地库到临时目录，端口 8012）：**20 项通过**。验证旧库自动迁移、管理员密码登录仍可用、默认关闭、保存配置立即生效、真实生成 PKCE 授权跳转、state Cookie、错误回调映射、密文落库等。
 - 真实 Uvicorn 进程 · 存储（复制含旧上传的本地库到临时目录，端口 8013）：**34 项通过**。验证旧版裸文件名仍可下载、默认 `./storage` 与固定目录、409 迁移提示、2 个真实旧模型（共 2,501,187 字节）复制校验后切到相对 `models/...`、幂等重试、外链不迁移、迁移后新上传/删除、独立脚本对运行中服务即时切换。
@@ -194,7 +196,7 @@ Copy-Item .env.example .env   # 已有可跳过；不要覆盖你的真实密钥
 - 接口：`GET /api/admin/settings` 管理员 JWT；`PUT`/`PATCH /api/admin/settings` 支持部分更新（未提交字段保持不变），仅 `role=admin`。
 - 配置在**每次请求**时从数据库读取，保存后立即生效，无需重启，也没有内存缓存需要清理。
 - 公开接口 `GET /api/auth/microsoft/status` 只返回 `{"enabled": true|false}`，不泄露任何配置值。
-- 未启用或不完整时：登录页 / 注册页隐藏 Microsoft 按钮并展示未配置提示；直接访问 `GET /api/auth/microsoft/login` 返回 503；后台黄色状态条列出缺失字段。
+- 未启用或不完整时：登录页不显示 Microsoft 按钮，只显示“Microsoft 登录暂未启用”的配置提示（不会回退本地密码登录 / 表单）；直接访问 `GET /api/auth/microsoft/login` 返回 503；后台黄色状态条列出缺失字段。保存为启用且 Client ID / Tenant / Redirect URI 完整后，`GET /api/auth/microsoft/status` 变为 `{"enabled":true}`，登录页显示可点击 Microsoft 登录按钮与首次登录身份选择。
 
 ### 可选 Client Secret 的加密
 
@@ -361,6 +363,7 @@ XSTS 常见错误码映射：`2148916227` 封禁、`2148916233` 无 Xbox 档案�
 | POST/GET | `/api/models/{id}/authorizations` | 所有者 / admin | 按 UUID 授权 / 查看（含 `status` 等）；有效授权重复 409；被撤销旧行重新授予复用；只自动关联已验证账号 |
 | DELETE | `/api/models/{id}/authorizations/{aid}?mode=immediate|buffer` | 所有者 / admin | 撤销授权（默认立即；buffer 7 天内仍有效且可取消）；`POST .../authorizations/{aid}/cancel-revoke` 取消缓冲 |
 | GET | `/api/models/mine` | 已验证 Bearer JWT | 返回全部授权模型：`id,name,source_type,download_url,sha256_hash,file_size`；未验证返回 403 |
+| GET | `/api/models/mine/cards` | 已验证 Bearer JWT | 「我的授权」卡片数据：保留上述精确字段并额外返回 `author_id,author_display_name,author_verified_badge`；同样只返回有效授权模型 |
 | GET | `/api/models/{id}/download` | Bearer JWT | 管理员 / 模型作者 / 已验证且获授权玩家；上传本体 200 附件，外链 307 |
 | GET | `/api/users/lookup/{uuid}` | `X-API-Key` | 返回 `{uuid,models:[{id,name}]}`；不接受 JWT 代替 API Key |
 | GET/POST | `/api/admin/api-keys` | admin | 生成时明文只返回一次；数据库只存 SHA-256 哈希 |
@@ -383,6 +386,7 @@ XSTS 常见错误码映射：`2148916227` 封禁、`2148916233` 无 Xbox 档案�
 | --- | --- | --- | --- |
 | GET | `/api/market/models?q=&page=&page_size=&sort=updated|newest|name` | 无 | 公开模型市场分页列表（仅 `is_public=true AND status=active`）；返回 `{items,total,page,page_size,pages}` |
 | GET | `/api/market/models/{id}` | 无 | 公开模型详情；私有 / 下架 / 删除 404 |
+| GET | `/api/authors/{id}` | 无 | 公开作者资料：display_name、minecraft_name、verified_badge、bio、只含 `is_public=true AND status=active` 的 `models`；禁用 / 删除 / 待审批 / 非作者 404；不泄露完整 UUID、登录名、私有模型或下载地址 |
 | POST | `/api/market/models/{id}/claim` | Bearer 且 `minecraft_verified=true` | 自助领取：直接给当前已验证 UUID 授权，无需作者审批；返回 `{authorization, already_authorized}`；未验证 403、私有 / 不存在 404 |
 | GET | `/api/notifications?unread_only=&limit=&offset=` | Bearer | 当前用户通知 `{items,total,unread_count}`；`GET /api/notifications/unread-count`；`POST /api/notifications/{id}/read`；`POST /api/notifications/read-all` |
 | GET | `/api/admin/users/{id}/authorizations` | admin | 该用户全部授权历史（含撤销 / 缓冲状态） |
@@ -483,7 +487,7 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前结果：**101 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归 + 6 项安全自查回归 + 7 项强制 OAuth / 资料 / UI 回归；OAuth 测试完整保留）。
+当前结果：**105 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归 + 6 项安全自查回归 + 8 项强制 OAuth / 资料 / UI 回归 + 3 项公开作者资料回归；OAuth 测试完整保留）。
 
 真实运行服务的非 OAuth 手工检查（健康检查、管理员密码登录、旧接口 410、模型 API 等）见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。真实 Microsoft 登录需要按第 10 节配置自己的 Azure 应用后用浏览器验证。
 
@@ -589,8 +593,8 @@ cd backend
 1. **真实微软链未在本环境实连**：没有部署者的 Azure 应用与已审批 Client ID，因此真实登录需要你按第 10 节配置后验证；Mock 测试覆盖了请求/响应结构、全部常见 XErr 与错误映射，但不能替代真实微软服务行为。微软门户 UI 与政策可能变化，以官方为准。
 2. **Minecraft API 审批由微软 / Mojang 决定**：没有审批时 Xbox / XSTS 可能成功，但 Minecraft 登录 403；本平台无法绕过，也不会伪造正版身份。
 3. **`consumers` 与租户**：后台允许租户 GUID / `organizations` / `common` / `consumers`，但 Minecraft Java 使用个人微软账号，实际请优先 `consumers`；工作/学校账号通常无法完成 Minecraft 链。
-4. **历史本地账号**：旧的手填 UUID 账号保留用于管理员 / 作者密码登录，但永不自动标记已验证。旧玩家账号需要重新用微软账号登录/注册新验证账号；此前按 UUID 的授权会在新已验证账号出现时自动关联。不会删除或合并旧账号，避免抢注接管风险。
-5. **密码登录未完全移除**：管理员由 CLI 创建仍需密码登录后台；历史本地作者可继续用密码。公开手填 UUID 注册端点已停用（410），没有新的未验证账号入口。OAuth-only 账号的占位哈希不是合法 bcrypt，不能密码登录。
+4. **历史本地账号**：旧的手填 UUID 账号保留在数据库但不自动标记已验证。默认 / 生产下本地密码登录已停用，只有显式 `DEV_TEST_LOGIN_ENABLED=true` 的本地测试模式才可用原密码走 `/api/auth/login`（前端不提供密码表单）；旧账号 `minecraft_verified=false`，不能使用 `/models/mine` 或受控下载。旧玩家 / 作者需用 Microsoft 账号登录（同名 UUID 的预授权会自动关联）；此前按 UUID 的授权会在新已验证账号出现时自动关联。不会删除或合并旧账号，避免抢注接管风险。
+5. **密码登录默认停用**：CLI `create-admin` / `reset-password` 仍保留作历史 / 运维兼容，但默认登录页只支持 Microsoft OAuth，密码登录接口与管理员重置密码接口均返回 403；本地测试模式（`DEV_TEST_LOGIN_ENABLED=true`）才可开启测试账号密码登录与重置密码。初始化管理员请配置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`。公开手填 UUID 注册端点已停用（410），没有新的未验证账号入口。OAuth-only 账号的占位哈希不是合法 bcrypt，不能密码登录。
 6. **Client Secret 可选**：纯 PKCE 公开客户端不带 Secret；若 Azure 将你的应用视为机密 Web 客户端，必须填写 Secret 才能令牌交换。密码 / Secret 的加密依赖 `SECRET_KEY`，轮换需重新填写 Secret。
 7. **不保存 refresh token / 下游 token**：每次登录都重新走微软授权；应用会话是自己签发的 7 天 JWT，无服务端吊销列表（每次请求仍校验账号 `active`；轮换 SECRET_KEY 可立即使全部 JWT 失效）。
 8. **PostgreSQL 未实机集成**：迁移与模型使用标准 SQLAlchemy / 标准 SQL，但本次测试仍全部在 SQLite；上线 PostgreSQL 前请在预发复跑迁移与登录。
@@ -614,8 +618,8 @@ cd backend
 
 ### 14.1 强制 Microsoft OAuth 与开发测试登录隔离
 
-- **默认 / 生产（`DEV_TEST_LOGIN_ENABLED=false`，默认值）**：登录与注册只允许 Microsoft OAuth。登录页不渲染（隐藏）本地用户名 / 密码 / 登录按钮与开发测试按钮，注册页没有本地账号字段；`POST /api/auth/login`、`POST /api/auth/dev-login`、`GET /api/auth/dev-login/options` 分别返回 403 `password_login_disabled` / 403 `dev_test_login_disabled` / `{enabled:false, accounts:[]}`；`POST /api/auth/register` 继续 410；管理员重置密码（仅开发用途）也返回 403 `password_login_disabled`。
-- **本地 / 测试（显式 `DEV_TEST_LOGIN_ENABLED=true`）**：登录页显示 **TestAdmin / TestAuthor / TestUser** 三个开发测试按钮（`POST /api/auth/dev-login` 接受 `admin|author|user` 或 `TestAdmin|TestAuthor|TestUser`，按需幂等种子测试账号），并保留原测试模式用户名密码登录供旧自动化使用。当前本地 `backend/.env` 已设置 `DEV_TEST_LOGIN_ENABLED=true`；生产必须改回 `false`（默认）并删除测试账号，同时 `SEED_TEST_ACCOUNTS=false`。
+- **默认 / 生产（`DEV_TEST_LOGIN_ENABLED=false`，默认值）**：登录页**只显示一个 Microsoft OAuth 登录入口**（首次登录身份选择 + 可点击的 Microsoft 登录按钮），**不渲染**“登录 / 注册账号”切换、`login-form`、用户名 / 密码 / 登录按钮、开发测试按钮与 dev 提示；文案统一为“登录”，没有“登录后台”。`POST /api/auth/login`、`POST /api/auth/dev-login`、`GET /api/auth/dev-login/options` 分别返回 403 `password_login_disabled` / 403 `dev_test_login_disabled` / `{enabled:false, accounts:[]}`；`POST /api/auth/register` 继续 410；管理员重置密码（仅开发用途）也返回 403 `password_login_disabled`。OAuth 未启用时只显示配置提示（绝不回退本地密码表单）；后台保存 `microsoft_oauth_enabled=true` 且 Client ID / Tenant / Redirect URI 完整后，`GET /api/auth/microsoft/status` 返回 `{"enabled":true}`，登录页显示并可使用 Microsoft 按钮。
+- **本地 / 测试（显式 `DEV_TEST_LOGIN_ENABLED=true`）**：登录页**只显示 TestAdmin / TestAuthor / TestUser 三个快捷模拟登录按钮 + 一行“仅本地 / 自动化测试”说明**；不显示 Microsoft 按钮、通用用户名 / 密码表单或登录 / 注册 tab（`POST /api/auth/dev-login` 接受 `admin|author|user` 或 `TestAdmin|TestAuthor|TestUser`，按需幂等种子测试账号）。`POST /api/auth/login` 在 dev 模式仍保留给旧自动化测试与种子账号接口，但前端不提供密码表单。当前本地 `backend/.env` 已设置 `DEV_TEST_LOGIN_ENABLED=true`；生产必须改回 `false`（默认）并删除测试账号，同时 `SEED_TEST_ACCOUNTS=false`。
 - **首次 OAuth 自动建号**：`_provision_oauth_user` 按已验证正版 UUID 查找 / 新建；新账号 `minecraft_uuid`、`minecraft_name`、`display_name`（默认 minecraft_name）、`minecraft_verified_at` 自动写入；重复登录不重复建号，每次同步 `minecraft_name`；用户自定义的 `display_name` 与 `bio` 不被覆盖；不要求、也不提供手填 UUID 或本地密码设置。
 - **初始化管理员**：`.env` 设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=<正版 UUID>`，该 UUID 首次 Microsoft OAuth 登录后自动成为 active `admin`（不新增 CLIENT_ID / Tenant / Redirect 硬编码，OAuth 配置仍在管理员后台）。管理员后续通过 `PATCH /api/admin/users/{id}` 修改角色添加 / 移除管理员；最后管理员删除 / 禁用 / 降级仍 409 `last_admin`。开发测试模式仍可用 TestAdmin（映射 `admin` 测试账号）。
 - **Mojang API 审批未完成前，真实 OAuth 最后一步返回 403 属正常**（`minecraft_app_not_approved`）；本地 / 自动化使用 `httpx.MockTransport` mock OAuth 与开发测试登录，不需要真实微软账号。
@@ -628,16 +632,27 @@ cd backend
 - `bio`：仅作者 / 管理员可编辑，最多 1000 字符，可空（空串保存为 NULL），显示在公开模型详情；普通玩家 `PATCH bio` 返回 403。
 - **正版验证标识** `verified_badge = "minecraft_name · UUID 后 6 位"`（API 另有 `minecraft_uuid_suffix`、`minecraft_name`）；市场列表 / 详情、模型卡片、管理员用户 / 作者列表、账号管理页始终显示 `正版验证 <badge>`。修改 `display_name` 不会改变 `minecraft_name`、UUID 或该标识，不能仅凭 display_name 冒充正版玩家。
 - 侧边栏三种角色（管理员 / 作者 / 玩家）均有「账号管理」菜单项；顶部用户名 / 头像不绑定点击跳转。个人资料页只读显示 `display_name`、`minecraft_name`、UUID 验证状态、角色；可改 display_name，作者（及管理员）可改 bio；保存后顶部显示名、市场卡片 / 详情、模型作者信息、管理员用户 / 作者列表同步读取最新数据库值。
-- 新接口：`GET /api/profile`、`PATCH /api/profile`；`UserOut` / `AdminUserOut` 增加 `display_name / bio / minecraft_uuid_suffix / verified_badge`；`MarketModelOut` 增加 `author_display_name / author_verified_badge / author_bio`（保持原 `author_name = display_name` 兼容）；`ModelOut` 增加对应作者字段。公开市场仍不返回 `download_url / local_path / sha256_hash / 作者授权用户`。
+- 新接口：`GET /api/profile`、`PATCH /api/profile`；`UserOut` / `AdminUserOut` 增加 `display_name / bio / minecraft_uuid_suffix / verified_badge`；`MarketModelOut` 增加 `author_id / author_display_name / author_verified_badge / author_bio`（保持原 `author_name = display_name` 兼容）；`ModelOut` 增加对应作者字段。新增 `GET /api/models/mine/cards`（「我的授权」卡片用；保留 `/api/models/mine` 原精确字段契约，仅额外返回 `author_id / author_display_name / author_verified_badge`）。公开市场仍不返回 `download_url / local_path / sha256_hash / 作者授权用户`。
 
 ### 14.3 本轮 UI 修复
 
 - **公开市场搜索区**：搜索输入框 `type=search` 纳入统一 `.field` 样式；`.market-search-form` 三列网格（输入 / 排序 / 搜索），三者统一高度 46px、圆角 12px、边框 / 背景 / 左右内边距 14px / 字体 14px / 字体颜色 / 占位符颜色，标签同顶、控件底部对齐；`market-search-hint` 独立一行（margin-top 14px，不再使用 `panel-lead` 的负上边距），不会重叠；720px / 520px 断点自动换行、按钮整行、无横向溢出。
 - **登记模型弹窗**：`.field textarea` 统一高度自适应、最小 96px、内边距、行高、背景 / 边框 / 字体 / 占位符 / focus 样式；封面选择改为深色自定义文件按钮（`.file-pick-row .file-pick-btn`）与文件名显示 `.file-pick-name`，初始“未选择文件”，选中后显示文件名并高亮；编辑模型封面同样处理；编辑模型文件的原生 file input 也套深色主题。
-- 浏览器检查地址（本地已启动 / `start-backend.cmd` 后）：<http://127.0.0.1:8000/admin/>；Swagger <http://127.0.0.1:8000/docs>。当前本地 `DEV_TEST_LOGIN_ENABLED=true`，打开登录页应看到三个开发测试按钮；生产检查设 `DEV_TEST_LOGIN_ENABLED=false` 重启后登录页不再有本地密码输入框与测试按钮。
-- 手工验收步骤：① 开发模式点 **TestAuthor** → 侧边栏「账号管理」→ 改 display_name / bio 保存 → 顶部与市场卡片 / 详情显示新昵称，但正版验证标识仍为 `正版验证 TestAuthor · 222222`；② 公开市场搜索区在桌面 / 390px 窄屏检查三控件对齐与提示行；③ 作者「我的模型」→ 登记模型弹窗检查文本框样式、封面按钮选文件显示文件名；④ 作者登出 → 点 **TestAdmin** → 用户 / 作者列表可见 display_name、minecraft_name、正版验证标识与原有禁用 / 删除二次确认；⑤ 关闭 `DEV_TEST_LOGIN_ENABLED` 重启后登录页只显示 Microsoft 登录（未配置 OAuth 时显示未启用提示）。
+- 浏览器检查地址（本地已启动 / `start-backend.cmd` 后）：<http://127.0.0.1:8000/admin/>；Swagger <http://127.0.0.1:8000/docs>。当前本地 `DEV_TEST_LOGIN_ENABLED=true`，打开登录页应只看到三个开发测试按钮与“仅本地 / 自动化测试”说明，**没有用户名 / 密码输入框**；生产检查设 `DEV_TEST_LOGIN_ENABLED=false` 重启后登录页只显示 Microsoft 登录（未配置 OAuth 时仅显示未启用配置提示）；配置完整 OAuth 后应显示 Microsoft 登录按钮与首次登录身份选择。
+- 手工验收步骤：① 开发模式点 **TestAuthor** → 侧边栏「账号管理」→ 改 display_name / bio 保存 → 顶部与市场卡片 / 详情显示新昵称，但正版验证标识仍为 `正版验证 TestAuthor · 222222`；② 公开市场搜索区在桌面 / 390px 窄屏检查三控件对齐与提示行；③ 作者「我的模型」→ 登记模型弹窗检查文本框样式、封面按钮选文件显示文件名；④ 作者登出 → 点 **TestAdmin** → 用户 / 作者列表可见 display_name、minecraft_name、正版验证标识与原有禁用 / 删除二次确认；⑤ 关闭 `DEV_TEST_LOGIN_ENABLED` 重启后登录页只显示 Microsoft 登录（未配置 OAuth 时只显示配置提示，不出现任何本地密码输入框）；⑥ 模型管理 / 公开市场 / 模型详情 / 我的授权卡片上的作者名可点击 → 打开 `/authors/{id}` 公开作者资料页，检查 display_name、正版验证标识、bio、公开模型卡片（私有模型不出现）与点击模型进入详情。
 
 ### 14.4 首次管理员 / OAuth 初始化（重要）
 
 - 系统默认没有硬编码 OAuth 配置，生产默认登录页仅 Microsoft OAuth 且未配置时无法登录。**在可信的本地维护窗口**将 `backend/.env` 的 `DEV_TEST_LOGIN_ENABLED=true`（或使用种子脚本 / 直连数据库预配置）→ 用 TestAdmin 登录后台 →「系统设置 → Microsoft OAuth」填写并启用真实配置 → 设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=<你的正版 UUID>` → 重启服务 → 用 Microsoft 账号完成 OAuth（首次自动建号并成为管理员）→ **立即把 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`，删除测试账号**。不要把开发测试登录遗留在生产。
 - 本地当前 `.env` 的 `DEV_TEST_LOGIN_ENABLED=true` 仅用于开发验收；若用于真实上线必须关闭。
+
+
+### 14.5 作者名链接与公开作者资料页（2026-12-29 后续补丁）
+
+- 新增公开接口 `GET /api/authors/{id}`（无需登录）返回 `{id, display_name, minecraft_name, verified_badge, minecraft_verified, bio, models}`，其中 `models` 为 `MarketModelOut[]`，只包含 `author_id=id AND is_public=true AND status=active` 的模型；响应不含 `minecraft_uuid`（完整）、`username`、`email`、`password_hash`、`download_url`、`local_path`、`sha256_hash`、授权用户或私有模型。作者被禁用 / 软删除 / 待审批 / 非作者统一 404，不泄露账号状态。
+- 新增静态 SPA 路由 `GET /authors/{id}`（同一 `index.html`，前端按 pathname 渲染公开作者页）；匿名或已登录均可用。页面包含 display_name、`正版验证 <minecraft_name · UUID 后 6 位>`、bio（空时显示“作者暂未填写简介”）、公开模型卡片（封面 / 模型名 / 版本 / 大小 / 更新时间 / 简介）与空状态；点击卡片进入公开模型详情（显示作者链接 / bio / 模型字段，不包含下载地址或 SHA-256），可返回作者资料页。不展示完整 UUID 或敏感字段。
+- 作者名可点击：模型管理卡片 `.badge.author-link`、公开市场卡片 / 市场详情 / 公开作者页模型详情、我的授权卡片、管理员作者列表（仅 active）中的作者名改为 `<a class="author-link" href="/authors/{author_id}">`，hover / focus 有高亮与下划线反馈；点击通过整页路由进入公开作者资料页。`MarketModelOut` 增加 `author_id`；「我的授权」改用新 `GET /api/models/mine/cards` 获取 `author_id / author_display_name / author_verified_badge`（旧 `/api/models/mine` 字段契约完全不变）。
+- 作者修改 display_name / bio 后，公开作者页、市场卡片 / 详情、模型管理作者字段和授权卡片同步读取数据库最新值；正版验证标识始终由 minecraft_name + UUID 后 6 位生成，不随 display_name 变化。
+- 自动化：`tests/test_public_author_page.py` 3 项（公开资料只返回公开模型与安全身份、display_name / bio 同步；空状态 / 禁用 / 待审批 / 作者软删除 / 非作者 404；`/mine` 精确契约不变 + `/mine/cards` 作者链接字段）；`test_identity_profile_oauth.py` 增加 Microsoft OAuth 配置读取 / 启用后登录入口可用 / 登录页清理契约。全量 **105 passed, 39 warnings in 约 42.1s**。
+- 本轮浏览器回归（headless Chrome + CDP，临时数据已清理）：**20/20 通过**，零 JS 运行时 / console / Log error。覆盖：OAuth 启用生产登录只显示 Microsoft 按钮 + 身份选择；OAuth 未启用生产只显示配置提示（无本地密码兜底 / 无 tab / 无测试按钮）；dev 登录只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + 仅本地测试说明；模型管理卡片、公开市场卡片、市场详情、我的授权卡片的作者链接；匿名 `/authors/{id}` 公开资料页 / 公开模型卡片 / 作者 bio / 空状态与隐私；点击作者链接跳转 `/authors/{id}`、点击模型卡片进入详情并返回作者页。
+- 浏览器检查地址：<http://127.0.0.1:8000/admin/>（本地 dev 登录页见 Test* 快捷按钮）；作者资料页例如 `/authors/{作者ID}`（从任意作者名链接进入）。测试步骤：开发模式登录 TestAuthor → 我的模型 / 公开市场卡片查看作者链接 → 点击作者名 → `/authors/{id}` 页面检查公开资料 / 公开模型 / 点击模型详情；对含私有模型的作者确认私有模型不显示，页面源码不含完整 UUID。

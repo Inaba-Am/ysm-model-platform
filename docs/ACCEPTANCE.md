@@ -214,3 +214,15 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 7. **市场搜索区 UI**：桌面宽度检查搜索输入框、排序下拉、搜索按钮高度 / 圆角 / 边框 / 背景 / 内边距 / 字号 / 颜色 / 占位符颜色一致，标签水平对齐；说明文字单独一行且与控件有 14px 间距，不重叠；390px 窄屏换行、不重叠、无横向页面溢出。
 8. **登记模型弹窗 UI**：文本域背景、边框、字体颜色、占位符、内边距、focus 与相邻输入框协调；封面图片选择不是浏览器灰色原生样式，而是深色自定义按钮，初始显示“未选择文件”，选中后显示文件名并高亮；弹窗内其余输入框 / 下拉 / 文本域 / 按钮样式统一。
 9. 本地浏览器检查地址：<http://127.0.0.1:8000/admin/>；Swagger <http://127.0.0.1:8000/docs>；启动方式与测试步骤见 `README.md` 第 14 节。
+
+
+## 13. 登录页清理 + 公开作者资料页手工验收（2026-12-29）
+
+1. **生产 / DEV_TEST_LOGIN_ENABLED=false，OAuth 未配置**：打开 `/admin/`，登录卡片只显示 “Microsoft 登录暂未启用…” 配置提示；页面没有用户名 / 密码输入框、没有“登录后台”按钮、没有登录 / 注册账号 tab、没有 TestAdmin / TestAuthor / TestUser 按钮；未回退本地密码表单。`POST /api/auth/login`、`/api/auth/dev-login` 403；`/api/auth/dev-login/options` 的 enabled=false。
+2. **生产 + OAuth 已启用且配置完整**：管理员在后台保存 `microsoft_oauth_enabled=true`、Client ID、Tenant、Redirect URI 完整；刷新登录页（或重启）后显示角色选择 + 可点击的 Microsoft 登录按钮，不再显示未启用提示；点击按钮应跳到 Microsoft 授权地址（未获 Minecraft API 审批前最后返回 403 属正常）。`GET /api/auth/microsoft/status` 返回 `{"enabled":true}`。
+3. **DEV_TEST_LOGIN_ENABLED=true**：登录页只显示 TestAdmin / TestAuthor / TestUser 三个快捷按钮与“仅本地 / 自动化测试”说明；不显示 Microsoft 按钮、登录 / 注册 tab、用户名 / 密码输入框或“登录后台”。点 TestAuthor 可直接进入作者工作台。
+4. **验证地址**：<http://127.0.0.1:8000/admin/>（本地 `.env` DEV_TEST_LOGIN_ENABLED=true）；生产检查改 false 重启。公开作者资料页：`http://127.0.0.1:8000/authors/{作者ID}`（点击任意模型卡片 / 市场卡片 / 详情 / 我的授权作者名进入）。
+5. **作者名链接**：模型管理卡片、公开市场卡片、模型详情、我的授权卡片作者名都应带链接样式 / hover 反馈；点击后地址为 `/authors/{id}`，整页打开公开作者资料页（匿名也可访问）。
+6. **公开作者资料页**：应显示 display_name、正版验证标识（minecraft_name · UUID 后 6 位，如 `正版验证 TestAuthor · 222222`）、作者 bio；展示该作者的公开模型卡片（封面 / 名称 / 版本 / 大小 / 更新时间）；无公开模型显示空状态；页面不应出现完整 UUID、登录名、邮箱、密码哈希、下载地址、私有模型名。
+7. **点击模型卡片**：公开作者页模型卡片可点击进入公开模型详情（显示作者链接 / bio / 模型字段；无下载地址 / SHA-256），返回按钮回到作者资料页。
+8. **隐私 / 状态**：用 API 检查 `GET /api/authors/{id}` 只返回 `is_public=true` 且 `status=active` 的模型；作者禁用 / 软删除 / 待审批 / 普通玩家 / 不存在均 404 或不可用，不泄露敏感信息。作者修改 display_name / bio 后，作者资料页、市场卡片 / 详情、模型管理作者字段、授权卡片同步显示新值；验证标识不变。

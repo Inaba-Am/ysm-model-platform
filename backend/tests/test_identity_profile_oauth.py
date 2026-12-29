@@ -104,6 +104,24 @@ def test_dev_test_login_enabled_lists_and_logs_in_three_test_accounts(app, clien
     assert client.get("/api/admin/settings", headers=bearer(admin_token)).status_code == 200
 
 
+def test_microsoft_oauth_status_reads_saved_settings_and_login_button_contract(client, add_user):
+    admin_headers = _admin_headers(client, add_user)
+    assert client.get("/api/auth/microsoft/status").json() == {"enabled": False}
+    _configure(client, admin_headers)
+    status = client.get("/api/auth/microsoft/status")
+    assert status.status_code == 200 and status.json() == {"enabled": True}
+    # 已启用且配置完整时 Microsoft 登录入口真正可用（302 至微软授权地址）
+    started = client.get("/api/auth/microsoft/login?role=author", follow_redirects=False)
+    assert started.status_code == 302
+    assert started.headers["location"].startswith("https://login.microsoftonline.com/")
+    # 前端契约：登录页只有单个 Microsoft 入口 + OAuth 角色选择；不包含已删除的本地密码 / 登录注册 tab
+    html = client.get("/admin/").text
+    js = client.get("/admin/app.js").text
+    assert 'id="oauth-login-area"' in html and 'id="microsoft-login-btn"' in html and 'id="oauth-role"' in html
+    assert 'id="login-username"' not in html and 'id="login-form"' not in html and 'id="tab-register"' not in html
+    assert "state.microsoftEnabled === true" in js and 'dev || !oauth' in js and 'dev || oauth' in js
+
+
 def test_oauth_first_login_creates_account_display_name_and_repeat_is_idempotent(app, client, ms, add_user):
     headers = _admin_headers(client, add_user)
     _configure(client, headers)

@@ -617,28 +617,23 @@
     }
   }
 
-  // ----------------------------- 认证 -----------------------------
-  function switchAuthTab(mode) {
-    const isLogin = mode !== "register";
-    $("tab-login").classList.toggle("is-active", isLogin);
-    $("tab-register").classList.toggle("is-active", !isLogin);
-    $("tab-login").setAttribute("aria-selected", String(isLogin));
-    $("tab-register").setAttribute("aria-selected", String(!isLogin));
-    $("login-form").classList.toggle("hidden", !isLogin);
-    $("register-form").classList.toggle("hidden", isLogin);
-    $("auth-title").textContent = isLogin ? "欢迎回来" : "使用 Microsoft 账号注册";
-    $("auth-subtitle").textContent = isLogin
-      ? "生产环境仅支持 Microsoft OAuth 登录；首次验证自动建号并绑定正版 UUID。"
-      : "不再手填 Minecraft UUID，正版身份验证通过后自动绑定并标记已验证。";
-    setAuthNotice("");
-  }
-
-  function renderMicrosoftAvailability() {
-    const enabled = state.microsoftEnabled === true;
-    $("oauth-login-area").classList.toggle("hidden", !enabled);
-    $("oauth-login-unavailable").classList.toggle("hidden", enabled);
-    $("oauth-register-area").classList.toggle("hidden", !enabled);
-    $("oauth-register-unavailable").classList.toggle("hidden", enabled);
+  // ----------------------------- 认证（生产仅 Microsoft；开发测试仅 Test* 快捷按钮） -----------------------------
+  function renderAuthOptions() {
+    const dev = state.devTestLoginEnabled === true;
+    const oauth = state.microsoftEnabled === true;
+    $("dev-login-area").classList.toggle("hidden", !dev);
+    $("oauth-login-area").classList.toggle("hidden", dev || !oauth);
+    $("oauth-login-unavailable").classList.toggle("hidden", dev || oauth);
+    $("auth-title").textContent = "登录";
+    $("auth-subtitle").textContent = dev
+      ? "本地 / 自动化测试模式：请选择测试账号快捷登录。"
+      : (oauth ? "使用 Microsoft 账号登录；首次登录自动创建账号并绑定正版 UUID。" : "Microsoft 登录暂未启用，请联系管理员在后台「系统设置」中配置。");
+    $("dev-login-buttons").innerHTML = dev
+      ? state.devTestAccounts.map((account) => {
+          const roleLabel = ROLE_LABELS[account.role] || account.role;
+          return `<button type="button" class="btn btn-ghost dev-login-btn" data-dev-login="${esc(account.key)}"><strong>${esc(account.label)}</strong><small>${esc(roleLabel)}</small></button>`;
+        }).join("")
+      : "";
   }
 
   async function refreshMicrosoftStatus() {
@@ -648,19 +643,7 @@
     } catch (_) {
       state.microsoftEnabled = false;
     }
-    renderMicrosoftAvailability();
-  }
-
-  function renderDevLoginOptions() {
-    const enabled = state.devTestLoginEnabled === true;
-    $("dev-login-area").classList.toggle("hidden", !enabled);
-    document.querySelectorAll(".dev-login-only").forEach((el) => el.classList.toggle("hidden", !enabled));
-    $("dev-login-buttons").innerHTML = enabled
-      ? state.devTestAccounts.map((account) => {
-          const roleLabel = ROLE_LABELS[account.role] || account.role;
-          return `<button type="button" class="btn btn-ghost dev-login-btn" data-dev-login="${esc(account.key)}"><strong>${esc(account.label)}</strong><small>${esc(roleLabel)}</small></button>`;
-        }).join("")
-      : "";
+    renderAuthOptions();
   }
 
   async function refreshDevLoginOptions() {
@@ -672,21 +655,21 @@
       state.devTestLoginEnabled = false;
       state.devTestAccounts = [];
     }
-    renderDevLoginOptions();
+    renderAuthOptions();
   }
 
   async function refreshAuthStatus() {
     await Promise.all([refreshMicrosoftStatus(), refreshDevLoginOptions()]);
+    renderAuthOptions();
   }
 
   function showAuth() {
     closeAllModals();
     $("app-screen").classList.add("hidden");
+    $("public-screen").classList.add("hidden");
     $("auth-screen").classList.remove("hidden");
     state.view = null;
-    $("login-form").reset();
-    $("register-form").reset();
-    switchAuthTab("login");
+    setAuthNotice("");
     void refreshAuthStatus();
   }
 
@@ -704,30 +687,6 @@
     $("user-role").textContent = ROLE_LABELS[user.role] || user.role;
     $("user-role").className = `role-tag role-${user.role}`;
     $("user-avatar").textContent = (displayName(user) || "?").slice(0, 1).toUpperCase();
-  }
-
-  async function onLoginSubmit(event) {
-    event.preventDefault();
-    setAuthNotice("");
-    const btn = $("login-submit");
-    const username = $("login-username").value.trim();
-    const password = $("login-password").value;
-    if (!username || !password) {
-      setAuthNotice("请输入用户名和密码", "error");
-      return;
-    }
-    setBusy(btn, true, "正在登录…");
-    try {
-      const res = await api("/api/auth/login", { method: "POST", body: { username, password }, auth: false });
-      persistAuth(res.access_token, res.user);
-      $("login-form").reset();
-      toast(`欢迎回来，${displayName(res.user)}`, "success");
-      enterApp();
-    } catch (err) {
-      if (!err.handled) setAuthNotice(err.message, "error");
-    } finally {
-      setBusy(btn, false);
-    }
   }
 
   async function onDevLoginClick(button) {
@@ -750,20 +709,14 @@
 
   function startMicrosoftOAuth(role) {
     setAuthNotice("");
-    if (!state.microsoftEnabled) {
-      setAuthNotice("Microsoft OAuth 尚未启用或配置不完整，请联系管理员在后台系统设置中配置。", "warning");
-      return;
-    }
+    if (!state.microsoftEnabled || state.devTestLoginEnabled) return;
     const safeRole = role === "author" ? "author" : "player";
     window.location.assign(`/api/auth/microsoft/login?role=${encodeURIComponent(safeRole)}`);
   }
 
   function onMicrosoftLoginClick() {
-    startMicrosoftOAuth("player");
-  }
-
-  function onMicrosoftRegisterClick() {
-    startMicrosoftOAuth($("reg-role").value);
+    const role = $("oauth-role") ? $("oauth-role").value : "player";
+    startMicrosoftOAuth(role);
   }
 
   const OAUTH_ERROR_MESSAGES = {
@@ -883,6 +836,7 @@
 
   function enterApp() {
     $("auth-screen").classList.add("hidden");
+    $("public-screen").classList.add("hidden");
     $("app-screen").classList.remove("hidden");
     state.view = null;
     state.pendingCount = 0;
@@ -984,7 +938,7 @@
           <div class="badge-row">
             <span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span>
             <span class="badge">#${esc(model.id)}</span>
-            <span class="badge">作者 ${esc(model.author_name || "#" + model.author_id)}</span>
+            <a class="badge author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看作者公开资料">作者 ${esc(model.author_name || "#" + model.author_id)}</a>
             ${verifiedBadge(model.author_verified_badge)}
             <span class="badge is-violet">${esc(model.version || "未标注")}</span>
             <span class="badge">授权 ${esc(model.authorization_count ?? 0)}</span>
@@ -1675,7 +1629,7 @@
       <div class="market-card-body">
         <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
         <h3>${esc(item.name)}</h3>
-        <p class="market-author">作者：${esc(item.author_display_name || item.author_name)} ${verifiedBadge(item.author_verified_badge)}</p>
+        <p class="market-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
         <p class="market-desc">${esc(item.description || "暂无简介")}</p>
         <div class="market-dates"><span>上传 ${esc(fmtDate(item.created_at))}</span><span>更新 ${esc(fmtDate(item.updated_at))}</span></div>
         <button type="button" class="btn btn-sm btn-soft" data-action="market-detail" data-id="${esc(item.id)}">查看详情</button>
@@ -1729,7 +1683,7 @@
         <div class="market-detail-body">
           <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
           <h2>${esc(item.name)}</h2>
-          <p class="market-author">作者：${esc(item.author_display_name || item.author_name)} ${verifiedBadge(item.author_verified_badge)}</p>
+          <p class="market-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
           <p class="market-author-bio"><span>作者简介</span>${esc(item.author_bio || "作者暂未填写简介")}</p>
           <p class="market-detail-desc">${esc(item.description || "暂无简介")}</p>
           <dl class="detail-meta">
@@ -2214,7 +2168,7 @@
     const table = authors.length ? `<div class="table-wrap"><table class="data-table">
       <thead><tr><th>作者</th><th>Minecraft UUID</th><th>正版验证</th><th>状态</th><th>已上传模型</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
       <tbody>${authors.map((a) => `<tr>
-        <td><span class="cell-main">${esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span><span class="cell-sub">Minecraft 正版名：${esc(a.minecraft_name || "—（未验证）")}</span></td>
+        <td><span class="cell-main">${a.status === "active" ? `<a class="author-link" href="/authors/${encodeURIComponent(a.id)}" title="查看作者公开资料">${esc(displayName(a))}</a>` : esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span><span class="cell-sub">Minecraft 正版名：${esc(a.minecraft_name || "—（未验证）")}</span></td>
         <td><code class="mono-text">${esc(a.minecraft_uuid || "—")}</code></td>
         <td>${a.minecraft_verified ? (verifiedBadge(a.verified_badge) || '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>') : '<span class="badge is-pending">未验证</span>'}</td>
         <td>${a.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : a.status === "pending" ? '<span class="badge is-pending"><span class="badge-dot"></span>待审批</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>'}</td>
@@ -2795,7 +2749,7 @@
   async function loadMyModels() {
     renderViewLoading("正在加载你的授权模型…");
     try {
-      const models = await api("/api/models/mine");
+      const models = await api("/api/models/mine/cards");
       if (state.view !== "my") return;
       renderMyModels(models);
     } catch (err) {
@@ -2811,6 +2765,7 @@
       <div class="model-icon ${isUrl ? "url" : "upload"}">${icon(isUrl ? "link" : "upload", 20)}</div>
       <div class="my-card-info">
         <h3>${esc(model.name)}</h3>
+        <p class="my-card-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看作者公开资料">${esc(model.author_display_name || "#" + model.author_id)}</a> ${verifiedBadge(model.author_verified_badge)}</p>
         <div class="badge-row"><span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span><span class="badge">${esc(fmtBytes(model.file_size))}</span><span class="badge">#${esc(model.id)}</span></div>
         <div class="hash-line"><code title="${esc(model.sha256_hash)}">${esc(shortSha(model.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(model.sha256_hash)}" title="复制完整 SHA-256" aria-label="复制完整 SHA-256">${icon("copy", 14)}</button></div>
       </div>
@@ -2833,6 +2788,8 @@
 
   // ----------------------------- 事件绑定 -----------------------------
   async function onViewClick(event) {
+    // 作者名链接由浏览器原生命令跳转到 /authors/{id}；不要被市场卡片的 data-action 拦截
+    if (event.target.closest("a.author-link")) return;
     const copyBtn = event.target.closest("[data-copy]");
     if (copyBtn) {
       await copyText(copyBtn.dataset.copy || "");
@@ -2984,13 +2941,109 @@
     }
   }
 
+  // ----------------------------- 公开作者资料页 / 公开模型详情 -----------------------------
+  function publicAuthorIdFromPath() {
+    const match = window.location.pathname.match(/^\/authors\/(\d+)\/?$/);
+    return match ? Number(match[1]) : null;
+  }
+
+  function setPublicScreen() {
+    closeAllModals();
+    $("auth-screen").classList.add("hidden");
+    $("app-screen").classList.add("hidden");
+    $("public-screen").classList.remove("hidden");
+  }
+
+  function publicModelCardHtml(item) {
+    return `<article class="market-card public-model-card" data-public-model="${esc(item.id)}" tabindex="0" role="link" aria-label="查看模型 ${esc(item.name)} 的详情">
+      <div class="market-cover-wrap"><img class="market-cover" alt="" src="${esc(item.cover_url)}" loading="lazy"></div>
+      <div class="market-card-body">
+        <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
+        <h3>${esc(item.name)}</h3>
+        <p class="market-desc">${esc(item.description || "暂无简介")}</p>
+        <div class="market-dates"><span>更新 ${esc(fmtDate(item.updated_at))}</span></div>
+        <span class="btn btn-sm btn-soft">查看模型详情</span>
+      </div>
+    </article>`;
+  }
+
+  function renderPublicAuthor(author) {
+    const models = Array.isArray(author.models) ? author.models : [];
+    const cards = models.length
+      ? `<div class="market-grid">${models.map(publicModelCardHtml).join("")}</div>`
+      : `<div class="empty-state"><div class="empty-icon">${icon("cube", 27)}</div><h3>该作者暂无公开模型</h3><p>作者尚未公开任何正常状态的模型；私有、下架或待删除的模型不会在这里展示。</p></div>`;
+    const badge = author.minecraft_verified
+      ? verifiedBadge(author.verified_badge)
+      : '<span class="badge is-pending">未完成正版验证</span>';
+    $("public-view-root").innerHTML = `<div class="view view-enter public-view">
+      <div class="detail-top-actions"><a class="btn btn-sm btn-ghost" href="/admin/">${icon("spark", 14)}返回模型市场 / 登录</a></div>
+      <section class="panel public-author-head">
+        <div class="profile-head">
+          <div class="profile-avatar" aria-hidden="true">${esc((author.display_name || "?").slice(0, 1).toUpperCase())}</div>
+          <div class="profile-title">
+            <p class="eyebrow">作者资料</p>
+            <h2>${esc(author.display_name || "未知作者")}</h2>
+            <div class="badge-row">${badge}</div>
+          </div>
+        </div>
+        <div class="public-author-bio">${author.bio ? esc(author.bio) : '<span class="cell-sub">作者暂未填写简介</span>'}</div>
+      </section>
+      <div class="section-head"><h2>公开模型 <span class="count-badge">${models.length}</span></h2><span class="section-note">仅展示公开且正常状态的模型</span></div>
+      ${cards}
+      <div class="info-strip">${icon("shield", 16)}<span>正版验证标识由 minecraft_name 与 UUID 后 6 位组成，不随平台显示昵称变化。本页不展示完整 UUID、私有模型、下载地址或账号敏感信息。</span></div>
+    </div>`;
+    $("public-view-root").focus();
+  }
+
+  async function showPublicAuthorPage(authorId) {
+    state.publicAuthorId = authorId;
+    setPublicScreen();
+    $("public-view-root").innerHTML = `<div class="view view-enter"><div class="loading-state"><span class="spinner"></span>正在加载作者资料…</div></div>`;
+    try {
+      const author = await api(`/api/authors/${authorId}`, { auth: false });
+      document.title = `${author.display_name || "作者"} · 作者资料 · YES`;
+      renderPublicAuthor(author);
+    } catch (err) {
+      document.title = "作者不存在或暂不可用 · YES";
+      $("public-view-root").innerHTML = `<div class="view view-enter"><div class="empty-state"><div class="empty-icon">${icon("alert", 27)}</div><h3>作者不存在或暂不可用</h3><p>${esc(err.message || "该作者可能已被禁用、删除，或从未存在。")}</p><a class="btn btn-ghost" href="/admin/">返回模型市场 / 登录</a></div></div>`;
+    }
+  }
+
+  async function showPublicModelDetail(modelId) {
+    setPublicScreen();
+    $("public-view-root").innerHTML = `<div class="view view-enter"><div class="loading-state"><span class="spinner"></span>正在加载模型详情…</div></div>`;
+    try {
+      const item = await api(`/api/market/models/${modelId}`, { auth: false });
+      const authorHref = `/authors/${encodeURIComponent(item.author_id)}`;
+      $("public-view-root").innerHTML = `<div class="view view-enter public-view">
+        <div class="detail-top-actions"><button type="button" class="btn btn-sm btn-ghost" data-public-back-author="${esc(state.publicAuthorId || "")}">← 返回作者资料</button><a class="btn btn-sm btn-ghost" href="/admin/">进入控制台 / 登录</a></div>
+        <div class="market-detail panel">
+          <div class="market-detail-cover"><img alt="" src="${esc(item.cover_url)}"></div>
+          <div class="market-detail-body">
+            <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
+            <h2>${esc(item.name)}</h2>
+            <p class="market-author">作者：<a class="author-link" href="${authorHref}">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+            <p class="market-author-bio"><span>作者简介</span>${esc(item.author_bio || "作者暂未填写简介")}</p>
+            <p class="market-detail-desc">${esc(item.description || "暂无简介")}</p>
+            <dl class="detail-meta">
+              <div><dt>模型大小</dt><dd>${esc(fmtBytes(item.file_size))}</dd></div>
+              <div><dt>模型版本</dt><dd>${esc(item.version || "未标注")}</dd></div>
+              <div><dt>上传日期</dt><dd>${esc(fmtDate(item.created_at))}</dd></div>
+              <div><dt>更新日期</dt><dd>${esc(fmtDate(item.updated_at))}</dd></div>
+              <div class="wide"><dt>下载与校验信息</dt><dd>登录并取得有效授权后，可在「我的授权」中查看下载地址与 SHA-256</dd></div>
+            </dl>
+            <div class="oauth-status is-warning">${icon("info", 17)}<div><strong>这是公开信息页</strong><p>查看模型无需登录；下载仍需登录并通过自助领取 / 作者授权取得有效授权。</p></div></div>
+          </div>
+        </div>
+      </div>`;
+      window.scrollTo(0, 0);
+    } catch (err) {
+      $("public-view-root").innerHTML = `<div class="view view-enter"><div class="empty-state"><div class="empty-icon">${icon("alert", 27)}</div><h3>模型不存在或已下架</h3><p>${esc(err.message || "该模型可能已取消公开、下架或删除。")}</p><button type="button" class="btn btn-ghost" data-public-back-author="${esc(state.publicAuthorId || "")}">返回作者资料</button><a class="btn btn-ghost" href="/admin/">进入控制台 / 登录</a></div></div>`;
+    }
+  }
+
   function bindEvents() {
-    $("tab-login").addEventListener("click", () => switchAuthTab("login"));
-    $("tab-register").addEventListener("click", () => switchAuthTab("register"));
-    $("login-form").addEventListener("submit", onLoginSubmit);
-    $("register-form").addEventListener("submit", (event) => event.preventDefault());
     $("microsoft-login-btn").addEventListener("click", onMicrosoftLoginClick);
-    $("microsoft-register-btn").addEventListener("click", onMicrosoftRegisterClick);
     $("dev-login-buttons").addEventListener("click", (event) => {
       const btn = event.target.closest("[data-dev-login]");
       if (btn) void onDevLoginClick(btn);
@@ -3005,6 +3058,24 @@
       if (btn) navigate(btn.dataset.view);
     });
     $("view-root").addEventListener("click", (event) => { void onViewClick(event); });
+    $("public-view-root").addEventListener("click", (event) => {
+      if (event.target.closest("a")) return;
+      const back = event.target.closest("[data-public-back-author]");
+      if (back) {
+        void showPublicAuthorPage(Number(back.dataset.publicBackAuthor) || state.publicAuthorId || 0);
+        return;
+      }
+      const card = event.target.closest("[data-public-model]");
+      if (card) void showPublicModelDetail(Number(card.dataset.publicModel));
+    });
+    $("public-view-root").addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const card = event.target.closest("[data-public-model]");
+      if (card) {
+        event.preventDefault();
+        void showPublicModelDetail(Number(card.dataset.publicModel));
+      }
+    });
 
     $("model-form").addEventListener("submit", onModelSubmit);
     $("model-form").addEventListener("change", (event) => {
@@ -3078,6 +3149,11 @@
   async function bootstrap() {
     bindEvents();
     restoreToken();
+    const publicAuthorId = publicAuthorIdFromPath();
+    if (publicAuthorId !== null) {
+      await showPublicAuthorPage(publicAuthorId);
+      return;
+    }
     const params = new URLSearchParams(window.location.search);
     const oauthResult = params.get("oauth");
     const oauthError = params.get("oauth_error");

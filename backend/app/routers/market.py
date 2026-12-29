@@ -40,6 +40,7 @@ def _cover_url(request: Request, model: Model) -> str:
 def _to_market_out(request: Request, model: Model, author: User) -> MarketModelOut:
     return MarketModelOut(
         id=model.id,
+        author_id=author.id,
         name=model.name,
         description=model.description or "",
         version=model.version or "未标注",

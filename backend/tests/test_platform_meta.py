@@ -55,6 +55,8 @@ def test_health_openapi_and_required_contract_operations(client):
         "/api/auth/dev-login/options": {"get"},
         "/api/auth/dev-login": {"post"},
         "/api/profile": {"get", "patch"},
+        "/api/authors/{author_id}": {"get"},
+        "/api/models/mine/cards": {"get"},
         "/api/models": {"get", "post"},
         "/api/models/upload": {"post"},
         "/api/models/mine": {"get"},
@@ -87,11 +89,12 @@ def test_admin_web_assets_are_served_without_external_dependencies(client):
     assert index.status_code == 200
     assert index.headers["content-type"].startswith("text/html")
     html = index.text
-    for marker in ('id="auth-screen"', 'id="app-screen"', 'id="model-form"', 'id="authz-modal"', 'id="confirm-modal"', 'id="microsoft-login-btn"', 'id="microsoft-register-btn"', 'id="reg-role"'):
+    for marker in ('id="auth-screen"', 'id="app-screen"', 'id="public-screen"', 'id="model-form"', 'id="authz-modal"', 'id="confirm-modal"', 'id="microsoft-login-btn"', 'id="oauth-role"', 'id="dev-login-area"'):
         assert marker in html
-    # 注册页不再包含手填用户名 / UUID / 密码的输入框
-    for removed in ('id="reg-username"', 'id="reg-uuid"', 'id="reg-password"', 'id="reg-password2"', 'id="register-submit"'):
+    # 登录页清理所有旧的本地密码表单、登录 / 注册 tab 与重复注册 OAuth 按钮
+    for removed in ('id="reg-username"', 'id="reg-uuid"', 'id="reg-password"', 'id="reg-password2"', 'id="register-submit"', 'id="register-form"', 'id="login-form"', 'id="tab-login"', 'id="tab-register"', 'id="login-username"', 'id="login-password"', 'id="login-submit"', 'id="microsoft-register-btn"', 'id="reg-role"', 'id="oauth-register-area"'):
         assert removed not in html
+    assert "登录后台" not in html
     assert "Microsoft OAuth" in html and "Redirect URI" not in html  # 配置表单位于控制台，由 JS 动态渲染
     assert "/admin/app.js" in html and "/admin/styles.css" in html
     # 无任何外部脚本 / 样式资源（placeholder 文案不算）
@@ -119,14 +122,19 @@ def test_oauth_profile_and_unified_form_ui_contract(client):
     js = client.get("/admin/app.js").text
     css = client.get("/admin/styles.css").text
 
-    # 默认 HTML 中本地用户名 / 密码表单隐藏；只有 DEV_TEST_LOGIN_ENABLED 的 JS 才显示 dev-login-only
+    # 登录页严格条件渲染：旧本地密码表单 / 登录注册 tab 已从 DOM 清除；生产只有 Microsoft，dev 只有 Test* 快捷按钮
     assert 'id="dev-login-area" class="dev-login-area hidden"' in html
-    assert 'id="login-username"' in html and 'id="login-password"' in html
-    assert 'class="field dev-login-only hidden"' in html
-    assert 'id="login-submit"' in html and 'dev-login-only hidden' in html
+    assert 'id="login-username"' not in html and 'id="login-password"' not in html and 'id="login-submit"' not in html
+    assert 'id="login-form"' not in html and 'id="register-form"' not in html and 'id="tab-login"' not in html
+    assert 'id="oauth-login-area" class="oauth-area hidden"' in html
+    assert 'id="oauth-login-unavailable" class="oauth-unavailable hidden"' in html
+    assert "dev-login-only" not in html and "dev-login-only" not in js
     assert "/api/auth/dev-login/options" in js and "devTestLoginEnabled" in js and "data-dev-login" in js
     assert "<strong>${esc(account.label)}</strong>" in js
     assert '<div id="dev-login-buttons" class="dev-login-grid"></div>' in html  # 测试账号按钮由 options 接口动态注入
+    assert 'dev || !oauth' in js and 'dev || oauth' in js  # 严格二选一渲染：dev 时隐藏 Microsoft，生产 dev=false 时隐藏测试入口
+    assert '/api/auth/login' not in js  # 前端不再提交通用用户名 / 密码表单
+    assert "仅本地 / 自动化测试" in html
 
     # 侧边栏账号管理入口 / 个人资料页面 / 显示名与正版徽标
     assert 'id: "profile", label: "账号管理"' in js
@@ -149,6 +157,11 @@ def test_oauth_profile_and_unified_form_ui_contract(client):
     assert "inline-form" not in js[js.index("market-search-form"):js.index("market-search-hint") + 500]
     assert ".market-search-form {" in css and ".market-search-hint {" in css
     assert ".market-search-form input[type=\"search\"]" in css and "height: 46px" in css
+    # 作者名可点击 + 公开作者资料页契约
+    assert 'class="badge author-link"' in js and 'href="/authors/' in js
+    assert "function publicAuthorIdFromPath" in js and "/api/authors/" in js and 'id="public-view-root"' in html
+    assert "data-public-model" in js and "showPublicModelDetail" in js and "publicModelCardHtml" in js
+    assert ".author-link" in css and ".public-author-bio" in css and ".public-model-card" in css
 
 
 def test_card_action_groups_wrap_within_cards_and_are_narrow_screen_safe(client):

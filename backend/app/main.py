@@ -9,13 +9,23 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
-from fastapi.responses import RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .config import Settings, load_settings
 from .database import build_engine, build_session_factory, init_database
-from .routers import admin, auth, market, microsoft_oauth, models, notifications, profile, users
+from .routers import (
+    admin,
+    auth,
+    market,
+    microsoft_oauth,
+    models,
+    notifications,
+    profile,
+    public_authors,
+    users,
+)
 from .security import make_dummy_hash
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import StorageConfigError, ensure_storage_layout, get_storage_config
@@ -121,6 +131,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(microsoft_oauth.router)
     app.include_router(profile.router)
+    app.include_router(public_authors.router)
     app.include_router(models.router)
     app.include_router(market.router)
     app.include_router(notifications.router)
@@ -134,6 +145,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/", include_in_schema=False)
     def root() -> RedirectResponse:
         return RedirectResponse(url="/admin/")
+
+    @app.get("/authors/{author_id:int}", include_in_schema=False)
+    def public_author_page(author_id: int) -> FileResponse:
+        """公开作者资料页复用同一前端 SPA；数据由 GET /api/authors/{id} 提供。"""
+
+        return FileResponse(STATIC_DIR / "index.html")
 
     app.mount("/admin", StaticFiles(directory=STATIC_DIR, html=True), name="admin")
     return app

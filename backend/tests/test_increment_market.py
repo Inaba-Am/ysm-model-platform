@@ -53,11 +53,14 @@ def test_public_market_list_detail_search_pagination_and_privacy(client, add_use
         "cover_url",
         "file_size",
         "source_type",
-        "sha256_hash",
         "is_public",
         "created_at",
         "updated_at",
     } <= set(first.keys())
+    # 公开市场列表 / 详情不暴露下载地址、本地存储路径、SHA-256、授权用户等敏感字段；
+    # 外链 URL 与校验信息只在领取 / 有效授权后的 /api/models/mine 等授权接口中返回。
+    sensitive = {"download_url", "local_path", "sha256_hash", "authorizations", "authorized_users", "user_id"}
+    assert not (sensitive & set(first.keys()))
     assert first["author_name"] == "StarAuthor"
     assert first["cover_url"].endswith("/admin/cover-placeholder.svg")
     page2 = client.get("/api/market/models?page_size=2&page=2&sort=newest").json()

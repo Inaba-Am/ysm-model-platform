@@ -46,7 +46,6 @@ def _to_market_out(request: Request, model: Model, author: User) -> MarketModelO
         cover_url=_cover_url(request, model),
         file_size=model.file_size,
         source_type=model.source_type,
-        sha256_hash=model.sha256_hash,
         is_public=bool(model.is_public),
         created_at=model.created_at,
         updated_at=model.updated_at or model.created_at,

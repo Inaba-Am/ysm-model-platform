@@ -28,9 +28,10 @@
 
 **本次自动化结果（实际运行）**
 
-- `pytest`：**88 passed**（在 83 项基础上新增 4 项删除确认后端测试 + 1 项统一确认前端契约测试：缺确认 / 取消不删除、确认后才执行、无权限 403、最后管理员 / 作者模型 409 保护、取消公开撤销授权与 multipart Form 确认）。包括完整微软认证链 Mock、PKCE/state/一次性兑换码、XSTS 错误码映射、角色审批、Secret 加密、旧 SQLite 表自动迁移、原有模型 / 授权 / 下载 / API Key 回归、存储设置 / 迁移 / 回滚 / 旧版兼容，以及市场、上传限制、封面、版本保留、软删除 / 7 天缓冲、通知、管理员操作、队列与旧库迁移用例。
+- `pytest`：**94 passed**（在 83 项基础上新增 4 项删除确认后端测试 + 1 项统一确认前端契约测试：缺确认 / 取消不删除、确认后才执行、无权限 403、最后管理员 / 作者模型 409 保护、取消公开撤销授权与 multipart Form 确认）。包括完整微软认证链 Mock、PKCE/state/一次性兑换码、XSTS 错误码映射、角色审批、Secret 加密、旧 SQLite 表自动迁移、原有模型 / 授权 / 下载 / API Key 回归、存储设置 / 迁移 / 回滚 / 旧版兼容，以及市场、上传限制、封面、版本保留、软删除 / 7 天缓冲、通知、管理员操作、队列与旧库迁移用例。
 - 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
 - 删除确认浏览器回归（headless Chrome + CDP，临时数据 + Network 请求统计）：弹窗显示对象 / 授权数量 / 影响范围；关闭弹窗不发 DELETE；7 天缓冲需名称输入、立即删除需勾选“我确认立即删除”；作者授权撤销、管理员软删除用户、物理清理均取消不发请求、确认后才带 confirmation 调用；**27/27 通过，零 JS 异常 / console.error / Log error**。
+- 安全自查回归：`tests/test_security_audit.py` **6 项**覆盖公开 / 私有模型下载授权、市场脱敏与外链 URL 授权后才返回、上传本体非静态直链且随机命名、作者全部接口所有权 / 普通玩家 403、全部管理路由非管理员 403、lookup X-API-Key 及 API Key 不写日志 / 列表不回明文 / 禁用失效；全量 **94 passed**。
 - 本轮无头 Chrome（137 + CDP，临时 SQLite / 临时 storage）：**25/25 通过，零 JS 异常 / console.error / Log error**。覆盖管理员登录、模型卡片新字段、编辑 / 版本 / 授权弹窗、公开市场列表与详情、用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面，以及玩家登录、自助领取、我的授权下载按钮、消息通知页面。
 - 真实 Uvicorn 进程 · OAuth（复制旧本地库到临时目录，端口 8012）：**20 项通过**。验证旧库自动迁移、管理员密码登录仍可用、默认关闭、保存配置立即生效、真实生成 PKCE 授权跳转、state Cookie、错误回调映射、密文落库等。
 - 真实 Uvicorn 进程 · 存储（复制含旧上传的本地库到临时目录，端口 8013）：**34 项通过**。验证旧版裸文件名仍可下载、默认 `./storage` 与固定目录、409 迁移提示、2 个真实旧模型（共 2,501,187 字节）复制校验后切到相对 `models/...`、幂等重试、外链不迁移、迁移后新上传/删除、独立脚本对运行中服务即时切换。
@@ -405,6 +406,17 @@ curl -X DELETE "http://127.0.0.1:8000/api/models/12?mode=buffer" \
   -d '{"confirm": true, "confirm_text": "模型名称", "acknowledge_immediate": false}'
 ```
 
+### 7.6 安全自查基线（2026-12-29）
+
+- **下载必须 JWT + 有效授权**：`GET /api/models/{id}/download` 与旧版本下载都先验证 Bearer JWT；只有模型作者 / 管理员或**有效授权**（`active` 或未到期 `pending_revoke`）玩家可下载。公开模型也必须先自助领取授权，普通登录用户未领取一律 403；不能凭模型 ID 猜测下载。未登录 401、未授权 403、已删除 / 已到期 404 / 403。
+- **公开市场脱敏**：`/api/market/models` 列表与详情只返回 `is_public=true AND status=active` 模型；私有模型不出现在列表 / 搜索，详情与领取均 404。市场响应永不包含 `download_url / local_path / sha256_hash / authorizations / authorized_users / user_id`；已移除市场 `sha256_hash`，外链 URL 仅在玩家领取（或作者按 UUID 有效授权）后由 `/api/models/mine` 返回。市场详情页提示“授权后可查看外链地址 / 下载地址与 SHA-256”。
+- **受控下载本地上传**：上传文件使用随机 32 位 hex `.ysm` 文件名，存放在未被 StaticFiles 挂载的 `storage_root/models/`；`/admin` 仅挂载 `app/static`，存储路径校验禁止指向静态 / 源码目录，`/storage/...`、`/admin/../storage/...` 等直链猜测不可达。只能经 Bearer 受控下载接口返回流，旧版本下载同样要求作者 / 管理员。
+- **作者接口所有权**：`PATCH /api/models/{id}`、`POST .../file`、模型删除 / 取消删除、取消公开并撤销授权、封面、版本列表 / 旧版本下载、授权列表 / 授予 / 撤销 / 取消撤销全部先校验 `model.author_id == 当前用户` 或 admin（`require_author_or_admin` + `_ensure_owner_or_admin`）；普通玩家调用作者接口 403。
+- **管理员强制**：全部 `/api/admin/*` 路由后端依赖 `require_admin`（从数据库重新校验角色 / 状态）；非管理员 403、未登录 401 / 403。最后一个 active 管理员不可删除 / 禁用 / 降级（409 `last_admin`）；作者仍有未处理模型不可删除（409 `author_has_models`），需先转移或下架；这些保护与删除确认独立。
+- **lookup 与 API Key**：`GET /api/users/lookup/{uuid}` 只认 `X-API-Key`，Bearer JWT 不可以替代；Key 使用 `secrets.token_urlsafe` 随机生成 `ysm_` 前缀，DB 只存 SHA-256 哈希与前缀，明文只在创建响应出现一次，列表 / 日志不回传明文；禁用立即 401。
+- **测试账号警告**：`admin / test_author / test_player` 固定测试密码仅本地 / 测试环境使用；生产部署必须修改密码或删除账号，并保持 `SEED_TEST_ACCOUNTS=false`（见“本地 / 测试种子账号”）。
+- 自动化覆盖：`backend/tests/test_security_audit.py` 6 项（公开 / 私有下载授权、市场脱敏与外链 URL 授权后才返回、上传文件非静态直链、作者全部接口所有权 / 普通玩家 403、全部管理路由非管理员 403、lookup X-API-Key + Key 不写日志 / 列表不回明文 / 禁用失效）。
+
 ## 8. 数据库
 
 | 表 | 关键字段 / 说明 |
@@ -463,7 +475,7 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前结果：**88 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归；OAuth 测试完整保留）。
+当前结果：**94 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归 + 6 项安全自查回归；OAuth 测试完整保留）。
 
 真实运行服务的非 OAuth 手工检查（健康检查、管理员密码登录、旧接口 410、模型 API 等）见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。真实 Microsoft 登录需要按第 10 节配置自己的 Azure 应用后用浏览器验证。
 

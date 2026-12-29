@@ -289,7 +289,6 @@ class MarketModelOut(BaseModel):
     cover_url: str
     file_size: int
     source_type: str
-    sha256_hash: str
     is_public: bool
     created_at: UtcDateTime
     updated_at: UtcDateTime

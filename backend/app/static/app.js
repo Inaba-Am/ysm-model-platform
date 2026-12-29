@@ -1667,7 +1667,7 @@
             <div><dt>模型版本</dt><dd>${esc(item.version || "未标注")}</dd></div>
             <div><dt>上传日期</dt><dd>${esc(fmtDate(item.created_at))}</dd></div>
             <div><dt>更新日期</dt><dd>${esc(fmtDate(item.updated_at))}</dd></div>
-            <div class="wide"><dt>SHA-256</dt><dd class="hash-line"><code title="${esc(item.sha256_hash)}">${esc(shortSha(item.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(item.sha256_hash)}" aria-label="复制 SHA-256">${icon("copy", 14)}</button></dd></div>
+            <div class="wide"><dt>下载与校验信息</dt><dd>授权后可查看外链地址 / 下载地址与 SHA-256</dd></div>
           </dl>
           ${verified
             ? `<button type="button" class="btn btn-primary btn-lg" data-action="claim-model" data-id="${esc(item.id)}">${icon("shield", 16)}自助领取授权</button><p class="field-hint">领取后将直接授权给当前已验证的 Minecraft UUID：<code>${esc(state.user.minecraft_uuid || "")}</code>，无需作者审批。</p>`

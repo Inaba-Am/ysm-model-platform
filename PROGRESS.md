@@ -2,6 +2,19 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
+## 最新更新（续）：安全自查与修补（2026-12-29）
+
+- 逐项复核下载鉴权、公开市场脱敏、上传本体受控、作者接口所有权、管理员强制、lookup / API Key、测试账号生产警告：除一处外均已满足；发现并修补 **公开市场列表 / 详情返回了 `sha256_hash`**（前端市场详情也展示了 SHA-256）→ 已从 `MarketModelOut` / `market.py` / `app.js` 市场详情移除，市场详情改为“授权后可查看外链地址 / 下载地址与 SHA-256”。公开市场现不返回 `download_url / local_path / sha256_hash / authorizations / authorized_users / user_id`；外链 URL 仅在自助领取（或作者按 UUID 授权）后由 `/api/models/mine` 返回。
+- 复核确认（现有保护保留，无需重写）：
+  - `GET /api/models/{id}/download` 必须 Bearer JWT；只有模型作者 / 管理员 / 有效授权玩家可下载；**公开模型也须先自助领取**，仅登录未领取 403；非公开模型仅作者授权对象 / 作者 / 管理员可下；未登录 401、未授权 403；模型 deleted/purged 404 / 到期 403。
+  - 上传本体随机 32 位 hex `.ysm` 存放 `storage_root/models/`，`storage_root` 不被 StaticFiles 挂载且校验禁止指向静态 / 源码目录；只有受控下载接口（或旧版本下载，均鉴权）返回文件。
+  - 作者接口全部 `require_author_or_admin` + `_ensure_owner_or_admin` 校验 `author_id`（admin 除外）；普通玩家调用作者接口 403。
+  - 全部 `/api/admin/*` 路由经 `require_admin`（数据库重新校验角色 / 状态），非 admin 403 / 未登录 401；`last_admin`、`author_has_models` 409 保护独立于确认。
+  - `GET /api/users/lookup/{uuid}` 只接受 `X-API-Key`，JWT 不可替代；API Key 随机生成、DB 仅存 SHA-256 哈希、明文只在创建时返回一次、不写日志、列表不回明文、禁用立即 401。
+  - 三个测试账号固定密码仅本地 / 测试环境，README / PROGRESS / ACCEPTANCE 已注明生产必须改密码或删除账号并保持 `SEED_TEST_ACCOUNTS=false`。
+- 新增 `backend/tests/test_security_audit.py` 6 项：公开 / 私有下载授权（无 JWT、错误 JWT、未领取 / 未授权 403、作者 / 管理员、claim 后才可、撤销后拒绝）、市场只返回公开且不泄露 `download_url / local_path / sha256_hash / authorizations / authorized_users`（外链 URL 授权后 `/mine` 才返回）、上传本体随机命名且 `/storage/...` / `/admin/../storage/...` 等静态直链不可达、作者全部接口对其他作者 / 普通玩家 403 且数据未被改动、遍历全部 admin 路由对普通玩家 / 作者 403 且未登录 401/403、lookup 的 X-API-Key 强制与 API Key 不写日志 / 列表不回明文 / 禁用失效。
+- 全量回归：**94 passed, 37 warnings in 约 37.6s**（88 项 + 6 项安全自查）；`node --check app/static/app.js` 通过。
+
 ## 最新更新（续）：所有删除类操作统一二次确认（2026-12-29）
 
 > 本次修改本地提交：`9463468`（`feat: require confirmed destructive actions with unified dialog`），未 push。
@@ -20,7 +33,7 @@
 - 权限与业务保护完全保留且独立于确认：非所有者作者 / 非管理员 403；最后一个 active 管理员不能删除 / 禁用 / 降级（409 `last_admin`）；作者仍有未处理模型不能删除（409 `author_has_models`）；待审批作者以外不能 reject（409）；无效 / 不存在 404。确认弹窗不会绕过任何后端校验。
 - 新测试 `backend/tests/test_delete_confirmation.py` 4 项：缺确认 / 取消式载荷不删除、确认后立即 / 缓冲 / 物理清理 / 下架 / 封面 / 取消公开撤销授权才执行、无权限 403、最后管理员 / 作者模型 409 保护、PATCH 与 multipart Form 确认；`test_platform_meta.py` 增加统一确认前端契约（`confirmDestructive`、对象 / 授权数 / 影响范围、立即确认、7 天缓冲文案、handler 取消 return、confirmation body）。
 - 浏览器回归（headless Chrome + CDP + Network 请求计数，临时数据已清理）：**27/27 通过**，零 JS 异常 / console.error / Log error；验证关闭弹窗不发 DELETE、取消不删除、输入名称 + 勾选后才调用、默认 7 天缓冲提示、立即模式必须勾选、授权撤销 / 管理员软删除用户 / 物理清理取消不发请求、确认后才发带 `confirmation` body 的请求。前端无独立构建流水线，`node --check app/static/app.js` 通过。
-- 全量回归：**88 passed, 37 warnings in 约 39.0s**（原 83 + 4 项删除确认后端 + 1 项前端契约）。
+- 该轮全量回归（当时）：**88 passed, 37 warnings in 约 39.0s**（原 83 + 4 项删除确认后端 + 1 项前端契约）；最新 94 passed 见上方。
 
 ## 最新更新：卡片按钮布局修复 + 本地测试账号（2026-12-29）
 
@@ -45,7 +58,7 @@
 - 脚本：`backend/scripts/seed_test_accounts.py`（支持 `--database-url`、`--reset-passwords`）；CLI：`python -m app.cli seed-test-accounts [--reset-passwords]`；服务 `app/services/test_accounts.py::seed_test_accounts` 幂等，默认只创建缺失账号，`--reset-passwords` 只恢复 `test_author` / `test_player` 的测试密码 / 角色 / 已验证测试 UUID，**不会改动现有 admin**。
 - 启动开关：`SEED_TEST_ACCOUNTS=true` 时应用 lifespan 启动执行同一幂等种子；默认 **false**（`.env.example` 已注明）。生产部署**必须保持 false**，并修改密码或删除这三个测试账号；固定测试密码仅用于本地 / 测试环境。
 - 自动化测试：`tests/test_seed_test_accounts.py` 4 项（三账号创建与幂等、保留现有 admin 且重置只作用于 test_* 账号、启动开关、三账号端到端流程：作者上传公开模型 → 更新元数据 → 重新上传文件新增版本 → 上传私有模型并按测试玩家 UUID 授权；玩家市场自助领取 → `/mine` / 下载 → 通知；管理员查看用户 / 作者 / 模型列表与通知记录）。
-- 该轮全量回归（当时）：**83 passed, 19 warnings in 约 39.5s**（78 项原回归 + 4 项种子账号 + 1 项 CSS 布局回归）；最新结果 **88 passed** 见上方。
+- 该轮全量回归（当时）：**83 passed, 19 warnings in 约 39.5s**（78 项原回归 + 4 项种子账号 + 1 项 CSS 布局回归）；最新结果 **94 passed** 见上方。
 
 ## 0. 阶段一增量交接快照（本次完成，见 SPEC.md 最新版本）
 
@@ -64,7 +77,7 @@
 | 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
 | 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
 | 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
-| 自动化测试 | ✅ | **88 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约；最新见顶部） |
+| 自动化测试 | ✅ | **94 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查；最新见顶部） |
 | 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
 
 ### 0.2 增量 API 速查
@@ -90,7 +103,7 @@
 cd backend
 $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
-# 88 passed, 37 warnings in 39.0s（约）
+# 94 passed, 37 warnings in 37.6s（约）
 ```
 
 新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
@@ -269,7 +282,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**88 passed, 37 warnings in 约 39.0s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
+最近一次执行结果：**94 passed, 37 warnings in 约 37.6s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
 
 测试文件：
 

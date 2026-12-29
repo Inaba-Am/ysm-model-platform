@@ -131,8 +131,8 @@
 ### 5.5 公开模型市场（新增）
 
 - 仅 `is_public=true` 且 `status=active` 的模型进入市场；`pending_delete / taken_down / private / deleted / purged` 均不可见。
-- `GET /api/market/models?q=&page=1&page_size=12&sort=updated|newest|name`（匿名可访问）：返回 `{items,total,page,page_size,pages}`；`q` 模糊搜索名称 / 简介 / 版本 / 作者显示名（大小写不敏感，转义 `% _`），`page_size` 1..50；卡片字段 `id,name,description,version,author_name,cover_url,file_size,source_type,sha256_hash,is_public,created_at,updated_at`。
-- `GET /api/market/models/{id}`（匿名）：公开且 active 的详情；私有 / 已下架 / 不存在 404（不泄露）。
+- `GET /api/market/models?q=&page=1&page_size=12&sort=updated|newest|name`（匿名可访问）：返回 `{items,total,page,page_size,pages}`；`q` 模糊搜索名称 / 简介 / 版本 / 作者显示名（大小写不敏感，转义 `% _`），`page_size` 1..50；卡片字段 `id,name,description,version,author_name,cover_url,file_size,source_type,is_public,created_at,updated_at`。
+- `GET /api/market/models/{id}`（匿名）：公开且 active 的详情；私有 / 已下架 / 不存在 404（不泄露）。**列表 / 详情永不返回 `download_url / local_path / sha256_hash / authorizations / authorized_users / user_id` 等敏感字段；外链 URL 只在领取 / 有效授权后由 `/api/models/mine` 等授权接口返回（安全自查已移除市场 `sha256_hash`）。**
 - `POST /api/market/models/{id}/claim`（Bearer）：要求当前账号 **`minecraft_verified=true` 且有已验证的 `minecraft_uuid`**（未验证 403，未登录 401）；对公开 active 模型直接创建 / 复用当前 UUID 的授权（无需作者审批），返回 `{authorization, already_authorized}`；已 active 授权幂等返回 `already_authorized=true`；`pending_revoke` / `revoked` 旧行重新激活；私有 / 不存在 404；写 `authorization_granted` 通知。
 - 取消公开选择见 5.3；保留的已有授权在模型变私有后仍然有效（`/mine` 与下载可用），只是不在市场展示。
 - `GET /api/models/{id}/cover` 是市场封面来源；无封面用 `/admin/cover-placeholder.svg` 占位图。
@@ -151,9 +151,11 @@
 ### 5.7 受控下载与查询
 
 - `GET /api/models/mine`：任意已认证且 `minecraft_verified=true` 账号；仅有效授权 + 模型可访问（active / taken_down，或 pending_delete 未到期）；返回**仍保持阶段一精确字段** `id,name,source_type,download_url,sha256_hash,file_size` 数组，按 id 升序；不切换当前模型。
-- `GET /api/models/{id}/download`：管理员 / 模型作者 / 已验证且有效授权玩家可下载；模型 deleted/purged 404，pending_delete 已到期 / 授权已失效 403；上传返回附件 `application/octet-stream`，外链 307 到保存 URL；未登录 401、未授权 403、文件缺失 404。
+- `GET /api/models/{id}/download`：管理员 / 模型作者 / 已验证且有效授权玩家可下载；**公开模型也必须先自助领取 / 有效授权，仅登录不能下载**；模型 deleted/purged 404，pending_delete 已到期 / 授权已失效 403；上传返回附件 `application/octet-stream`，外链 307 到保存 URL；未登录 401、未授权 403、文件缺失 404。上传本体只随机命名存放在 `storage_root/models/`，不挂载为 Web 静态目录，只能经此接口（或管理员 / 作者旧版本下载接口）鉴权后读取。
 - `GET /api/users/lookup/{minecraft_uuid}`：仅 `X-API-Key`；只返回**有效授权**且**模型未删除 / 未过期**的 `{id,name}`；缺少 / 错误 / 禁用 Key 401，UUID 非法 422（响应字段仍只有 `uuid, models:[{id,name}]`）。
 - API Key、管理员作者审批接口（`/api/admin/users/{id}/approve|reject`）、`/api/admin/api-keys` 等上一轮接口保持兼容。
+
+**安全自查基线（2026-12-29）**：作者接口全部经 `require_author_or_admin` + `_ensure_owner_or_admin` 校验模型 `author_id`（管理员放行）；普通玩家不能调用作者接口；全部 `/api/admin/*` 后端强制 `require_admin`（数据库重新查角色 / 状态）；`last_admin`、`author_has_models` 保护独立于确认；lookup 只接受随机生成的 `X-API-Key`（`ysm_` + 256bit，DB 仅 SHA-256 哈希，明文只创建时返回一次，不写日志 / 列表不回传）；测试账号为公开固定密码，仅本地 / 测试环境，生产必须改密码或关闭种子。
 
 ### 5.8 管理员新增管理接口（全部管理员 JWT）
 
@@ -264,8 +266,8 @@
 
 ## 10. 验收基线
 
-- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **88 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 15 项增量测试 + 4 项种子账号 + 1 项 CSS 布局回归 + 4 项删除确认后端测试 + 1 项统一确认前端契约测试；警告为依赖 / 测试短密钥提示，不是失败）。
-- 测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）、`tests/test_seed_test_accounts.py`（三个测试账号、保留现有 admin、启动开关、作者上传 / 更新 / 授权 + 玩家领取 / 下载 / 通知 + 管理员列表端到端）、`tests/test_platform_meta.py`（含 card-actions 换行 / 网格 / 窄屏 CSS 守卫与统一删除确认前端契约）、`tests/test_delete_confirmation.py`（缺确认 / 取消不删除、确认后立即 / 缓冲 / 清理 / 下架 / 封面 / 取消公开撤销授权才执行、无权限 403、最后管理员与作者模型 409 保护）。
+- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **94 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 15 项增量测试 + 4 项种子账号 + 1 项 CSS 布局回归 + 4 项删除确认后端测试 + 1 项统一确认前端契约测试 + 6 项安全自查测试；警告为依赖 / 测试短密钥提示，不是失败）。
+- 测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）、`tests/test_seed_test_accounts.py`（三个测试账号、保留现有 admin、启动开关、作者上传 / 更新 / 授权 + 玩家领取 / 下载 / 通知 + 管理员列表端到端）、`tests/test_platform_meta.py`（含 card-actions 换行 / 网格 / 窄屏 CSS 守卫与统一删除确认前端契约）、`tests/test_delete_confirmation.py`（缺确认 / 取消不删除、确认后立即 / 缓冲 / 清理 / 下架 / 封面 / 取消公开撤销授权才执行、无权限 403、最后管理员与作者模型 409 保护）、`tests/test_security_audit.py`（公开 / 私有下载需 JWT + 有效授权、市场脱敏及外链 URL 授权后才返回、上传本体非静态直链、作者全部接口所有权、所有管理路由非 admin 403、lookup X-API-Key / API Key 不写日志 / 不回明文）。
 - 本次浏览器冒烟（headless Chrome 137 + CDP，临时数据）：管理员登录 → 模型卡片 / 编辑 / 版本 / 授权弹窗 → 市场列表与详情 → 用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面 → 退出 → 玩家登录 → 市场自助领取确认 → 我的授权下载按钮 → 通知页面；**25/25 通过，无 JS 异常 / console.error / Log error**。临时服务器与 Chrome 已关闭并清理临时数据。
 - 本次卡片布局回归（headless Chrome + CDP，临时数据）：在 1440/1100/900/768/640/480/390/360px 检查模型卡片按钮容器（计算样式 `flex-wrap: wrap`、gap/padding、按钮不重叠且在卡片/视口内、480px 以下实际多行）、用户/作者表格操作列、市场详情、版本/更新弹窗、我的授权、通知页；**55/55 通过**，无页面横向滚动 / JS 异常 / console.error / Log error；`node --check app/static/app.js` 语法检查通过（项目无独立前端构建流水线，静态资源由 FastAPI 直接提供）。
 - 本次删除确认浏览器回归（headless Chrome + CDP，临时数据，Network 域统计请求）：模型删除弹窗显示对象 / ID / 授权数量 / 影响范围；默认 7 天缓冲提示；关闭弹窗不发 DELETE；输入名称 + 勾选后才发 DELETE；立即模式必须勾选“我确认立即删除”；授权撤销、管理员软删除用户、物理清理的取消不发请求，确认后才发带 confirmation 的请求；**27/27 通过**，无 JS 异常 / console.error / Log error。

@@ -190,3 +190,14 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 4. **管理员模型下架 / 转移 / 删除**：下架弹窗可选“仅下架（保留授权、不通知）/ 下架并立即撤销授权 / 下架并 7 天缓冲撤销授权”，需输入模型名称 / ID；删除模型同作者规则；转移作者不是删除操作。
 5. **物理清理**：“删除 / 撤销队列”点“立即执行到期清理”→ 弹窗显示待执行 / 等待清理模型与授权数量、影响范围（物理删除模型文件 / 封面 / 旧版本，保留版本与审计）；需勾“我确认立即删除”并输入“清理”；取消不调用 `POST /api/admin/cleanup/run`。
 6. **API 强制校验**：不带确认 body 的 DELETE / reject / cleanup 返回 422 `confirmation_required`；缺“立即确认”返回 `confirmation_immediate_required`；名称 / 口令不符返回 `confirmation_text_mismatch`。非所有者 / 非管理员返回 403；最后管理员 / 作者未处理模型 409 不变。
+
+
+## 11. 安全自查手工验收
+
+1. 使用普通已登录玩家访问公开模型下载 `/api/models/{公开模型ID}/download`（未领取）：应 403；未带 JWT 应 401；在模型市场领取后再访问应 200；撤销授权后立即再访问应 403。私有模型未授权玩家应 403，仅作者 / 管理员 / 被授权玩家可下。
+2. 匿名打开 `GET /api/market/models` 与 `GET /api/market/models/{公开模型ID}`：只出现 `is_public=true` 且 active 的模型；返回 JSON 不含 `download_url`、`local_path`、`sha256_hash`、`authorizations`、`authorized_users`、`user_id`，也不含该模型的外链 URL；领取后在 `/api/models/mine` 才看到 `download_url` 与 `sha256_hash`。私有模型详情 / 领取均 404，搜索不出现。
+3. 上传模型后查看数据库 `local_path`：随机 32 位 hex `.ysm`，文件只在 `storage_root/models/`；浏览器直接访问 `/storage/...`、`/admin/../storage/...`、`/uploads/...` 均不可下载（404/400），只有带 JWT 的下载接口可用。
+4. 用另一个作者或普通玩家令牌调用所有者接口（GET / PATCH 模型，file 上传，versions，versions 下载，authorizations 查看 / 授予 / 撤销 / 取消撤销，cover 上传 / 删除，delete / cancel-delete）：全部 403，模型 / 授权不变。
+5. 用普通玩家或作者令牌逐个调用 `/api/admin/*`：全部 403；未登录 401/403。带完整确认删除最后一个管理员仍 409 `last_admin`；删除仍有未处理模型的作者仍 409 `author_has_models`。
+6. `GET /api/users/lookup/{uuid}`：无 Key / 错 Key / 已禁用 Key / 仅 Bearer JWT 均 401；正确 `X-API-Key` 才能 200。创建 API Key 时明文只出现一次，列表与日志不出现明文。
+7. 本地测试账号（admin / test_author / test_player）固定密码仅用于测试；生产请删除 / 改密并关闭 `SEED_TEST_ACCOUNTS`。

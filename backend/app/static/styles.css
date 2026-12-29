@@ -885,3 +885,41 @@ table.data-table { width: 100%; border-collapse: collapse; }
   .detail-meta { grid-template-columns: 1fr; }
   .market-grid, .model-grid { grid-template-columns: 1fr; }
 }
+
+/* ---------------------------- 统一删除 / 清空确认弹窗 ---------------------------- */
+.modal-md { width: min(100%, 620px); }
+.confirm-notice {
+  padding: 11px 13px; border-radius: 11px; font-size: 12.5px; line-height: 1.7;
+  color: #cbd8ec; background: rgba(148, 163, 184, 0.07); border: 1px solid rgba(148, 163, 184, 0.14);
+}
+.confirm-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 12px; }
+.confirm-fact {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 12px;
+  border-radius: 11px; background: rgba(148, 163, 184, 0.055); border: 1px solid rgba(148, 163, 184, 0.1);
+}
+.confirm-fact.wide { grid-column: 1 / -1; }
+.confirm-fact span { font-size: 11px; color: var(--faint); letter-spacing: 0.04em; }
+.confirm-fact strong, .confirm-fact code { font-size: 13px; color: #eaf2ff; overflow-wrap: anywhere; }
+.confirm-fact code { font-family: var(--mono); }
+.confirm-section-title { margin: 0 0 8px; font-size: 12px; font-weight: 680; color: #b9c8df; letter-spacing: 0.04em; }
+.confirm-impact { padding: 12px 14px; border-radius: 12px; background: rgba(246, 184, 75, 0.055); border: 1px solid rgba(246, 184, 75, 0.2); }
+.confirm-impact ul { margin: 0; padding-left: 19px; display: flex; flex-direction: column; gap: 5px; }
+.confirm-impact li { font-size: 12.5px; line-height: 1.7; color: #d4dceb; overflow-wrap: anywhere; }
+.confirm-modes .choice-list { margin: 0; }
+.confirm-name-field input { width: 100%; }
+.confirm-check {
+  display: flex; align-items: flex-start; gap: 9px; cursor: pointer; padding: 11px 13px;
+  border-radius: 11px; border: 1px solid rgba(148, 163, 184, 0.17); background: rgba(148, 163, 184, 0.04);
+  font-size: 13px; line-height: 1.55; color: #d6e1f2;
+}
+.confirm-check input { margin-top: 3px; flex: none; accent-color: var(--accent, #f6b84b); }
+.confirm-check.is-danger { border-color: rgba(251, 113, 133, 0.42); background: rgba(251, 113, 133, 0.08); color: #ffd8de; }
+.confirm-check.is-danger input { accent-color: #fb7185; }
+.confirm-hint { min-height: 1.4em; padding: 2px 1px; font-size: 12.5px; line-height: 1.65; color: var(--faint); }
+.confirm-hint.is-buffer { color: #ffd98a; }
+.confirm-hint.is-immediate { color: #fda4af; }
+@media (max-width: 640px) {
+  .confirm-facts { grid-template-columns: 1fr; }
+  .confirm-facts .confirm-fact.wide { grid-column: auto; }
+  .modal-md { width: 100%; }
+}

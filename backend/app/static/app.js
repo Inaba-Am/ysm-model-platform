@@ -413,6 +413,143 @@
     });
   }
 
+  // ----------------------------- 统一删除 / 清空确认弹窗 -----------------------------
+  // 所有删除类操作都必须经过这里：展示对象名称 / ID、授权数量、影响范围；
+  // 立即操作需勾选“我确认立即删除”，模型 / 账号 / 清理还需输入对象名称或口令。
+  // 取消、关闭、Esc、点击遮罩都 resolve(null)，调用方不得继续调用删除 API。
+  function confirmDestructive(options) {
+    const {
+      title = "确认删除操作",
+      objectName = "",
+      objectId = "",
+      objectMeta = "",
+      authorizationCount = null,
+      impacts = [],
+      modeOptions = null,
+      defaultMode = null,
+      requireName = false,
+      nameCandidates = null,
+      nameHint = "",
+      forceImmediate = false,
+      confirmText = "确认删除",
+      cancelText = "取消",
+      notice = "",
+    } = options;
+    return new Promise((resolve) => {
+      const candidates = (nameCandidates || [objectName, objectId])
+        .filter((item) => item !== null && item !== undefined && String(item).trim() !== "")
+        .map((item) => String(item).trim().toLowerCase());
+      const modes = modeOptions && modeOptions.length ? modeOptions : null;
+      const initialMode = modes
+        ? (modes.find((opt) => opt.value === defaultMode) || modes[0]).value
+        : null;
+      const modeHtml = modes
+        ? `<div class="confirm-modes"><div class="confirm-section-title">执行方式</div><div class="choice-list">${modes.map((opt) => `<label class="choice-option"><input type="radio" name="destructive-mode" value="${esc(opt.value)}" ${opt.value === initialMode ? "checked" : ""}><span><strong>${esc(opt.label)}</strong>${opt.desc ? `<small>${esc(opt.desc)}</small>` : ""}</span></label>`).join("")}</div></div>`
+        : "";
+      const facts = [
+        `<div class="confirm-fact"><span>对象名称</span><strong>${esc(objectName || "—")}</strong></div>`,
+        `<div class="confirm-fact"><span>对象 ID</span><code>${esc(objectId || "—")}</code></div>`,
+      ];
+      if (authorizationCount !== null && authorizationCount !== undefined) {
+        facts.push(`<div class="confirm-fact"><span>授权数量</span><strong>${esc(authorizationCount)} 条</strong></div>`);
+      }
+      if (objectMeta) facts.push(`<div class="confirm-fact wide"><span>对象信息</span><strong>${esc(objectMeta)}</strong></div>`);
+      const impactsHtml = impacts.length
+        ? `<div class="confirm-impact"><div class="confirm-section-title">影响范围</div><ul>${impacts.map((line) => `<li>${esc(line)}</li>`).join("")}</ul></div>`
+        : "";
+      const nameHtml = requireName
+        ? `<div class="field confirm-name-field"><label for="destructive-confirm-text">输入确认</label><input id="destructive-confirm-text" type="text" maxlength="255" autocomplete="off" spellcheck="false" placeholder="${esc(nameHint || "请输入对象名称 / ID 以确认")}"><p class="field-hint">${esc(nameHint || "请输入对象名称或 ID；完全匹配后确认按钮才可用")}</p></div>`
+        : "";
+      const backdrop = document.createElement("div");
+      backdrop.className = "modal-backdrop dynamic-modal destructive-modal";
+      backdrop.innerHTML = `<div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="destructive-confirm-title">
+        <header class="modal-head">
+          <div><p class="eyebrow">二次确认 · 不可撤销</p><h2 id="destructive-confirm-title">${esc(title)}</h2></div>
+          <button type="button" class="icon-btn" data-dyn-cancel aria-label="关闭">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </header>
+        <div class="modal-body">
+          ${notice ? `<div class="confirm-notice">${esc(notice)}</div>` : ""}
+          <div class="confirm-facts">${facts.join("")}</div>
+          ${impactsHtml}
+          ${modeHtml}
+          ${nameHtml}
+          <label class="confirm-check"><input type="checkbox" data-confirm-read><span>我已阅读以上影响，确认执行此操作</span></label>
+          <label class="confirm-check is-danger hidden" data-confirm-immediate-wrap><input type="checkbox" data-confirm-immediate><span>我确认立即删除</span></label>
+          <div class="form-error hidden" data-confirm-error role="alert"></div>
+          <div class="confirm-hint" data-confirm-hint></div>
+          <div class="modal-actions">
+            <button type="button" class="btn btn-ghost" data-dyn-cancel>${esc(cancelText)}</button>
+            <button type="button" class="btn btn-danger-solid" data-dyn-ok disabled>${esc(confirmText)}</button>
+          </div>
+        </div>
+      </div>`;
+      document.body.appendChild(backdrop);
+      const readBox = backdrop.querySelector("[data-confirm-read]");
+      const immediateWrap = backdrop.querySelector("[data-confirm-immediate-wrap]");
+      const immediateBox = backdrop.querySelector("[data-confirm-immediate]");
+      const nameInput = backdrop.querySelector("#destructive-confirm-text");
+      const okBtn = backdrop.querySelector("[data-dyn-ok]");
+      const hintEl = backdrop.querySelector("[data-confirm-hint]");
+      const selectedMode = () => {
+        if (!modes) return null;
+        const checked = backdrop.querySelector('input[name="destructive-mode"]:checked');
+        return modes.find((opt) => opt.value === (checked ? checked.value : initialMode)) || modes[0];
+      };
+      const behaviorOf = (opt) => {
+        if (opt && opt.behavior) return opt.behavior;
+        if (opt && (opt.value === "immediate" || opt.value === "buffer")) return opt.value;
+        return forceImmediate ? "immediate" : "none";
+      };
+      const update = () => {
+        const opt = selectedMode();
+        const behavior = behaviorOf(opt);
+        const needImmediate = behavior === "immediate";
+        immediateWrap.classList.toggle("hidden", !needImmediate);
+        if (!needImmediate) immediateBox.checked = false;
+        const nameOk = !requireName || (nameInput && candidates.includes(nameInput.value.trim().toLowerCase()));
+        okBtn.disabled = !(readBox.checked && (!needImmediate || immediateBox.checked) && nameOk);
+        let hint = "";
+        if (behavior === "buffer") hint = opt && opt.hint ? opt.hint : "进入 7 天待删除，期间可取消";
+        else if (needImmediate) hint = "这是立即执行操作：立即生效并不可撤销；请勾选“我确认立即删除”。";
+        hintEl.textContent = hint;
+        hintEl.classList.toggle("is-buffer", behavior === "buffer");
+        hintEl.classList.toggle("is-immediate", behavior === "immediate");
+      };
+      const finish = (value) => {
+        document.removeEventListener("keydown", onKey);
+        backdrop.remove();
+        syncBodyScroll();
+        resolve(value);
+      };
+      const onKey = (event) => { if (event.key === "Escape") finish(null); };
+      document.addEventListener("keydown", onKey);
+      backdrop.querySelectorAll("[data-dyn-cancel]").forEach((btn) => btn.addEventListener("click", () => finish(null)));
+      backdrop.addEventListener("click", (event) => { if (event.target === backdrop) finish(null); });
+      backdrop.querySelectorAll('input[name="destructive-mode"]').forEach((radio) => radio.addEventListener("change", update));
+      readBox.addEventListener("change", update);
+      immediateBox.addEventListener("change", update);
+      if (nameInput) nameInput.addEventListener("input", update);
+      okBtn.addEventListener("click", () => {
+        if (okBtn.disabled) return;
+        const opt = selectedMode();
+        finish({
+          mode: opt ? opt.value : null,
+          behavior: behaviorOf(opt),
+          confirmation: {
+            confirm: true,
+            confirm_text: nameInput ? nameInput.value.trim() : "",
+            acknowledge_immediate: immediateBox.checked,
+          },
+        });
+      });
+      update();
+      syncBodyScroll();
+      window.setTimeout(() => readBox.focus(), 20);
+    });
+  }
+
   function setBusy(btn, busy, busyText) {
     if (!btn) return;
     if (busy) {
@@ -964,20 +1101,32 @@
   async function handleDeleteModel(id, btn) {
     const model = state.models.find((m) => m.id === id);
     if (!model) return;
-    const mode = await askChoice({
-      title: `删除模型「${model.name}」`,
-      message: "请选择删除方式。删除使用状态标记，不立即物理删除文件；已授权用户会收到站内通知。",
-      options: [
-        { value: "immediate", label: "立即执行", desc: "立即删除并撤销全部授权，通知用户；7 天后清理文件与旧版本。" },
-        { value: "buffer", label: "7 天缓冲", desc: "通知被授权用户，7 天内仍可访问且可取消；到期后执行删除。" },
+    const result = await confirmDestructive({
+      title: `删除模型「${model.name}」？`,
+      objectName: model.name,
+      objectId: `模型 #${model.id}`,
+      objectMeta: `作者：${model.author_name || "#" + model.author_id} · 来源：${sourceLabel(model.source_type)} · 大小：${fmtBytes(model.file_size)} · 版本：${model.version || "未标注"}`,
+      authorizationCount: Number(model.authorization_count || 0),
+      impacts: [
+        "立即执行：立即撤销全部有效授权；向被授权用户发送站内通知；模型立即从市场 / 我的授权 / 下载中移除（软删除）；文件、封面与旧版本在 7 天后由清理任务物理删除。",
+        "7 天缓冲：进入 7 天待删除，期间可取消；缓冲期内已有授权仍可访问但模型从市场隐藏；到期后删除模型、撤销授权并通知用户，随后物理清理文件。",
+        "版本记录永久保留；该操作会写入站内通知。",
       ],
-      confirmText: "确认删除",
+      modeOptions: [
+        { value: "immediate", label: "立即执行（软删除 + 立即撤销授权）", desc: "立即生效并通知用户；文件 7 天后物理清理。", behavior: "immediate" },
+        { value: "buffer", label: "7 天缓冲", desc: "进入 7 天待删除，期间可取消；到期后删除并通知用户。", behavior: "buffer", hint: "进入 7 天待删除，期间可取消" },
+      ],
+      defaultMode: "buffer",
+      requireName: true,
+      nameCandidates: [model.name, String(model.id)],
+      nameHint: `请输入模型名称「${model.name}」或模型 ID「${model.id}」以确认`,
+      confirmText: "确认删除模型",
     });
-    if (!mode) return;
+    if (!result) return;
     setBusy(btn, true);
     try {
-      await api(`/api/models/${id}?mode=${mode}`, { method: "DELETE" });
-      toast(mode === "buffer" ? `模型「${model.name}」已进入 7 天删除缓冲` : `模型「${model.name}」已删除（7 天后物理清理）`, "success");
+      await api(`/api/models/${id}?mode=${result.mode}`, { method: "DELETE", body: result.confirmation });
+      toast(result.mode === "buffer" ? `模型「${model.name}」已进入 7 天待删除，期间可取消` : `模型「${model.name}」已删除（软删除，文件 7 天后物理清理）`, "success");
       await loadModels();
       refreshUnreadCount();
     } catch (err) {
@@ -1072,20 +1221,29 @@
     const model = state.activeModel;
     const auth = state.activeAuths.find((a) => a.id === authId);
     if (!model || !auth) return;
-    const mode = await askChoice({
-      title: "撤销这条授权？",
-      message: `UUID ${auth.player_uuid} 将不再在 /api/models/mine 与查询接口中看到「${model.name}」。已下载到本地的文件不会被远程删除。`,
-      options: [
-        { value: "immediate", label: "立即撤销", desc: "立即失效并通知玩家；7 天后清理授权记录。" },
-        { value: "buffer", label: "7 天缓冲", desc: "通知玩家，缓冲期内仍可访问且可取消；到期后撤销。" },
+    const result = await confirmDestructive({
+      title: `撤销「${model.name}」的授权？`,
+      objectName: model.name,
+      objectId: `授权 #${auth.id} · 模型 #${model.id}`,
+      objectMeta: `玩家 UUID：${auth.player_uuid} · 当前状态：${auth.status || "active"} · 来源：${sourceLabel(model.source_type)}`,
+      authorizationCount: 1,
+      impacts: [
+        "立即撤销：该玩家立即失去 /api/models/mine、lookup 与下载权限；向玩家发送站内通知；授权记录保留为 revoked 墓碑并在 7 天后标记清理。",
+        "7 天缓冲：进入 7 天待撤销，期间可取消；缓冲期内玩家仍可访问；到期后撤销授权并通知玩家。",
+        "已下载到本地的文件不会被平台远程删除。",
       ],
-      confirmText: "确认撤销",
+      modeOptions: [
+        { value: "immediate", label: "立即撤销", desc: "立即失效并通知玩家；授权记录 7 天后清理。", behavior: "immediate" },
+        { value: "buffer", label: "7 天缓冲", desc: "进入 7 天待撤销，期间可取消；到期后撤销并通知玩家。", behavior: "buffer", hint: "进入 7 天待撤销，期间可取消" },
+      ],
+      defaultMode: "buffer",
+      confirmText: "确认撤销授权",
     });
-    if (!mode) return;
+    if (!result) return;
     setBusy(btn, true);
     try {
-      await api(`/api/models/${model.id}/authorizations/${authId}?mode=${mode}`, { method: "DELETE" });
-      toast(mode === "buffer" ? "已进入 7 天撤销缓冲" : "授权已立即撤销", "success");
+      await api(`/api/models/${model.id}/authorizations/${authId}?mode=${result.mode}`, { method: "DELETE", body: result.confirmation });
+      toast(result.mode === "buffer" ? "已进入 7 天待撤销，期间可取消" : "授权已立即撤销并通知玩家", "success");
       await loadAuthorizations(model.id);
       refreshUnreadCount();
     } catch (err) {
@@ -1166,8 +1324,52 @@
     }
     const isPublic = publicValue.value === "true";
     const unpublishAction = $("edit-model-unpublish-action").value;
-    const unpublishMode = $("edit-model-unpublish-mode").value;
+    let unpublishMode = $("edit-model-unpublish-mode").value;
     const sourceChoice = (document.querySelector('#edit-model-form input[name="edit-source"]:checked') || {}).value || "keep";
+    let revokeConfirm = null;
+    if (model.is_public && !isPublic && unpublishAction === "revoke") {
+      revokeConfirm = await confirmDestructive({
+        title: `取消公开并撤销「${model.name}」的已有授权？`,
+        objectName: model.name,
+        objectId: `模型 #${model.id}`,
+        objectMeta: `当前授权：${model.authorization_count ?? 0} 条 · 来源：${sourceLabel(model.source_type)} · 版本：${model.version || "未标注"}`,
+        authorizationCount: Number(model.authorization_count || 0),
+        impacts: [
+          "取消公开：模型立即从公开市场隐藏，不再可被自助领取；不删除模型本体或文件。",
+          "撤销已有授权：立即执行会立即撤销全部有效授权并通知用户，玩家立即失去 /api/models/mine、lookup 与下载权限；7 天缓冲则进入 7 天待撤销，期间可取消，到期后撤销并通知用户。",
+          "保留已有授权选项不会撤销授权；本确认仅在选择撤销时出现。",
+        ],
+        modeOptions: [
+          { value: "immediate", label: "立即撤销已有授权", desc: "立即失效并通知用户。", behavior: "immediate" },
+          { value: "buffer", label: "7 天缓冲撤销已有授权", desc: "进入 7 天待撤销，期间可取消。", behavior: "buffer", hint: "进入 7 天待撤销，期间可取消" },
+        ],
+        defaultMode: unpublishMode === "buffer" ? "buffer" : "immediate",
+        requireName: true,
+        nameCandidates: [model.name, String(model.id)],
+        nameHint: `请输入模型名称「${model.name}」或模型 ID「${model.id}」以确认`,
+        confirmText: "确认取消公开并撤销授权",
+      });
+      if (!revokeConfirm) return;
+      unpublishMode = revokeConfirm.mode;
+    }
+    let coverConfirm = null;
+    if ($("edit-model-remove-cover").checked) {
+      coverConfirm = await confirmDestructive({
+        title: `移除模型「${model.name}」的封面？`,
+        objectName: model.name,
+        objectId: `模型 #${model.id}`,
+        objectMeta: `当前封面：${model.cover_image_path || "无"}`,
+        authorizationCount: Number(model.authorization_count || 0),
+        impacts: [
+          "立即物理删除当前封面图片文件（在模型更新成功后执行）；封面恢复为占位图。",
+          "不撤销任何授权，不向用户发送通知；模型本体与版本记录保留。",
+        ],
+        requireName: false,
+        forceImmediate: true,
+        confirmText: "确认移除封面",
+      });
+      if (!coverConfirm) return;
+    }
     const btn = $("edit-model-submit");
     setBusy(btn, true, "正在保存…");
     let saved = null;
@@ -1185,6 +1387,11 @@
           body.append("unpublish_authorization_action", unpublishAction);
           body.append("unpublish_revoke_mode", unpublishMode);
         }
+        if (revokeConfirm) {
+          body.append("confirm", "true");
+          body.append("confirm_text", revokeConfirm.confirmation.confirm_text);
+          body.append("acknowledge_immediate", revokeConfirm.confirmation.acknowledge_immediate ? "true" : "false");
+        }
         body.append("file", file);
         saved = await api(`/api/models/${id}/file`, { method: "POST", body });
       } else {
@@ -1193,6 +1400,7 @@
           payload.unpublish_authorization_action = unpublishAction;
           payload.unpublish_revoke_mode = unpublishMode;
         }
+        if (revokeConfirm) payload.confirmation = revokeConfirm.confirmation;
         if (sourceChoice === "url") {
           const url = $("edit-model-url").value.trim();
           if (!/^https?:\/\/[^\s]+$/i.test(url)) throw new Error("请输入合法的 http/https 下载地址");
@@ -1206,8 +1414,8 @@
       }
       // 封面：移除或替换（在模型更新成功后执行）
       try {
-        if ($("edit-model-remove-cover").checked) {
-          await api(`/api/models/${id}/cover`, { method: "DELETE" });
+        if (coverConfirm) {
+          await api(`/api/models/${id}/cover`, { method: "DELETE", body: coverConfirm.confirmation });
         } else if ($("edit-model-cover").files && $("edit-model-cover").files[0]) {
           const coverBody = new FormData();
           coverBody.append("file", $("edit-model-cover").files[0]);
@@ -1283,22 +1491,35 @@
   async function handleTakedownModel(id, btn) {
     const model = findModel(id);
     if (!model) return;
-    const choice = await askChoice({
-      title: `下架模型「${model.name}」`,
-      message: "下架后模型立即从公开市场隐藏，作者不能自行重新公开。可选择如何处理已有授权。",
-      options: [
-        { value: "keep", label: "仅下架", desc: "保留已有授权，已授权玩家仍可访问。" },
-        { value: "revoke_immediate", label: "下架并立即撤销授权", desc: "立即撤销全部有效授权并通知用户。" },
-        { value: "revoke_buffer", label: "下架并 7 天缓冲撤销授权", desc: "通知用户，7 天后撤销。" },
+    const result = await confirmDestructive({
+      title: `下架模型「${model.name}」？`,
+      objectName: model.name,
+      objectId: `模型 #${model.id}`,
+      objectMeta: `作者：${model.author_name || "#" + model.author_id} · 当前公开：${model.is_public ? "是" : "否"} · 状态：${MODEL_STATUS_LABELS[model.status] || model.status}`,
+      authorizationCount: Number(model.authorization_count || 0),
+      impacts: [
+        "下架后模型立即从公开市场隐藏，作者不能自行重新公开；管理员可在模型管理“恢复下架”（仍保持不公开）。",
+        "仅下架：保留已有授权，已授权玩家仍可访问；不撤销授权；不向被授权用户发送撤销通知。",
+        "下架并撤销授权：立即撤销或进入 7 天待撤销（期间可取消）；撤销时向被授权用户发送站内通知。",
       ],
+      modeOptions: [
+        { value: "keep", label: "仅下架（保留已有授权）", desc: "不撤销授权、不通知被授权用户。", behavior: "none" },
+        { value: "revoke_immediate", label: "下架并立即撤销授权", desc: "立即撤销全部有效授权并通知用户。", behavior: "immediate" },
+        { value: "revoke_buffer", label: "下架并 7 天缓冲撤销授权", desc: "通知用户，7 天后撤销；期间可取消撤销。", behavior: "buffer", hint: "进入 7 天待撤销，期间可取消" },
+      ],
+      defaultMode: "keep",
+      requireName: true,
+      nameCandidates: [model.name, String(model.id)],
+      nameHint: `请输入模型名称「${model.name}」或模型 ID「${model.id}」以确认`,
       confirmText: "确认下架",
     });
-    if (!choice) return;
+    if (!result) return;
     setBusy(btn, true);
     try {
       const payload = {
-        revoke_authorizations: choice !== "keep",
-        revoke_mode: choice === "revoke_buffer" ? "buffer" : "immediate",
+        revoke_authorizations: result.mode !== "keep",
+        revoke_mode: result.mode === "revoke_buffer" ? "buffer" : "immediate",
+        confirmation: result.confirmation,
       };
       await api(`/api/admin/models/${id}/takedown`, { method: "POST", body: payload });
       toast(`模型「${model.name}」已下架`, "success");
@@ -1598,21 +1819,41 @@
       <div class="info-strip">${icon("info", 16)}<span>「不能删除最后一个管理员」：禁用 / 降级 / 软删除最后一个管理员会被拒绝；删除作者前必须先转移或下架其全部未处理模型。</span></div>
     </div>`;
   }
+  function findAdminAuthorization(authId) {
+    for (const user of allKnownUsers()) {
+      for (const auth of (user.authorized_models || [])) {
+        if (auth.id === authId) return { auth, user };
+      }
+    }
+    return { auth: null, user: null };
+  }
   async function handleAdminRevokeAuth(authId, btn) {
-    const mode = await askChoice({
-      title: "取消这条授权？",
-      message: "请选择立即执行或 7 天缓冲。撤销后会通知被授权用户。",
-      options: [
-        { value: "immediate", label: "立即撤销", desc: "立即失效并通知用户。" },
-        { value: "buffer", label: "7 天缓冲", desc: "缓冲期内仍有效，可取消。" },
+    const found = findAdminAuthorization(authId);
+    const auth = found.auth || { id: authId, model_name: "未知模型", model_id: null, player_uuid: "" };
+    const user = found.user;
+    const result = await confirmDestructive({
+      title: `取消授权 #${authId}？`,
+      objectName: auth.model_name || `模型 #${auth.model_id}`,
+      objectId: `授权 #${authId} · 模型 #${auth.model_id ?? "?"}`,
+      objectMeta: `被授权用户：${user ? (displayName(user) + " (@" + user.username + " #" + user.id + ")") : "未知用户"} · UUID：${auth.player_uuid || "未知"}`,
+      authorizationCount: 1,
+      impacts: [
+        "立即撤销：该授权立即失效；玩家立即失去 /api/models/mine、lookup 与下载权限；向玩家发送站内通知；授权记录保留为 revoked 墓碑并在 7 天后标记清理。",
+        "7 天缓冲：进入 7 天待撤销，期间可取消；缓冲期内仍有效；到期后撤销授权并通知玩家。",
+        "不会物理删除玩家已下载到本地的文件。",
       ],
-      confirmText: "确认撤销",
+      modeOptions: [
+        { value: "immediate", label: "立即撤销", desc: "立即失效并通知玩家。", behavior: "immediate" },
+        { value: "buffer", label: "7 天缓冲", desc: "进入 7 天待撤销，期间可取消。", behavior: "buffer", hint: "进入 7 天待撤销，期间可取消" },
+      ],
+      defaultMode: "buffer",
+      confirmText: "确认取消授权",
     });
-    if (!mode) return;
+    if (!result) return;
     setBusy(btn, true);
     try {
-      await api(`/api/admin/authorizations/${authId}?mode=${mode}`, { method: "DELETE" });
-      toast("授权已处理", "success");
+      await api(`/api/admin/authorizations/${authId}?mode=${result.mode}`, { method: "DELETE", body: result.confirmation });
+      toast(result.mode === "buffer" ? "授权已进入 7 天待撤销，期间可取消" : "授权已立即撤销并通知玩家", "success");
       await reloadAdminUserView();
     } catch (err) {
       if (!err.handled) toast(err.message, "error");
@@ -1652,16 +1893,29 @@
   async function handleDeleteUser(id, btn) {
     const user = findKnownUser(id);
     if (!user) return;
-    const ok = await askConfirm({
-      title: "软删除这个账号？",
-      message: `账号「${displayName(user)}」(@${user.username}) 将被软删除，无法再登录；已有站内通知与审计记录保留。\n\n若该账号是最后一个管理员，或作者仍有未处理模型，删除会被拒绝。`,
-      confirmText: "确认软删除",
+    const result = await confirmDestructive({
+      title: `软删除账号「${displayName(user)}」？`,
+      objectName: displayName(user),
+      objectId: `@${user.username} · 用户 #${user.id}`,
+      objectMeta: `角色：${ROLE_LABELS[user.role] || user.role} · 状态：${userStatusLabel(user.status)} · 名下模型：${user.model_count ?? 0} 个 · 已授权模型：${(user.authorized_models || []).length} 个`,
+      authorizationCount: (user.authorized_models || []).length,
+      impacts: [
+        "软删除账号：立即标记 deleted / deleted_at；账号不能登录，已有令牌立即失效；数据库行、审计记录与通知保留（非物理删除数据库行）。",
+        "不撤销该用户已获得的模型授权记录，也不发送新的站内通知；被删除账号无法再访问。",
+        "若该账号是最后一个 active 管理员，或作者仍有未处理模型（active / pending_delete），后端会拒绝删除，需先处理模型。",
+        "不涉及模型文件清理；模型文件只在其所属模型被删除并到期清理时处理。",
+      ],
+      requireName: true,
+      nameCandidates: [user.username, user.minecraft_name, String(user.id)],
+      nameHint: `请输入用户名「${user.username}」或用户 ID「${user.id}」以确认`,
+      forceImmediate: true,
+      confirmText: "确认软删除账号",
     });
-    if (!ok) return;
+    if (!result) return;
     setBusy(btn, true);
     try {
-      await api(`/api/admin/users/${id}`, { method: "DELETE" });
-      toast(`账号 @${user.username} 已软删除`, "success");
+      await api(`/api/admin/users/${id}`, { method: "DELETE", body: result.confirmation });
+      toast(`账号 @${user.username} 已软删除（非物理删除，无法再登录）`, "success");
       await reloadAdminUserView();
     } catch (err) {
       if (!err.handled) toast(err.message, "error", 6000);
@@ -1779,10 +2033,30 @@
     </div>`;
   }
   async function handleAdminRunCleanup(btn) {
+    const q = state.queues || { pending_model_deletions: [], pending_authorization_revocations: [], awaiting_purge_models: [], awaiting_purge_authorizations: [], history: [] };
+    const authCount = (q.pending_authorization_revocations || []).length + (q.awaiting_purge_authorizations || []).length;
+    const result = await confirmDestructive({
+      title: "立即执行到期清理（物理删除）？",
+      objectName: "到期清理任务",
+      objectId: "删除 / 撤销队列",
+      objectMeta: `待执行模型删除 ${q.pending_model_deletions.length} 个 · 待执行授权撤销 ${q.pending_authorization_revocations.length} 条 · 等待清理模型 ${q.awaiting_purge_models.length} 个 · 等待清理授权 ${q.awaiting_purge_authorizations.length} 条`,
+      authorizationCount: authCount,
+      impacts: [
+        "物理清理：立即执行全部到期的 7 天缓冲，删除已到期模型的本体 / 封面 / 旧版本文件，清理已撤销授权状态；不可撤销。",
+        "会撤销到期授权、删除到期模型并通知相关用户；保留版本记录与审计墓碑行，仅物理删除文件。",
+        "不处理尚未到期的缓冲项；旧版本文件也会按当前保留策略物理清理。",
+      ],
+      requireName: true,
+      nameCandidates: ["清理", "立即清理", "cleanup"],
+      nameHint: "请输入“清理”（或 cleanup）以确认物理清理",
+      forceImmediate: true,
+      confirmText: "确认立即清理",
+    });
+    if (!result) return;
     setBusy(btn, true, "清理中…");
     try {
-      const result = await api("/api/admin/cleanup/run", { method: "POST" });
-      toast(`清理完成：撤销授权 ${result.authorizations_revoked}、到期删除模型 ${result.models_deleted}、清理模型 ${result.models_purged}、清理旧版本文件 ${result.version_files_deleted}`, "success", 6500);
+      const summary = await api("/api/admin/cleanup/run", { method: "POST", body: result.confirmation });
+      toast(`清理完成：撤销授权 ${summary.authorizations_revoked}、到期删除模型 ${summary.models_deleted}、清理模型 ${summary.models_purged}、清理旧版本文件 ${summary.version_files_deleted}`, "success", 6500);
       await loadQueues();
       refreshUnreadCount();
     } catch (err) {
@@ -1913,16 +2187,28 @@
 
   async function handleRejectAuthor(id, btn) {
     const author = state.authors.find((a) => a.id === id);
-    const ok = await askConfirm({
-      title: "拒绝这位作者？",
-      message: `将拒绝并移除待审批账号「${author ? displayName(author) : "#" + id}」。该 Microsoft 账号之后可以重新注册，此操作不可撤销。`,
-      confirmText: "确认拒绝",
+    const result = await confirmDestructive({
+      title: `拒绝并删除待审批作者「${author ? displayName(author) : "#" + id}」？`,
+      objectName: author ? displayName(author) : `作者 #${id}`,
+      objectId: author ? `@${author.username} · 用户 #${author.id}` : `用户 #${id}`,
+      objectMeta: author ? `角色：作者 · 状态：待审批 · UUID：${author.minecraft_uuid || "未填写"}` : "待审批作者",
+      authorizationCount: author ? (author.authorized_models || []).length : 0,
+      impacts: [
+        "将永久删除该待审批作者账号（物理删除这条待审批记录）；该 Microsoft 账号之后可以重新注册，此操作不可撤销。",
+        "不撤销任何模型授权，不处理模型或文件，不发送站内通知。",
+        "只有待审批作者可被拒绝；正常 / 已禁用作者后端会返回 409。",
+      ],
+      requireName: true,
+      nameCandidates: author ? [author.username, author.minecraft_name, String(author.id)] : [String(id)],
+      nameHint: author ? `请输入用户名「${author.username}」或用户 ID「${author.id}」以确认` : `请输入用户 ID「${id}」以确认`,
+      forceImmediate: true,
+      confirmText: "确认拒绝并删除",
     });
-    if (!ok) return;
+    if (!result) return;
     setBusy(btn, true);
     let rejected = false;
     try {
-      await api(`/api/admin/users/${id}/reject`, { method: "POST" });
+      await api(`/api/admin/users/${id}/reject`, { method: "POST", body: result.confirmation });
       rejected = true;
     } catch (err) {
       if (!err.handled) toast(err.message, "error");
@@ -1930,7 +2216,7 @@
       setBusy(btn, false);
     }
     if (!rejected) return;
-    toast(`已拒绝并移除账号「${author ? displayName(author) : "#" + id}」`, "info");
+    toast(`已拒绝并删除待审批账号「${author ? displayName(author) : "#" + id}」`, "info");
     await loadAuthors();
   }
 

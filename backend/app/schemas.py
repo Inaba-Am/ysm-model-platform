@@ -31,6 +31,24 @@ def _serialize_utc(dt: datetime) -> str:
 UtcDateTime = Annotated[datetime, PlainSerializer(_serialize_utc, return_type=str, when_used="json")]
 
 
+# ----------------------------- 删除 / 清空二次确认 -----------------------------
+
+
+class ConfirmationRequest(BaseModel):
+    """所有删除 / 撤销 / 物理清理接口的统一后端确认载荷。
+
+    confirm: 已阅读确认弹窗并勾选确认；
+    confirm_text: 对象名称 / ID 输入确认（模型 / 账号 / 清理口令）；
+    acknowledge_immediate: 当操作是立即执行、立即撤销或物理清理时必须为 true。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    confirm_text: Annotated[str | None, Field(max_length=255)] = None
+    acknowledge_immediate: bool = False
+
+
 # ----------------------------- 认证 -----------------------------
 
 
@@ -122,6 +140,8 @@ class ModelUpdate(BaseModel):
     # 公开 → 不公开时必须选择：keep 保留已有授权 / revoke 撤销已有授权
     unpublish_authorization_action: Literal["keep", "revoke"] | None = None
     unpublish_revoke_mode: Literal["immediate", "buffer"] = "immediate"
+    # 当 unpublish_authorization_action=revoke 时必填：后端二次确认
+    confirmation: ConfirmationRequest | None = None
 
     @field_validator("name")
     @classmethod
@@ -218,6 +238,8 @@ class ModelTakedownRequest(BaseModel):
 
     revoke_authorizations: bool = False
     revoke_mode: Literal["immediate", "buffer"] = "immediate"
+    # 管理员下架 / 撤销授权同样需要后端确认
+    confirmation: ConfirmationRequest | None = None
 
 
 class AuthorizedModelOut(BaseModel):

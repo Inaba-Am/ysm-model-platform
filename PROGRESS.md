@@ -2,6 +2,24 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
+## 最新更新（续）：所有删除类操作统一二次确认（2026-12-29）
+
+### 前端（统一 `confirmDestructive` 弹窗）
+
+- 所有删除 / 撤销 / 物理清理统一使用 `confirmDestructive`（`backend/app/static/app.js`）动态弹窗，展示：对象名称、对象 ID、**授权数量**、对象信息与**影响范围**；明确写出软删除还是立即执行、是否撤销授权、是否通知用户、文件何时物理清理。模型 / 授权撤销提供“立即执行 / 7 天缓冲”单选，缓冲提示“**进入 7 天待删除，期间可取消**”（授权为“进入 7 天待撤销，期间可取消”）。
+- 立即执行 / 立即撤销 / 账号删除 / 拒绝待审批作者 / 封面物理删除 / 物理清理都需勾选“**我确认立即删除**”；模型删除、管理员删除模型、账号删除、拒绝待审批作者需输入对象名称 / ID（模型名、模型 ID、用户名、Minecraft 名称或用户 ID），物理清理需输入“清理”（也接受 `立即清理` / `cleanup`）。确认按钮在阅读勾选、必要勾选、名称输入全部满足前保持 disabled。
+- 取消按钮、右上角关闭、点击遮罩、Esc 都 resolve `null`，各 handler 立即 `return`，不调用任何删除 API。覆盖范围：作者模型删除（立即 / 缓冲）、作者取消授权（立即 / 缓冲）、编辑模型时取消公开并撤销授权（PATCH / 重新上传 multipart 都带确认字段）、移除封面；管理员删除 / 软删除用户与作者、拒绝待审批作者、删除模型（`/api/models/{id}` 与 `/api/admin/models/{id}`）、取消授权、下架并撤销授权、物理清理，以及取消公开撤销授权。
+- 删除按钮继续区分危险样式（`btn-ghost-danger` / 红色确认按钮“我确认立即删除”）。
+
+### 后端强制校验（不能只靠前端）
+
+- 新增 `app/services/confirmation.py` 与 `schemas.ConfirmationRequest {confirm, confirm_text, acknowledge_immediate}`；所有破坏性接口都要求确认载荷：DELETE / cleanup / reject 使用请求 JSON body，`PATCH /api/models/{id}` 使用嵌套 `confirmation`，`POST /api/models/{id}/file` 使用同名 multipart 字段。缺少或 `confirm=false` → **422 `confirmation_required`**；立即操作未勾选 → **422 `confirmation_immediate_required`**；名称 / ID / 清理口令不匹配 → **422 `confirmation_text_mismatch`**；校验失败前不产生任何变更。
+- 强制确认范围：`DELETE /api/models/{id}`（`confirm_text`=模型名或 ID；immediate 需立即确认）、`DELETE /api/models/{id}/authorizations/{aid}`（immediate 需立即确认）、`DELETE /api/models/{id}/cover`（需立即确认）、`DELETE /api/admin/users/{id}`（立即确认 + 名称 / ID）、`POST /api/admin/users/{id}/reject`（同上）、`DELETE /api/admin/models/{id}`、`DELETE /api/admin/authorizations/{aid}`、`POST /api/admin/cleanup/run`（立即确认 + `清理`/`立即清理`/`cleanup`）、`POST /api/admin/models/{id}/takedown`（确认 + 模型名 / ID；立即撤销授权需立即确认）、`PATCH /api/models/{id}` 或 `POST /api/models/{id}/file` 中公开→不公开且 `unpublish_authorization_action=revoke`（确认 + 模型名 / ID；立即撤销需立即确认；keep 不需要）。
+- 权限与业务保护完全保留且独立于确认：非所有者作者 / 非管理员 403；最后一个 active 管理员不能删除 / 禁用 / 降级（409 `last_admin`）；作者仍有未处理模型不能删除（409 `author_has_models`）；待审批作者以外不能 reject（409）；无效 / 不存在 404。确认弹窗不会绕过任何后端校验。
+- 新测试 `backend/tests/test_delete_confirmation.py` 4 项：缺确认 / 取消式载荷不删除、确认后立即 / 缓冲 / 物理清理 / 下架 / 封面 / 取消公开撤销授权才执行、无权限 403、最后管理员 / 作者模型 409 保护、PATCH 与 multipart Form 确认；`test_platform_meta.py` 增加统一确认前端契约（`confirmDestructive`、对象 / 授权数 / 影响范围、立即确认、7 天缓冲文案、handler 取消 return、confirmation body）。
+- 浏览器回归（headless Chrome + CDP + Network 请求计数，临时数据已清理）：**27/27 通过**，零 JS 异常 / console.error / Log error；验证关闭弹窗不发 DELETE、取消不删除、输入名称 + 勾选后才调用、默认 7 天缓冲提示、立即模式必须勾选、授权撤销 / 管理员软删除用户 / 物理清理取消不发请求、确认后才发带 `confirmation` body 的请求。前端无独立构建流水线，`node --check app/static/app.js` 通过。
+- 全量回归：**88 passed, 37 warnings in 约 39.0s**（原 83 + 4 项删除确认后端 + 1 项前端契约）。
+
 ## 最新更新：卡片按钮布局修复 + 本地测试账号（2026-12-29）
 
 > 本次修改本地提交：`67b0200`（`fix: wrap model card actions; add local seeded test accounts`），未 push。
@@ -25,7 +43,7 @@
 - 脚本：`backend/scripts/seed_test_accounts.py`（支持 `--database-url`、`--reset-passwords`）；CLI：`python -m app.cli seed-test-accounts [--reset-passwords]`；服务 `app/services/test_accounts.py::seed_test_accounts` 幂等，默认只创建缺失账号，`--reset-passwords` 只恢复 `test_author` / `test_player` 的测试密码 / 角色 / 已验证测试 UUID，**不会改动现有 admin**。
 - 启动开关：`SEED_TEST_ACCOUNTS=true` 时应用 lifespan 启动执行同一幂等种子；默认 **false**（`.env.example` 已注明）。生产部署**必须保持 false**，并修改密码或删除这三个测试账号；固定测试密码仅用于本地 / 测试环境。
 - 自动化测试：`tests/test_seed_test_accounts.py` 4 项（三账号创建与幂等、保留现有 admin 且重置只作用于 test_* 账号、启动开关、三账号端到端流程：作者上传公开模型 → 更新元数据 → 重新上传文件新增版本 → 上传私有模型并按测试玩家 UUID 授权；玩家市场自助领取 → `/mine` / 下载 → 通知；管理员查看用户 / 作者 / 模型列表与通知记录）。
-- 本次全量回归：**83 passed, 19 warnings in 约 39.5s**（78 项原回归 + 4 项种子账号 + 1 项 CSS 布局回归）。
+- 该轮全量回归（当时）：**83 passed, 19 warnings in 约 39.5s**（78 项原回归 + 4 项种子账号 + 1 项 CSS 布局回归）；最新结果 **88 passed** 见上方。
 
 ## 0. 阶段一增量交接快照（本次完成，见 SPEC.md 最新版本）
 
@@ -44,7 +62,7 @@
 | 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
 | 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
 | 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
-| 自动化测试 | ✅ | **83 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留并通过；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局回归；最新见顶部） |
+| 自动化测试 | ✅ | **88 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约；最新见顶部） |
 | 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
 
 ### 0.2 增量 API 速查
@@ -70,10 +88,10 @@
 cd backend
 $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
-# 83 passed, 19 warnings in 39.5s（约）
+# 88 passed, 37 warnings in 39.0s（约）
 ```
 
-新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
+新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
 
 浏览器冒烟临时数据 / 截图在 `backend/.test_runs/ui_check/`（已清理，不提交）。可检查页面地址：`http://127.0.0.1:8000/admin/`（启动后）；API 文档 `/docs`。
 
@@ -249,7 +267,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**83 passed, 19 warnings in 约 39.5s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
+最近一次执行结果：**88 passed, 37 warnings in 约 39.0s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
 
 测试文件：
 

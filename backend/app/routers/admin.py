@@ -7,7 +7,7 @@ import secrets
 from datetime import datetime, timezone
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, or_, select
 
 from ..deps import AppSettings, DbSession, require_admin
@@ -33,6 +33,7 @@ from ..schemas import (
     ApiKeyOut,
     ApiKeyUpdate,
     CleanupResultOut,
+    ConfirmationRequest,
     DeletionQueueOut,
     ModelTakedownRequest,
     ModelTransferRequest,
@@ -58,6 +59,7 @@ from ..services.lifecycle import (
     run_cleanup,
     takedown_model,
 )
+from ..services.confirmation import ensure_confirmation
 from ..services.notifications import notify
 from ..services.oauth_config import (
     MicrosoftOAuthConfig,
@@ -466,7 +468,12 @@ def admin_reset_password(
 
 
 @router.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
-def soft_delete_user(user_id: int, db: DbSession, admin: AdminUser) -> Response:
+def soft_delete_user(
+    user_id: int,
+    db: DbSession,
+    admin: AdminUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
+) -> Response:
     user = db.get(User, user_id)
     if user is None or user.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已删除")
@@ -493,6 +500,14 @@ def soft_delete_user(user_id: int, db: DbSession, admin: AdminUser) -> Response:
                     "count": remaining,
                 },
             )
+    ensure_confirmation(
+        confirmation,
+        action="软删除账号",
+        object_names=(user.username, user.minecraft_name, user.id),
+        require_name=True,
+        require_immediate=True,
+        name_hint=f"用户名「{user.username}」或用户 ID「{user.id}」",
+    )
     now = utcnow()
     user.deleted_at = now
     user.status = "deleted"
@@ -552,12 +567,25 @@ def approve_author(user_id: int, db: DbSession, admin: AdminUser) -> User:
 
 
 @router.post("/users/{user_id}/reject", status_code=status.HTTP_204_NO_CONTENT)
-def reject_pending_author(user_id: int, db: DbSession, admin: AdminUser) -> Response:
+def reject_pending_author(
+    user_id: int,
+    db: DbSession,
+    admin: AdminUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
+) -> Response:
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
     if user.role != "author" or user.status != "pending":
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="只能拒绝待审批的作者账号")
+    ensure_confirmation(
+        confirmation,
+        action="拒绝并删除待审批作者账号",
+        object_names=(user.username, user.minecraft_name, user.id),
+        require_name=True,
+        require_immediate=True,
+        name_hint=f"用户名「{user.username}」或用户 ID「{user.id}」",
+    )
     db.delete(user)
     db.commit()
     logger.info("pending author rejected user_id=%s operator_id=%s", user_id, admin.id)
@@ -695,6 +723,14 @@ def admin_takedown_model(
     model = db.get(Model, model_id)
     if model is None or model.status in ("deleted", "purged"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    ensure_confirmation(
+        payload.confirmation,
+        action="下架模型",
+        object_names=(model.name, model.id),
+        require_name=True,
+        require_immediate=payload.revoke_authorizations and payload.revoke_mode == "immediate",
+        name_hint=f"模型名称「{model.name}」或模型 ID「{model.id}」",
+    )
     try:
         takedown_model(
             db,
@@ -751,11 +787,20 @@ def admin_delete_model(
     model_id: int,
     db: DbSession,
     admin: AdminUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
     mode: Annotated[Literal["immediate", "buffer"], Query()] = "immediate",
 ) -> Response:
     model = db.get(Model, model_id)
     if model is None or model.status in ("deleted", "purged"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    ensure_confirmation(
+        confirmation,
+        action="删除模型",
+        object_names=(model.name, model.id),
+        require_name=True,
+        require_immediate=mode == "immediate",
+        name_hint=f"模型名称「{model.name}」或模型 ID「{model.id}」",
+    )
     try:
         request_model_delete(db, model, actor_id=admin.id, mode=mode, reason="admin_delete")
         db.commit()
@@ -773,6 +818,7 @@ def admin_revoke_authorization(
     authorization_id: int,
     db: DbSession,
     admin: AdminUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
     mode: Annotated[Literal["immediate", "buffer"], Query()] = "immediate",
 ) -> Response:
     auth = db.get(Authorization, authorization_id)
@@ -781,6 +827,12 @@ def admin_revoke_authorization(
     model = db.get(Model, auth.model_id)
     if model is None or model.status in ("deleted", "purged"):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型不存在")
+    ensure_confirmation(
+        confirmation,
+        action="撤销模型授权",
+        object_names=(model.name, model.id, auth.player_uuid, auth.id),
+        require_immediate=mode == "immediate",
+    )
     try:
         request_authorization_revoke(
             db, auth, model, actor_id=admin.id, mode=mode, reason="admin_revoke"
@@ -890,7 +942,18 @@ def get_deletion_queues(db: DbSession, _admin: AdminUser) -> DeletionQueueOut:
 
 
 @router.post("/cleanup/run", response_model=CleanupResultOut)
-def admin_run_cleanup(db: DbSession, _admin: AdminUser, settings: AppSettings) -> CleanupResultOut:
+def admin_run_cleanup(
+    db: DbSession,
+    _admin: AdminUser,
+    settings: AppSettings,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
+) -> CleanupResultOut:
+    ensure_confirmation(
+        confirmation,
+        action="立即执行到期清理（物理删除文件与旧版本）",
+        require_immediate=True,
+        allowed_phrases=("清理", "立即清理", "cleanup"),
+    )
     summary = run_cleanup(db, settings)
     return CleanupResultOut(**summary)
 

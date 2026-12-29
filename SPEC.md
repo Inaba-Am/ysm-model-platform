@@ -177,6 +177,30 @@
   - `GET /api/admin/notifications?user_id=&type=&limit=1..500&offset=`：`{items,total}`，含 `username,player_uuid,user_id` 等通知记录。
 - 管理员可继续使用 `PATCH /api/models/{id}`、`POST /api/models/{id}/file|cover` 编辑任意模型（`_ensure_owner_or_admin` 允许 admin）。
 
+### 5.9 删除 / 撤销 / 物理清理的后端二次确认（本次新增）
+
+- 前端所有删除类操作统一使用 `confirmDestructive` 确认弹窗：显示对象名称 / ID、授权数量、对象信息与影响范围；说明软删除还是立即执行、是否撤销授权、是否通知用户、文件何时清理。
+  - 模型 / 授权删除提供“立即执行 / 7 天缓冲”单选；缓冲提示“进入 7 天待删除，期间可取消”。
+  - 立即执行需勾选“我确认立即删除”；模型删除、账号删除、拒绝待审批作者、物理清理还需输入对象名称 / ID / 清理口令（`清理`）。
+  - 取消按钮、右上角关闭、点击遮罩、Esc 都返回 `null`，handler 立即 return，不会发出删除 API 请求。
+- 后端统一确认载荷 `ConfirmationRequest`（JSON body；`PATCH /api/models/{id}` 用嵌套 `confirmation`；`POST /api/models/{id}/file` 用同名 multipart Form 字段 `confirm, confirm_text, acknowledge_immediate`）：
+  - `confirm: bool`（必须 true）、`confirm_text?: string`（对象名称 / ID / 清理口令）、`acknowledge_immediate: bool`（立即执行 / 立即撤销 / 物理清理时必须 true）。
+  - 错误统一 422 + `detail.code`：`confirmation_required`（缺确认或 `confirm=false`）、`confirmation_text_mismatch`（名称 / ID / 口令不匹配）、`confirmation_immediate_required`（未勾选立即确认）。后端校验在业务处理前执行，缺确认不会产生任何数据变更。
+- 必填规则（全部写接口重新校验，不能只靠前端隐藏按钮）：
+
+| 接口 | 后端确认要求 |
+| --- | --- |
+| `DELETE /api/models/{id}?mode=immediate|buffer`、`DELETE /api/admin/models/{id}?mode=` | `confirm=true` + `confirm_text` 为模型名称或模型 ID；`mode=immediate` 需 `acknowledge_immediate=true`；buffer 仅建 `pending_delete`、不立即物理删除 |
+| `DELETE /api/models/{id}/authorizations/{aid}?mode=`、`DELETE /api/admin/authorizations/{aid}?mode=` | `confirm=true`；立即撤销需 `acknowledge_immediate=true`；buffer 进入 7 天待撤销 |
+| `DELETE /api/models/{id}/cover` | `confirm=true` + `acknowledge_immediate=true`（物理删除封面文件） |
+| `DELETE /api/admin/users/{id}` | `confirm=true` + `acknowledge_immediate=true` + `confirm_text` 为用户名 / Minecraft 名称 / 用户 ID；保留 `last_admin` 与 `author_has_models` 409 保护 |
+| `POST /api/admin/users/{id}/reject` | 同上（永久删除待审批作者行；仅 pending 作者可拒绝，否则仍是 409） |
+| `POST /api/admin/cleanup/run` | `confirm=true` + `acknowledge_immediate=true` + `confirm_text` 为 `清理` / `立即清理` / `cleanup`（大小写不敏感） |
+| `POST /api/admin/models/{id}/takedown` | `confirm=true` + `confirm_text` 为模型名称 / 模型 ID；当 `revoke_authorizations=true` 且 `revoke_mode=immediate` 时需 `acknowledge_immediate=true` |
+| `PATCH /api/models/{id}` 或 `POST /api/models/{id}/file` 中公开→不公开且 `unpublish_authorization_action=revoke` | 额外要求 `confirmation` / 同名 Form 字段：`confirm=true` + `confirm_text` 为模型名称 / 模型 ID；`unpublish_revoke_mode=immediate` 需 `acknowledge_immediate=true`；选 keep 无需确认 |
+
+- 后端独立权限与保护始终保留：非所有者作者 / 非管理员删除返回 403；`last_admin`（最后一个 active 管理员不可删除 / 禁用 / 降级）、`author_has_models`（作者未处理模型需先转移或下架）均为 409；即使提交完整确认也不能绕过。删除成功仅表示状态写入 / 进入缓冲，文件物理清理由到期清理处理。
+
 ## 6. 数据库实际结构
 
 | 表 | 字段与约束 |
@@ -216,6 +240,7 @@
 - 系统设置：保留作者审批、Microsoft OAuth 配置组、存储设置；新增“上传限制与版本保留”组（模型最大 MB、封面最大 MB、保留策略 count/days、旧版本数量、旧版本天数，保存后立即生效）。
 - 玩家我的授权：卡片保留认证字段；可下载当前版本（上传走 Bearer blob 下载，外链打开原始 URL）。
 - 模型卡片底部 `.card-actions` 使用 `flex-wrap:wrap` + gap / padding，管理员多按钮（更新 / 版本 / 授权 / 下架或恢复 / 转移 / 删除）在卡片宽度内自动多行、不溢出、不重叠；删除保持危险样式。`model-grid` / `market-grid` 使用 `minmax(min(..., 100%), 1fr)`，≤640px 单列；表格操作列、作者申请、我的授权、版本行、通知行同样允许换行；长文本 `overflow-wrap:anywhere`，页面在 1440→360px 宽度无横向溢出（表格仅 `.table-wrap` 内部滚动）。
+- 所有删除 / 撤销 / 物理清理统一使用 `confirmDestructive` 二次确认弹窗（对象名称 / ID、授权数量、影响范围；立即确认勾选 + 对象名称 / 清理口令输入；7 天缓冲提示；取消关闭不发请求）。见 5.9。
 
 ## 8. 非功能与已知限制
 
@@ -239,8 +264,9 @@
 
 ## 10. 验收基线
 
-- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **83 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 15 项增量测试 + 4 项种子账号 + 1 项 CSS 布局回归；警告为依赖 / 测试短密钥提示，不是失败）。
-- 测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）、`tests/test_seed_test_accounts.py`（三个测试账号、保留现有 admin、启动开关、作者上传 / 更新 / 授权 + 玩家领取 / 下载 / 通知 + 管理员列表端到端）、`tests/test_platform_meta.py`（含新增 card-actions 换行 / 网格 / 窄屏 CSS 守卫）。
+- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **88 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 15 项增量测试 + 4 项种子账号 + 1 项 CSS 布局回归 + 4 项删除确认后端测试 + 1 项统一确认前端契约测试；警告为依赖 / 测试短密钥提示，不是失败）。
+- 测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）、`tests/test_seed_test_accounts.py`（三个测试账号、保留现有 admin、启动开关、作者上传 / 更新 / 授权 + 玩家领取 / 下载 / 通知 + 管理员列表端到端）、`tests/test_platform_meta.py`（含 card-actions 换行 / 网格 / 窄屏 CSS 守卫与统一删除确认前端契约）、`tests/test_delete_confirmation.py`（缺确认 / 取消不删除、确认后立即 / 缓冲 / 清理 / 下架 / 封面 / 取消公开撤销授权才执行、无权限 403、最后管理员与作者模型 409 保护）。
 - 本次浏览器冒烟（headless Chrome 137 + CDP，临时数据）：管理员登录 → 模型卡片 / 编辑 / 版本 / 授权弹窗 → 市场列表与详情 → 用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面 → 退出 → 玩家登录 → 市场自助领取确认 → 我的授权下载按钮 → 通知页面；**25/25 通过，无 JS 异常 / console.error / Log error**。临时服务器与 Chrome 已关闭并清理临时数据。
 - 本次卡片布局回归（headless Chrome + CDP，临时数据）：在 1440/1100/900/768/640/480/390/360px 检查模型卡片按钮容器（计算样式 `flex-wrap: wrap`、gap/padding、按钮不重叠且在卡片/视口内、480px 以下实际多行）、用户/作者表格操作列、市场详情、版本/更新弹窗、我的授权、通知页；**55/55 通过**，无页面横向滚动 / JS 异常 / console.error / Log error；`node --check app/static/app.js` 语法检查通过（项目无独立前端构建流水线，静态资源由 FastAPI 直接提供）。
+- 本次删除确认浏览器回归（headless Chrome + CDP，临时数据，Network 域统计请求）：模型删除弹窗显示对象 / ID / 授权数量 / 影响范围；默认 7 天缓冲提示；关闭弹窗不发 DELETE；输入名称 + 勾选后才发 DELETE；立即模式必须勾选“我确认立即删除”；授权撤销、管理员软删除用户、物理清理的取消不发请求，确认后才发带 confirmation 的请求；**27/27 通过**，无 JS 异常 / console.error / Log error。
 - 上一轮真实进程历史验收（OAuth 20 项、存储 34 项、无头 Chrome OAuth 22 项 + 存储 17 项）仍作为历史记录见 `PROGRESS.md` 与 `README.md`，本轮未重跑真实 Microsoft 线上认证（仍缺 Azure 凭据 / Minecraft API 审批）；OAuth 回归全部由 MockTransport 覆盖。

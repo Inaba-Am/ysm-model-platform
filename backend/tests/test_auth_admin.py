@@ -19,6 +19,7 @@ from support import (
     PASSWORD,
     PLAYER1_UUID,
     bearer,
+    confirmation,
     login,
     login_token,
 )
@@ -167,7 +168,7 @@ def test_admin_can_reject_pending_author_and_non_authors_are_not_approvable(clie
     add_user("rootadmin")
     admin_token = login_token(client, "rootadmin")
     author_id = add_user("pendingone", role="author", status="pending")
-    assert client.post(f"/api/admin/users/{author_id}/reject", headers=bearer(admin_token)).status_code == 204
+    assert client.post(f"/api/admin/users/{author_id}/reject", headers=bearer(admin_token), json=confirmation("pendingone")).status_code == 204
     assert login(client, "pendingone").status_code == 401
     assert client.post(f"/api/admin/users/{author_id}/approve", headers=bearer(admin_token)).status_code == 404
 

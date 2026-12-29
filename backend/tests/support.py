@@ -24,6 +24,16 @@ def bearer(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def confirmation(name_or_id: str = "", *, immediate: bool = True) -> dict:
+    """统一删除确认载荷：confirm=true + 对象名称/ID + （立即操作时）立即确认勾选。"""
+
+    return {
+        "confirm": True,
+        "confirm_text": str(name_or_id),
+        "acknowledge_immediate": immediate,
+    }
+
+
 def login_token(client: TestClient, username: str, password: str = PASSWORD) -> str:
     response = login(client, username, password)
     assert response.status_code == 200, response.text

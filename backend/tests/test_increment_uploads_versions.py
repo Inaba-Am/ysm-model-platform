@@ -12,6 +12,7 @@ from app.models import Model, ModelVersion, SystemSetting
 from support import (
     AUTHOR_UUID,
     bearer,
+    confirmation,
     login_token,
     make_png,
     make_ysm,
@@ -178,7 +179,7 @@ def test_cover_upload_validation_limit_and_private_access(app, client, settings,
     assert not (root / old_cover).exists() and (root / new_cover).exists()
 
     # 删除封面恢复占位图
-    deleted = client.delete(f"/api/models/{public['id']}/cover", headers=headers)
+    deleted = client.request("DELETE", f"/api/models/{public['id']}/cover", headers=headers, json=confirmation())
     assert deleted.status_code == 204
     after = client.get(f"/api/models/{public['id']}", headers=headers).json()
     assert after["cover_image_path"] is None

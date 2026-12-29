@@ -137,6 +137,46 @@ def test_card_action_groups_wrap_within_cards_and_are_narrow_screen_safe(client)
     assert ".my-card-actions { width: 100%; justify-content: flex-start; margin-left: 0; }" in css
 
 
+def test_unified_destructive_confirmation_frontend_contract(client):
+    js = client.get("/admin/app.js").text
+    css = client.get("/admin/styles.css").text
+    assert "function confirmDestructive(options)" in js
+    # 统一弹窗结构：对象名称 / ID / 授权数量 / 影响范围 / 名称输入 / 立即确认勾选
+    for marker in (
+        "对象名称",
+        "对象 ID",
+        "授权数量",
+        "影响范围",
+        "destructive-confirm-text",
+        "data-confirm-read",
+        "data-confirm-immediate",
+        "我确认立即删除",
+        "进入 7 天待删除，期间可取消",
+        "立即执行（软删除 + 立即撤销授权）",
+        "7 天缓冲",
+    ):
+        assert marker in js, marker
+    # 所有删除类 handler 必须 await 统一确认，取消（result 为空）立即 return，且 DELETE/POST body 携带 confirmation
+    for fn in (
+        "handleDeleteModel",
+        "handleRevokeAuthorization",
+        "handleDeleteUser",
+        "handleAdminRevokeAuth",
+        "handleAdminRunCleanup",
+        "handleRejectAuthor",
+        "handleTakedownModel",
+    ):
+        start = js.index(f"async function {fn}(")
+        end = js.index("\n  }\n", start)
+        block = js[start:end]
+        assert "await confirmDestructive(" in block, fn
+        assert "if (!result) return;" in block, fn
+        assert "body: result.confirmation" in block or "confirmation: result.confirmation" in block or "body: payload" in block, fn
+    assert "await confirmDestructive(" in js[js.index("async function onEditModelSubmit("):js.index("function renderVersionItem(")]
+    for marker in (".confirm-facts", ".confirm-impact", ".confirm-check", ".confirm-hint.is-buffer", ".modal-md"):
+        assert marker in css, marker
+
+
 def test_init_database_upgrades_legacy_phase1_sqlite_without_losing_data(workdir):
     from app.database import init_database
 

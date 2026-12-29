@@ -10,6 +10,7 @@ from support import (
     PLAYER1_UUID,
     PLAYER2_UUID,
     bearer,
+    confirmation,
     login_token,
     upload_model,
 )
@@ -168,7 +169,11 @@ def test_unpublish_requires_keep_or_revoke_choice(app, client, add_user):
     revoke = client.patch(
         f"/api/models/{model['id']}",
         headers=author_headers,
-        json={"is_public": False, "unpublish_authorization_action": "revoke"},
+        json={
+            "is_public": False,
+            "unpublish_authorization_action": "revoke",
+            "confirmation": confirmation(str(model["id"])),
+        },
     )
     assert revoke.status_code == 200 and revoke.json()["is_public"] is False
     assert client.get("/api/models/mine", headers=bearer(player_token)).json() == []
@@ -186,6 +191,7 @@ def test_unpublish_requires_keep_or_revoke_choice(app, client, add_user):
             "is_public": False,
             "unpublish_authorization_action": "revoke",
             "unpublish_revoke_mode": "buffer",
+            "confirmation": confirmation(str(model["id"])),
         },
     )
     assert buffered.status_code == 200

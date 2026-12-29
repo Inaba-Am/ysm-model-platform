@@ -6,7 +6,7 @@ import logging
 from pathlib import Path
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
+from fastapi import APIRouter, Body, Depends, File, Form, HTTPException, Query, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse, RedirectResponse
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -24,6 +24,7 @@ from ..schemas import (
     AuthorizationCreate,
     AuthorizationOut,
     AuthorizedModelOut,
+    ConfirmationRequest,
     ModelOut,
     ModelUpdate,
     ModelVersionOut,
@@ -38,6 +39,7 @@ from ..services.lifecycle import (
     request_authorization_revoke,
     request_model_delete,
 )
+from ..services.confirmation import ensure_confirmation
 from ..services.model_versions import (
     add_current_version,
     apply_version_retention,
@@ -492,6 +494,15 @@ async def update_model(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="取消公开时必须选择保留已有授权（keep）或撤销已有授权（revoke）",
         )
+    if was_public and not new_is_public and payload.unpublish_authorization_action == "revoke":
+        ensure_confirmation(
+            payload.confirmation,
+            action="取消公开并撤销已有授权",
+            object_names=(model.name, model.id),
+            require_name=True,
+            require_immediate=payload.unpublish_revoke_mode == "immediate",
+            name_hint=f"模型名称「{model.name}」或模型 ID「{model.id}」",
+        )
 
     content_changed = payload.url is not None
     new_sha = model.sha256_hash
@@ -568,6 +579,9 @@ async def update_model_file(
     is_public: Annotated[bool | None, Form()] = None,
     unpublish_authorization_action: Annotated[str | None, Form()] = None,
     unpublish_revoke_mode: Annotated[str, Form()] = "immediate",
+    confirm: Annotated[bool, Form()] = False,
+    confirm_text: Annotated[str | None, Form()] = None,
+    acknowledge_immediate: Annotated[bool, Form()] = False,
 ) -> ModelOut:
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
@@ -590,6 +604,23 @@ async def update_model_file(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="取消公开时必须选择保留已有授权（keep）或撤销已有授权（revoke）",
         )
+    if was_public and not new_is_public and unpublish_authorization_action == "revoke":
+        try:
+            ensure_confirmation(
+                ConfirmationRequest(
+                    confirm=confirm,
+                    confirm_text=confirm_text,
+                    acknowledge_immediate=acknowledge_immediate,
+                ),
+                action="取消公开并撤销已有授权",
+                object_names=(model.name, model.id),
+                require_name=True,
+                require_immediate=unpublish_revoke_mode == "immediate",
+                name_hint=f"模型名称「{model.name}」或模型 ID「{model.id}」",
+            )
+        except HTTPException:
+            await file.close()
+            raise
     try:
         storage_config = get_storage_config(db, settings)
         ensure_storage_layout(storage_config.effective_root)
@@ -658,11 +689,20 @@ def delete_model(
     model_id: int,
     db: DbSession,
     user: ManagerUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
     mode: Annotated[Literal["immediate", "buffer"], Query()] = "immediate",
 ) -> Response:
     model = _get_model(db, model_id)
     if user.role != "admin" and model.author_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只能删除自己的模型")
+    ensure_confirmation(
+        confirmation,
+        action="删除模型",
+        object_names=(model.name, model.id),
+        require_name=True,
+        require_immediate=mode == "immediate",
+        name_hint=f"模型名称「{model.name}」或模型 ID「{model.id}」",
+    )
     try:
         request_model_delete(
             db, model, actor_id=user.id, mode=mode, reason="admin_delete" if user.role == "admin" else "author_delete"
@@ -824,10 +864,20 @@ async def upload_model_cover(
 
 @router.delete("/{model_id}/cover", status_code=status.HTTP_204_NO_CONTENT)
 def delete_model_cover(
-    model_id: int, db: DbSession, settings: AppSettings, user: ManagerUser
+    model_id: int,
+    db: DbSession,
+    settings: AppSettings,
+    user: ManagerUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
 ) -> Response:
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
+    ensure_confirmation(
+        confirmation,
+        action="删除封面图片（物理删除封面文件）",
+        object_names=(model.name, model.id),
+        require_immediate=True,
+    )
     old_cover = model.cover_image_path
     if old_cover:
         ensure_current_version(db, model)
@@ -966,6 +1016,7 @@ def revoke_authorization(
     authorization_id: int,
     db: DbSession,
     user: ManagerUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
     mode: Annotated[Literal["immediate", "buffer"], Query()] = "immediate",
 ) -> Response:
     model = _get_model(db, model_id)
@@ -973,6 +1024,12 @@ def revoke_authorization(
     authorization = db.get(Authorization, authorization_id)
     if authorization is None or authorization.model_id != model.id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="授权记录不存在")
+    ensure_confirmation(
+        confirmation,
+        action="撤销模型授权",
+        object_names=(model.name, model.id, authorization.player_uuid, authorization.id),
+        require_immediate=mode == "immediate",
+    )
     try:
         request_authorization_revoke(
             db, authorization, model, actor_id=user.id, mode=mode, reason="author_revoke"

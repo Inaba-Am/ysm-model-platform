@@ -28,8 +28,9 @@
 
 **本次自动化结果（实际运行）**
 
-- `pytest`：**83 passed**（在 78 项增量回归基础上新增 5 项：测试种子账号创建 / 保留现有管理员 / 启动开关 / 三账号端到端流程，以及卡片按钮容器换行与窄屏 CSS 守卫）。包括完整微软认证链 Mock、PKCE/state/一次性兑换码、XSTS 错误码映射、角色审批、Secret 加密、旧 SQLite 表自动迁移、原有模型 / 授权 / 下载 / API Key 回归、存储设置 / 迁移 / 回滚 / 旧版兼容，以及市场、上传限制、封面、版本保留、软删除 / 7 天缓冲、通知、管理员操作、队列与旧库迁移用例。
+- `pytest`：**88 passed**（在 83 项基础上新增 4 项删除确认后端测试 + 1 项统一确认前端契约测试：缺确认 / 取消不删除、确认后才执行、无权限 403、最后管理员 / 作者模型 409 保护、取消公开撤销授权与 multipart Form 确认）。包括完整微软认证链 Mock、PKCE/state/一次性兑换码、XSTS 错误码映射、角色审批、Secret 加密、旧 SQLite 表自动迁移、原有模型 / 授权 / 下载 / API Key 回归、存储设置 / 迁移 / 回滚 / 旧版兼容，以及市场、上传限制、封面、版本保留、软删除 / 7 天缓冲、通知、管理员操作、队列与旧库迁移用例。
 - 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
+- 删除确认浏览器回归（headless Chrome + CDP，临时数据 + Network 请求统计）：弹窗显示对象 / 授权数量 / 影响范围；关闭弹窗不发 DELETE；7 天缓冲需名称输入、立即删除需勾选“我确认立即删除”；作者授权撤销、管理员软删除用户、物理清理均取消不发请求、确认后才带 confirmation 调用；**27/27 通过，零 JS 异常 / console.error / Log error**。
 - 本轮无头 Chrome（137 + CDP，临时 SQLite / 临时 storage）：**25/25 通过，零 JS 异常 / console.error / Log error**。覆盖管理员登录、模型卡片新字段、编辑 / 版本 / 授权弹窗、公开市场列表与详情、用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面，以及玩家登录、自助领取、我的授权下载按钮、消息通知页面。
 - 真实 Uvicorn 进程 · OAuth（复制旧本地库到临时目录，端口 8012）：**20 项通过**。验证旧库自动迁移、管理员密码登录仍可用、默认关闭、保存配置立即生效、真实生成 PKCE 授权跳转、state Cookie、错误回调映射、密文落库等。
 - 真实 Uvicorn 进程 · 存储（复制含旧上传的本地库到临时目录，端口 8013）：**34 项通过**。验证旧版裸文件名仍可下载、默认 `./storage` 与固定目录、409 迁移提示、2 个真实旧模型（共 2,501,187 字节）复制校验后切到相对 `models/...`、幂等重试、外链不迁移、迁移后新上传/删除、独立脚本对运行中服务即时切换。
@@ -382,6 +383,28 @@ XSTS 常见错误码映射：`2148916227` 封禁、`2148916233` 无 Xbox 档案�
 
 授权 / 删除生命周期细节与 `error detail.code`（如 `last_admin`、`author_has_models`、`model_taken_down`、`model_delete_already_scheduled`）见 `SPEC.md` 第 5 节。所有生命周期事件写站内通知。
 
+### 7.5 删除 / 撤销 / 物理清理的二次确认（前端统一弹窗 + 后端强制校验）
+
+所有删除类接口都要求 `ConfirmationRequest`：`{ "confirm": true, "confirm_text": "对象名称 / ID / 清理口令", "acknowledge_immediate": true }`。缺失 / `confirm=false` 返回 **422 `confirmation_required`**；立即操作未勾选返回 **422 `confirmation_immediate_required`**；名称或口令不匹配返回 **422 `confirmation_text_mismatch`**。前端统一弹窗 `confirmDestructive` 显示对象名称 / ID、授权数量、影响范围、立即 / 7 天缓冲说明；取消、关闭、Esc、点击遮罩不会调用删除 API。后端权限与保护仍独立生效（403 / 409）。
+
+| 接口 | 确认要求 |
+| --- | --- |
+| `DELETE /api/models/{id}?mode=immediate|buffer`、`DELETE /api/admin/models/{id}?mode=` | `confirm=true` + `confirm_text` = 模型名称或 ID；immediate 需 `acknowledge_immediate=true`；buffer 进入 7 天待删除 |
+| `DELETE /api/models/{id}/authorizations/{aid}?mode=`、`DELETE /api/admin/authorizations/{aid}?mode=` | `confirm=true`；immediate 需 `acknowledge_immediate=true` |
+| `DELETE /api/models/{id}/cover` | `confirm=true` + `acknowledge_immediate=true`（封面文件物理删除） |
+| `DELETE /api/admin/users/{id}`、`POST /api/admin/users/{id}/reject` | `confirm=true` + `acknowledge_immediate=true` + `confirm_text` = 用户名 / Minecraft 名称 / 用户 ID |
+| `POST /api/admin/cleanup/run` | `confirm=true` + `acknowledge_immediate=true` + `confirm_text` = `清理` / `立即清理` / `cleanup` |
+| `POST /api/admin/models/{id}/takedown` | `confirm=true` + `confirm_text` = 模型名称或 ID；立即撤销授权还需 `acknowledge_immediate=true` |
+| `PATCH /api/models/{id}` / `POST /api/models/{id}/file` 取消公开并 `unpublish_authorization_action=revoke` | JSON 嵌套 `confirmation` 或同名 multipart 字段；`confirm_text` = 模型名称或 ID；立即撤销需 `acknowledge_immediate=true`；选 `keep` 不需要 |
+
+示例（作者删除模型，7 天缓冲）：
+
+```bash
+curl -X DELETE "http://127.0.0.1:8000/api/models/12?mode=buffer" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"confirm": true, "confirm_text": "模型名称", "acknowledge_immediate": false}'
+```
+
 ## 8. 数据库
 
 | 表 | 关键字段 / 说明 |
@@ -440,7 +463,7 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前结果：**83 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归；OAuth 测试完整保留）。
+当前结果：**88 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归；OAuth 测试完整保留）。
 
 真实运行服务的非 OAuth 手工检查（健康检查、管理员密码登录、旧接口 410、模型 API 等）见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。真实 Microsoft 登录需要按第 10 节配置自己的 Azure 应用后用浏览器验证。
 

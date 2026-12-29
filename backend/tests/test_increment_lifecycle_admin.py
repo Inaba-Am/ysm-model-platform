@@ -13,6 +13,7 @@ from support import (
     PLAYER1_UUID,
     PLAYER2_UUID,
     bearer,
+    confirmation,
     login,
     login_token,
     upload_model,
@@ -35,7 +36,7 @@ def _user_id(app, username: str) -> int:
 
 
 def _cleanup(client, admin_headers):
-    response = client.post("/api/admin/cleanup/run", headers=admin_headers)
+    response = client.post("/api/admin/cleanup/run", headers=admin_headers, json=confirmation("清理"))
     assert response.status_code == 200, response.text
     return response.json()
 
@@ -63,8 +64,10 @@ def test_authorization_revoke_buffer_cancel_cleanup_and_notifications(app, clien
     assert client.get("/api/models/mine", headers=bearer(player_token)).json()[0]["id"] == model["id"]
 
     # 7 天缓冲撤销：仍可访问 + 收到开始通知
-    buffered = client.delete(
-        f"/api/models/{model['id']}/authorizations/{auth_id}?mode=buffer", headers=author_headers
+    buffered = client.request("DELETE",
+        f"/api/models/{model['id']}/authorizations/{auth_id}?mode=buffer",
+        headers=author_headers,
+        json=confirmation(),
     )
     assert buffered.status_code == 204
     auths = client.get(f"/api/models/{model['id']}/authorizations", headers=author_headers).json()
@@ -85,8 +88,10 @@ def test_authorization_revoke_buffer_cancel_cleanup_and_notifications(app, clien
     assert any(n["type"] == "authorization_revoke_cancelled" for n in listed["items"])
 
     # 再次进入缓冲并到期执行；授权行保留为 revoked 墓碑
-    assert client.delete(
-        f"/api/models/{model['id']}/authorizations/{auth_id}?mode=buffer", headers=author_headers
+    assert client.request("DELETE",
+        f"/api/models/{model['id']}/authorizations/{auth_id}?mode=buffer",
+        headers=author_headers,
+        json=confirmation(),
     ).status_code == 204
     _make_due(app, Authorization, auth_id, "revoke_after")
     result = _cleanup(client, admin_headers)
@@ -116,8 +121,10 @@ def test_authorization_revoke_buffer_cancel_cleanup_and_notifications(app, clien
     assert listed["total"] >= 4
 
     # 立即撤销：立即失效并通知
-    immediate = client.delete(
-        f"/api/models/{model['id']}/authorizations/{auth_id}?mode=immediate", headers=author_headers
+    immediate = client.request("DELETE",
+        f"/api/models/{model['id']}/authorizations/{auth_id}?mode=immediate",
+        headers=author_headers,
+        json=confirmation(),
     )
     assert immediate.status_code == 204
     assert client.get("/api/models/mine", headers=bearer(player_token)).json() == []
@@ -146,8 +153,10 @@ def test_unlinked_uuid_notifications_visible_after_account_is_verified(app, clie
         json={"minecraft_uuid": GHOST_UUID},
     ).json()
     assert granted["user_id"] is None
-    assert client.delete(
-        f"/api/models/{model['id']}/authorizations/{granted['id']}?mode=immediate", headers=author_headers
+    assert client.request("DELETE",
+        f"/api/models/{model['id']}/authorizations/{granted['id']}?mode=immediate",
+        headers=author_headers,
+        json=confirmation(),
     ).status_code == 204
     with app.state.session_factory() as db:
         row = db.scalar(select(Notification).where(Notification.player_uuid == GHOST_UUID))
@@ -176,7 +185,7 @@ def test_model_delete_buffer_cancel_immediate_and_cleanup(app, client, add_user)
     assert client.get(f"/api/market/models/{model['id']}").status_code == 200
 
     # 7 天缓冲删除：模型可见但市场隐藏，已授权者仍可使用；取消后恢复
-    assert client.delete(f"/api/models/{model['id']}?mode=buffer", headers=author_headers).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model['id']}?mode=buffer", headers=author_headers, json=confirmation(str(model['id']))).status_code == 204
     pending = client.get(f"/api/models/{model['id']}", headers=author_headers).json()
     assert pending["status"] == "pending_delete" and pending["delete_after"]
     assert client.get(f"/api/market/models/{model['id']}").status_code == 404
@@ -184,14 +193,14 @@ def test_model_delete_buffer_cancel_immediate_and_cleanup(app, client, add_user)
     listed = client.get("/api/notifications", headers=bearer(player_token)).json()
     assert any(n["type"] == "model_delete_scheduled" for n in listed["items"])
     # 缓冲期内再次删除 409
-    assert client.delete(f"/api/models/{model['id']}?mode=buffer", headers=author_headers).status_code == 409
+    assert client.request("DELETE", f"/api/models/{model['id']}?mode=buffer", headers=author_headers, json=confirmation(str(model['id']))).status_code == 409
     cancelled = client.post(f"/api/models/{model['id']}/cancel-delete", headers=author_headers)
     assert cancelled.status_code == 200 and cancelled.json()["status"] == "active"
     listed = client.get("/api/notifications", headers=bearer(player_token)).json()
     assert any(n["type"] == "model_delete_cancelled" for n in listed["items"])
 
     # 缓冲到期：清理任务执行删除与清理（保留版本记录）
-    assert client.delete(f"/api/models/{model['id']}?mode=buffer", headers=author_headers).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model['id']}?mode=buffer", headers=author_headers, json=confirmation(str(model['id']))).status_code == 204
     _make_due(app, Model, model["id"], "delete_after")
     result = _cleanup(client, admin_headers)
     assert result["models_deleted"] >= 1 and result["models_purged"] >= 1
@@ -212,7 +221,7 @@ def test_model_delete_buffer_cancel_immediate_and_cleanup(app, client, add_user)
     assert client.post(f"/api/market/models/{model2['id']}/claim", headers=bearer(player_token)).status_code == 200
     with app.state.session_factory() as db:
         stored2 = db.get(Model, model2["id"]).local_path
-    assert client.delete(f"/api/models/{model2['id']}?mode=immediate", headers=author_headers).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model2['id']}?mode=immediate", headers=author_headers, json=confirmation(str(model2['id']))).status_code == 204
     with app.state.session_factory() as db:
         row = db.get(Model, model2["id"])
         assert row.status == "deleted" and row.deleted_at is not None and row.purge_after > utcnow().replace(tzinfo=None)
@@ -263,11 +272,11 @@ def test_admin_user_author_model_management_queues_and_guards(app, client, add_u
     assert client.get("/api/admin/users?role=author&status=pending", headers=admin1_headers).status_code == 200
 
     # 管理员取消授权（缓冲）→ 出现在队列 → 取消缓冲
-    assert client.delete(f"/api/admin/authorizations/{auth_id}?mode=buffer", headers=admin1_headers).status_code == 204
+    assert client.request("DELETE", f"/api/admin/authorizations/{auth_id}?mode=buffer", headers=admin1_headers, json=confirmation()).status_code == 204
     queues = client.get("/api/admin/queues", headers=admin1_headers).json()
     assert any(item["id"] == auth_id for item in queues["pending_authorization_revocations"])
     assert client.post(f"/api/admin/authorizations/{auth_id}/cancel-revoke", headers=admin1_headers).json()["status"] == "active"
-    assert client.delete(f"/api/admin/authorizations/{auth_id}?mode=immediate", headers=admin1_headers).status_code == 204
+    assert client.request("DELETE", f"/api/admin/authorizations/{auth_id}?mode=immediate", headers=admin1_headers, json=confirmation()).status_code == 204
     assert client.get("/api/models/mine", headers=bearer(player_token)).json() == []
     # 管理员可直接查看用户授权历史
     history = client.get(f"/api/admin/users/{player_id}/authorizations", headers=admin1_headers).json()
@@ -303,7 +312,7 @@ def test_admin_user_author_model_management_queues_and_guards(app, client, add_u
     player_token = login_token(client, "player_one", "BrandNewPass#2026")
 
     # 作者有未处理模型时不能删除；转移模型后可以删除作者
-    blocked = client.delete(f"/api/admin/users/{author1_id}", headers=admin1_headers)
+    blocked = client.request("DELETE", f"/api/admin/users/{author1_id}", headers=admin1_headers, json=confirmation("author_one"))
     assert blocked.status_code == 409 and blocked.json()["detail"]["code"] == "author_has_models"
     transferred = client.post(
         f"/api/admin/models/{model['id']}/transfer",
@@ -313,7 +322,7 @@ def test_admin_user_author_model_management_queues_and_guards(app, client, add_u
     assert transferred.status_code == 200 and transferred.json()["author_id"] == author2_id
     assert client.get("/api/models", headers=author1_headers).json() == []
     assert [m["id"] for m in client.get("/api/models", headers=author2_headers).json()] == [model["id"]]
-    assert client.delete(f"/api/admin/users/{author1_id}", headers=admin1_headers).status_code == 204
+    assert client.request("DELETE", f"/api/admin/users/{author1_id}", headers=admin1_headers, json=confirmation("author_one")).status_code == 204
     assert client.get("/api/auth/me", headers=author1_headers).status_code == 401
     assert login(client, "author_one").status_code == 403
     # 软删除：默认列表排除，status=deleted / include_deleted 可查
@@ -335,7 +344,7 @@ def test_admin_user_author_model_management_queues_and_guards(app, client, add_u
     takedown = client.post(
         f"/api/admin/models/{model['id']}/takedown",
         headers=admin1_headers,
-        json={"revoke_authorizations": False},
+        json={"revoke_authorizations": False, "confirmation": confirmation(str(model["id"]))},
     )
     assert takedown.status_code == 200 and takedown.json()["status"] == "taken_down"
     assert takedown.json()["is_public"] is False
@@ -354,7 +363,7 @@ def test_admin_user_author_model_management_queues_and_guards(app, client, add_u
     assert regrant.status_code == 201
 
     # 队列包含 awaiting_purge 与通知记录
-    assert client.delete(f"/api/admin/models/{model['id']}?mode=immediate", headers=admin1_headers).status_code == 204
+    assert client.request("DELETE", f"/api/admin/models/{model['id']}?mode=immediate", headers=admin1_headers, json=confirmation(str(model['id']))).status_code == 204
     queues = client.get("/api/admin/queues", headers=admin1_headers).json()
     assert any(item["id"] == model["id"] for item in queues["awaiting_purge_models"])
     notes = client.get("/api/admin/notifications?type=model_deleted", headers=admin1_headers)
@@ -362,8 +371,8 @@ def test_admin_user_author_model_management_queues_and_guards(app, client, add_u
     assert any(item["username"] == "player_one" for item in notes.json()["items"])
 
     # 最后一个管理员保护：两个管理员时可以删一个；只剩一个时不能删/禁用/降级
-    assert client.delete(f"/api/admin/users/{admin1_id}", headers=admin2_headers).status_code == 204
-    last = client.delete(f"/api/admin/users/{admin2_id}", headers=admin2_headers)
+    assert client.request("DELETE", f"/api/admin/users/{admin1_id}", headers=admin2_headers, json=confirmation("rootadmin")).status_code == 204
+    last = client.request("DELETE", f"/api/admin/users/{admin2_id}", headers=admin2_headers, json=confirmation("rootadmin2"))
     assert last.status_code == 409 and last.json()["detail"]["code"] == "last_admin"
     assert client.patch(f"/api/admin/users/{admin2_id}", headers=admin2_headers, json={"status": "disabled"}).status_code == 409
     assert client.patch(f"/api/admin/users/{admin2_id}", headers=admin2_headers, json={"role": "player"}).status_code == 409

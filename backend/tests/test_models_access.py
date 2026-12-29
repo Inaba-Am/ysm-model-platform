@@ -15,6 +15,7 @@ from support import (
     PLAYER2_UUID,
     PLAYER3_UUID,
     bearer,
+    confirmation,
     login_token,
     upload_model,
     ysm_bytes,
@@ -282,7 +283,7 @@ def test_author_and_admin_model_permissions_and_delete(app, client, settings, ad
     assert client.get(f"/api/models/{model_id}", headers=bearer(author2)).status_code == 403
     assert client.post(f"/api/models/{model_id}/authorizations", headers=bearer(author2), json={"minecraft_uuid": PLAYER1_UUID}).status_code == 403
     assert client.get(f"/api/models/{model_id}/authorizations", headers=bearer(author2)).status_code == 403
-    assert client.delete(f"/api/models/{model_id}", headers=bearer(author2)).status_code == 403
+    assert client.request("DELETE", f"/api/models/{model_id}", headers=bearer(author2), json=confirmation(str(model_id))).status_code == 403
 
     # 玩家不能使用作者/管理接口
     assert client.get("/api/models", headers=bearer(player_token)).status_code == 403
@@ -307,15 +308,15 @@ def test_author_and_admin_model_permissions_and_delete(app, client, settings, ad
         stored_name = db.get(Model, model_id).local_path
     stored_path = settings.storage_base_dir / "storage" / stored_name
     assert stored_path.is_file()
-    assert client.delete(f"/api/models/{model_id}", headers=bearer(author1)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model_id}", headers=bearer(author1), json=confirmation(str(model_id))).status_code == 204
     # 阶段一增量：立即删除只撤销访问并做状态标记，7 天清理宽限期后才物理移除文件
     assert stored_path.is_file()
     with app.state.session_factory() as db:
         assert db.get(Model, model_id).status == "deleted"
     assert client.get(f"/api/models/{model_id}", headers=bearer(admin_token)).status_code == 404
-    assert client.delete(f"/api/models/{model_id}", headers=bearer(admin_token)).status_code == 404
+    assert client.request("DELETE", f"/api/models/{model_id}", headers=bearer(admin_token), json=confirmation(str(model_id))).status_code == 404
     # 管理员删除其他作者的模型
-    assert client.delete(f"/api/models/{admin_model.json()['id']}", headers=bearer(admin_token)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{admin_model.json()['id']}", headers=bearer(admin_token), json=confirmation(str(admin_model.json()['id']))).status_code == 204
 
 
 # ----------------------------- 授权 / /mine -----------------------------
@@ -406,10 +407,10 @@ def test_grant_list_mine_revoke_and_cascade(app, client, add_user):
 
     # 撤销：不能跨模型错误路径撤销；正确路径 204 后立即从 /mine 消失
     auth_b1_id = g2.json()["id"]
-    wrong_path = client.delete(f"/api/models/{model_a['id']}/authorizations/{auth_b1_id}", headers=bearer(author))
+    wrong_path = client.request("DELETE", f"/api/models/{model_a['id']}/authorizations/{auth_b1_id}", headers=bearer(author), json=confirmation())
     assert wrong_path.status_code == 404
-    assert client.delete(f"/api/models/{model_b['id']}/authorizations/{auth_b1_id}", headers=bearer(author)).status_code == 204
-    assert client.delete(f"/api/models/{model_b['id']}/authorizations/{auth_b1_id}", headers=bearer(author)).status_code == 404
+    assert client.request("DELETE", f"/api/models/{model_b['id']}/authorizations/{auth_b1_id}", headers=bearer(author), json=confirmation()).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model_b['id']}/authorizations/{auth_b1_id}", headers=bearer(author), json=confirmation()).status_code == 404
     assert [item["id"] for item in client.get("/api/models/mine", headers=bearer(player1)).json()] == [model_a["id"]]
     assert client.get("/api/models/mine", headers=bearer(player2)).json()[0]["id"] == model_a["id"]
 
@@ -426,7 +427,7 @@ def test_grant_list_mine_revoke_and_cascade(app, client, add_user):
         stored_path = Path(app.state.settings.storage_base_dir) / "storage" / db.get(Model, model_a["id"]).local_path
         assert db.scalar(select(func.count()).select_from(Authorization).where(Authorization.model_id == model_a["id"])) == 3
     assert stored_path.is_file()
-    assert client.delete(f"/api/models/{model_a['id']}", headers=bearer(author)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model_a['id']}", headers=bearer(author), json=confirmation(str(model_a['id']))).status_code == 204
     assert stored_path.is_file()
     with app.state.session_factory() as db:
         assert db.get(Model, model_a["id"]).status == "deleted"
@@ -505,11 +506,11 @@ def test_lookup_requires_api_key_and_returns_only_id_and_name(app, client, add_u
     # 撤销授权后查询结果同步变化
     auths = client.get(f"/api/models/{model_a['id']}/authorizations", headers=bearer(author)).json()
     auth_a1 = next(a for a in auths if a["player_uuid"] == PLAYER1_UUID)
-    assert client.delete(f"/api/models/{model_a['id']}/authorizations/{auth_a1['id']}", headers=bearer(author)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model_a['id']}/authorizations/{auth_a1['id']}", headers=bearer(author), json=confirmation()).status_code == 204
     after_revoke = client.get(lookup_url, headers={"X-API-Key": key}).json()
     assert after_revoke["models"] == [{"id": model_b["id"], "name": "模型乙"}]
     # 删除剩余模型后查询返回空数组
-    assert client.delete(f"/api/models/{model_b['id']}", headers=bearer(author)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model_b['id']}", headers=bearer(author), json=confirmation(str(model_b['id']))).status_code == 204
     assert client.get(lookup_url, headers={"X-API-Key": key}).json() == {"uuid": PLAYER1_UUID, "models": []}
 
 
@@ -562,10 +563,10 @@ def test_controlled_download_upload_external_and_authorization(app, client, sett
     # 撤销授权后受控下载立即拒绝
     auths = client.get(f"/api/models/{model['id']}/authorizations", headers=bearer(author)).json()
     auth_id = next(a["id"] for a in auths if a["player_uuid"] == PLAYER1_UUID)
-    assert client.delete(f"/api/models/{model['id']}/authorizations/{auth_id}", headers=bearer(author)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{model['id']}/authorizations/{auth_id}", headers=bearer(author), json=confirmation()).status_code == 204
     ext_auths = client.get(f"/api/models/{external['id']}/authorizations", headers=bearer(author)).json()
     ext_auth_id = next(a["id"] for a in ext_auths if a["player_uuid"] == PLAYER1_UUID)
-    assert client.delete(f"/api/models/{external['id']}/authorizations/{ext_auth_id}", headers=bearer(author)).status_code == 204
+    assert client.request("DELETE", f"/api/models/{external['id']}/authorizations/{ext_auth_id}", headers=bearer(author), json=confirmation()).status_code == 204
     assert client.get(download_url, headers=bearer(player1)).status_code == 403
     assert client.get(ext_download, headers=bearer(player1), follow_redirects=False).status_code == 403
 

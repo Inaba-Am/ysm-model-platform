@@ -15,7 +15,7 @@ from app.config import BACKEND_DIR
 from app.models import Model, SystemSetting
 from app.services import storage_migration as migration_module
 from app.services.storage_config import APP_DIR, STATIC_DIR
-from support import AUTHOR_UUID, bearer, login_token, upload_model, ysm_bytes
+from support import AUTHOR_UUID, bearer, confirmation, login_token, upload_model, ysm_bytes
 
 
 def _admin(client, add_user) -> tuple[int, dict[str, str]]:
@@ -64,7 +64,7 @@ def _force_purge(app, client, headers, model_ids) -> None:
             model = db.get(Model, model_id)
             model.purge_after = utcnow() - timedelta(days=1)
         db.commit()
-    response = client.post("/api/admin/cleanup/run", headers=headers)
+    response = client.post("/api/admin/cleanup/run", headers=headers, json=confirmation("清理"))
     assert response.status_code == 200, response.text
 
 
@@ -218,7 +218,7 @@ def test_storage_usage_stats_track_upload_and_delete(app, client, settings, add_
     data = client.get("/api/admin/settings", headers=headers).json()
     assert data["storage_used_bytes"] == len(content)
     assert isinstance(data["storage_available_bytes"], int)
-    assert client.delete(f"/api/models/{created.json()['id']}", headers=headers).status_code == 204
+    assert client.request("DELETE", f"/api/models/{created.json()['id']}", headers=headers, json=confirmation(str(created.json()['id']))).status_code == 204
     # 软删除：7 天宽限期内文件仍保留占用，定时清理后才归零
     assert client.get("/api/admin/settings", headers=headers).json()["storage_used_bytes"] == len(content)
     _force_purge(app, client, headers, [created.json()["id"]])
@@ -316,7 +316,7 @@ def test_changing_root_with_uploads_requires_migration_and_completes_atomically(
     with app.state.session_factory() as db:
         new_rel = db.get(Model, new_model.json()["id"]).local_path
     assert new_rel.startswith("models/") and (target / new_rel).is_file() and not (old_root / new_rel).exists()
-    assert client.delete(f"/api/models/{new_model.json()['id']}", headers=headers).status_code == 204
+    assert client.request("DELETE", f"/api/models/{new_model.json()['id']}", headers=headers, json=confirmation(str(new_model.json()['id']))).status_code == 204
     assert (target / new_rel).is_file()  # 软删除宽限期内
     _force_purge(app, client, headers, [new_model.json()["id"]])
     assert not (target / new_rel).exists()
@@ -470,7 +470,7 @@ def test_legacy_upload_dir_records_remain_downloadable_then_migrate_to_relative_
     assert after["storage_used_bytes"] == len(content1) + len(content2)
     # 现在从新根目录读取；删除只删新目录文件，旧备份保留
     assert client.get(f"/api/models/{id1}/download", headers=headers).content == content1
-    assert client.delete(f"/api/models/{id1}", headers=headers).status_code == 204
+    assert client.request("DELETE", f"/api/models/{id1}", headers=headers, json=confirmation(str(id1))).status_code == 204
     assert (root / "models" / "legacyone.ysm").exists()  # 软删除宽限期内
     assert (settings.upload_dir / "legacyone.ysm").exists()
     assert (root / "models" / "legacytwo.ysm").exists()

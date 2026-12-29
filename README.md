@@ -35,6 +35,7 @@
 
 **本次自动化结果（实际运行）**
 
+- **最终收尾复核（2026-12-29）**：全量 `pytest` **111 passed**；`node --check backend/app/static/app.js` 通过；项目没有独立前端构建流水线（无 `package.json`），静态资源由 FastAPI 直接提供。仓库扫描未跟踪 `.env`、数据库、storage / uploads、日志、venv、node_modules 或真实密钥 / Token。
 - `pytest`：**111 passed**（105 项既有回归 + 5 项手动 UUID 授权 / 作者玩家 / 领取状态 / 正版头像代理测试 + 1 项前端契约测试）。
 - 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
 - 删除确认浏览器回归（headless Chrome + CDP，临时数据 + Network 请求统计）：弹窗显示对象 / 授权数量 / 影响范围；关闭弹窗不发 DELETE；7 天缓冲需名称输入、立即删除需勾选“我确认立即删除”；作者授权撤销、管理员软删除用户、物理清理均取消不发请求、确认后才带 confirmation 调用；**27/27 通过，零 JS 异常 / console.error / Log error**。

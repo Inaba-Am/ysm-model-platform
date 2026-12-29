@@ -1,6 +1,6 @@
 # PROGRESS — 项目进度与交接
 
-> 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
+> 交接快照：2026-12-29（最终收尾）。当前分支 `main`；GitHub 仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`），其后阶段一各轮增量已本地提交、待最终推送，未改写历史。最终收尾复跑：**111 passed**，前端 `node --check app/static/app.js` 通过（无独立前端构建流水线）；仓库安全扫描未发现已跟踪的 `.env` / 数据库 / 存储 / 日志 / 虚拟环境或真实密钥 / Token。
 
 ## 最新更新（续）：手动 UUID 授权 + 作者玩家功能 + 领取状态 + 正版头像（2026-12-29）
 

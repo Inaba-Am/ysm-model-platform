@@ -4,6 +4,8 @@
 
 ## 最新更新（续）：手动 UUID 授权 + 作者玩家功能 + 领取状态 + 正版头像（2026-12-29）
 
+> 本次修改本地提交：`6522bbc`（`feat: add manual UUID grants, author player access, claim state and avatars`），未 push。
+
 - **手动 UUID 授权**：原授权管理内的 UUID 授予入口升级为明确的“手动填写 Minecraft UUID 授权”（按钮“手动授权”），支持标准 36 位带连字符、32 位无连字符 / 大写输入自动规范化；`AuthorizationCreate` 既有校验；不要求目标 UUID 注册平台账号；有效重复授权 409 不新增；撤销 / 7 天缓冲 / 取消沿用原逻辑与二次确认。`Authorization` 新增 `source`（`manual_uuid` / `self_claim`，旧行迁移 / 默认 manual_uuid）与 `is_linked_user` 属性（user_id 非空与否，只显示绑定是 / 否）；`AuthorizationOut` 返回 source / is_linked_user。手动授权新建 / 重新授予已撤销行写 `manual_uuid`，自助领取新建 / 重新领取写 `self_claim`。授权列表显示 UUID、来源、已绑定平台账号是 / 否；lookup 仍按 player_uuid 查询，未注册 UUID 可被查到。**没有新增任何购买 / 订单 / 支付 / 价格 / 抽成接口或页面元素**（OpenAPI 与 HTML 自动化断言）。
 - **作者完整玩家功能**：`navItems()` 支持 `group`，作者侧栏同时渲染 **玩家中心**（模型市场 / 我的授权 / 消息通知）与 **作者工作台**（我的模型 / 账号管理）两个 `.nav-label` 分组；`buildNav()` 按组渲染。作者可访问 `/api/models/mine`、`/api/models/mine/cards` 并 `POST /api/market/models/{id}/claim`；普通玩家调用作者接口 `/api/models` 等仍 403。
 - **领取状态**：`MarketModelOut.is_authorized`（默认 false）由 `list_market_models` / `market_model_detail` 的 `OptionalUser` 按已验证 `minecraft_uuid` + 有效授权（active / 未到期 pending_revoke）计算；匿名、未验证、其他 UUID 均为 false。列表 / 详情设置 `Cache-Control: no-store`；前端 `loadMarket` / `loadMarketDetail` 改为携带 Bearer（匿名仍可访问），卡片显示已领取徽标，详情已授权按钮 disabled + “已领取”，未授权仍“自助领取授权”。重复 claim 改判任何 `authorization_is_effective(existing)`（含 pending_revoke）→ 返回 200 `already_authorized:true`，不插入新行、不重置 pending_revoke 计划；`ClaimResultOut.authorization` 含 source / is_linked_user。

@@ -4,6 +4,8 @@
 
 ## 最新更新（续）：安全自查与修补（2026-12-29）
 
+> 本次修改本地提交：`6b76b4b`（`security: remove market hash exposure and add audit regression tests`），未 push。
+
 - 逐项复核下载鉴权、公开市场脱敏、上传本体受控、作者接口所有权、管理员强制、lookup / API Key、测试账号生产警告：除一处外均已满足；发现并修补 **公开市场列表 / 详情返回了 `sha256_hash`**（前端市场详情也展示了 SHA-256）→ 已从 `MarketModelOut` / `market.py` / `app.js` 市场详情移除，市场详情改为“授权后可查看外链地址 / 下载地址与 SHA-256”。公开市场现不返回 `download_url / local_path / sha256_hash / authorizations / authorized_users / user_id`；外链 URL 仅在自助领取（或作者按 UUID 授权）后由 `/api/models/mine` 返回。
 - 复核确认（现有保护保留，无需重写）：
   - `GET /api/models/{id}/download` 必须 Bearer JWT；只有模型作者 / 管理员 / 有效授权玩家可下载；**公开模型也须先自助领取**，仅登录未领取 403；非公开模型仅作者授权对象 / 作者 / 管理员可下；未登录 401、未授权 403；模型 deleted/purged 404 / 到期 403。

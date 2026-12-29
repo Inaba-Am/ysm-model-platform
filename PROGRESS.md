@@ -4,6 +4,8 @@
 
 ## 最新更新：卡片按钮布局修复 + 本地测试账号（2026-12-29）
 
+> 本次修改本地提交：`67b0200`（`fix: wrap model card actions; add local seeded test accounts`），未 push。
+
 ### 布局修复（全部模型卡片底部按钮溢出 / 重叠）
 
 - `.card-actions` 改为 `display:flex; flex-wrap:wrap; gap:8px; padding:4px 2px 2px; min-width:0; max-width:100%; flex:1 1 100%; justify-content:flex-end`，按钮 `flex:0 0 auto`，在卡片宽度内自动多行、不溢出卡片、不重叠；底部“删除”继续使用 `btn-ghost-danger` 危险样式。

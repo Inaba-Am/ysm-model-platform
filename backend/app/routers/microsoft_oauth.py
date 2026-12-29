@@ -38,11 +38,13 @@ from ..services.oauth_config import (
 )
 from ..services.secret_box import SecretBoxError, decrypt_secret
 from ..services.notifications import backfill_user_notifications
+from ..services.profiles import unique_display_name
 from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
     DEFAULT_AUTO_APPROVE_AUTHORS,
     get_bool_setting,
 )
+from ..utils import normalize_minecraft_uuid
 
 logger = logging.getLogger(__name__)
 
@@ -174,9 +176,24 @@ def _unique_username(db: Session, minecraft_name: str, minecraft_uuid: str) -> s
     return candidate
 
 
-def _provision_oauth_user(db: Session, identity: MinecraftIdentity, requested_role: str) -> tuple[User, bool]:
+def _bootstrap_admin_uuid(settings) -> str | None:
+    raw = (getattr(settings, "bootstrap_admin_minecraft_uuid", "") or "").strip()
+    if not raw:
+        return None
+    try:
+        return normalize_minecraft_uuid(raw)
+    except ValueError:
+        logger.warning("BOOTSTRAP_ADMIN_MINECRAFT_UUID is invalid; ignored")
+        return None
+
+
+def _provision_oauth_user(
+    db: Session, identity: MinecraftIdentity, requested_role: str, settings
+) -> tuple[User, bool]:
     """按已验证的正版 UUID 查找或创建账号；返回 (user, is_new)。"""
 
+    bootstrap_uuid = _bootstrap_admin_uuid(settings)
+    is_bootstrap = bootstrap_uuid is not None and bootstrap_uuid == identity.minecraft_uuid
     existing = db.scalar(
         select(User).where(
             User.minecraft_uuid == identity.minecraft_uuid,
@@ -184,7 +201,19 @@ def _provision_oauth_user(db: Session, identity: MinecraftIdentity, requested_ro
         )
     )
     if existing is not None:
+        previous_name = existing.minecraft_name
         existing.minecraft_name = identity.minecraft_name
+        # display_name 默认跟随 minecraft_name；用户自定义过的展示昵称不被 OAuth 覆盖
+        if not existing.display_name or existing.display_name in (previous_name, existing.username):
+            existing.display_name = unique_display_name(
+                db,
+                identity.minecraft_name,
+                suffix=identity.minecraft_uuid,
+                exclude_user_id=existing.id,
+            )
+        if is_bootstrap and existing.deleted_at is None and existing.status != "disabled":
+            existing.role = "admin"
+            existing.status = "active"
         # 历史按 UUID 预授权、尚未关联账号的记录，现在绑定到已验证账号
         db.execute(
             update(Authorization)
@@ -203,19 +232,25 @@ def _provision_oauth_user(db: Session, identity: MinecraftIdentity, requested_ro
         return existing, False
 
     account_status = "active"
-    if requested_role == "author" and not get_bool_setting(
+    effective_role = requested_role
+    if is_bootstrap:
+        effective_role = "admin"
+        account_status = "active"
+    elif requested_role == "author" and not get_bool_setting(
         db, AUTO_APPROVE_AUTHORS, DEFAULT_AUTO_APPROVE_AUTHORS
     ):
         account_status = "pending"
     username = _unique_username(db, identity.minecraft_name, identity.minecraft_uuid)
+    display_name = unique_display_name(db, identity.minecraft_name, suffix=identity.minecraft_uuid)
     user = User(
         username=username,
         password_hash=_oauth_unusable_password(),
         minecraft_uuid=identity.minecraft_uuid,
         minecraft_name=identity.minecraft_name,
         minecraft_verified_at=utcnow(),
-        role=requested_role,
+        role=effective_role,
         status=account_status,
+        display_name=display_name,
     )
     db.add(user)
     try:
@@ -237,6 +272,10 @@ def _provision_oauth_user(db: Session, identity: MinecraftIdentity, requested_ro
             )
         )
         if raced is not None:
+            if is_bootstrap and raced.deleted_at is None and raced.status != "disabled":
+                raced.role = "admin"
+                raced.status = "active"
+                db.commit()
             if raced.status != "active":
                 raise OAuthFlowError("author_pending", "作者账号正在等待管理员审批，通过后即可使用 Microsoft 账号登录") from None
             return raced, False
@@ -326,7 +365,7 @@ async def microsoft_callback(
             code_verifier=code_verifier,
             client_secret=client_secret,
         )
-        user, _is_new = _provision_oauth_user(db, identity, requested_role)
+        user, _is_new = _provision_oauth_user(db, identity, requested_role, settings)
         raw_login_code = secrets.token_urlsafe(32)
         db.add(
             OAuthLoginCode(

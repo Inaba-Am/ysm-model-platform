@@ -25,6 +25,7 @@ class TestAccountSpec:
     role: str
     minecraft_uuid: str | None
     minecraft_name: str | None
+    label: str
 
 
 TEST_ADMIN = TestAccountSpec(
@@ -33,6 +34,7 @@ TEST_ADMIN = TestAccountSpec(
     role="admin",
     minecraft_uuid=None,
     minecraft_name=None,
+    label="TestAdmin",
 )
 TEST_AUTHOR = TestAccountSpec(
     username="test_author",
@@ -40,6 +42,7 @@ TEST_AUTHOR = TestAccountSpec(
     role="author",
     minecraft_uuid="22222222-2222-4222-8222-222222222222",
     minecraft_name="TestAuthor",
+    label="TestAuthor",
 )
 TEST_PLAYER = TestAccountSpec(
     username="test_player",
@@ -47,9 +50,42 @@ TEST_PLAYER = TestAccountSpec(
     role="player",
     minecraft_uuid="11111111-1111-4111-8111-111111111111",
     minecraft_name="TestPlayer",
+    label="TestUser",
 )
 
 TEST_ACCOUNTS = (TEST_ADMIN, TEST_AUTHOR, TEST_PLAYER)
+
+
+def dev_login_options() -> list[dict[str, str]]:
+    """开发测试登录按钮：TestAdmin / TestAuthor / TestUser。"""
+
+    keys = {"admin": "admin", "author": "author", "player": "user"}
+    return [
+        {
+            "key": keys[spec.role],
+            "label": spec.label,
+            "role": spec.role,
+            "username": spec.username,
+        }
+        for spec in TEST_ACCOUNTS
+    ]
+
+
+def resolve_test_account(account: str) -> TestAccountSpec | None:
+    """解析 dev-login 的 account 参数（支持 admin / author / user 及 Test* 标签，大小写不敏感）。"""
+
+    normalized = account.strip().lower().replace("-", "").replace("_", "").replace(" ", "")
+    aliases = {
+        "admin": TEST_ADMIN,
+        "testadmin": TEST_ADMIN,
+        "author": TEST_AUTHOR,
+        "testauthor": TEST_AUTHOR,
+        "user": TEST_PLAYER,
+        "testuser": TEST_PLAYER,
+        "player": TEST_PLAYER,
+        "testplayer": TEST_PLAYER,
+    }
+    return aliases.get(normalized)
 
 
 def seed_test_accounts(
@@ -78,6 +114,7 @@ def seed_test_accounts(
                 role=spec.role,
                 status="active",
                 deleted_at=None,
+                display_name=spec.label,
             )
             db.add(user)
             created.append(spec.username)
@@ -90,6 +127,7 @@ def seed_test_accounts(
             existing.minecraft_uuid = spec.minecraft_uuid
             existing.minecraft_name = spec.minecraft_name
             existing.minecraft_verified_at = utcnow() if spec.minecraft_uuid else None
+            existing.display_name = spec.label
             updated.append(spec.username)
         else:
             skipped.append(spec.username)
@@ -102,6 +140,7 @@ def public_test_account_rows() -> list[dict[str, str | None]]:
 
     return [
         {
+            "label": spec.label,
             "username": spec.username,
             "password": spec.password,
             "role": spec.role,

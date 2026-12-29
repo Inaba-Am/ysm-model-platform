@@ -2,6 +2,18 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
+## 最新更新（续）：强制 Microsoft OAuth + 侧边栏账号管理 + UI 统一（2026-12-29）
+
+- **强制 Microsoft OAuth（默认 / 生产）**：新增配置 `DEV_TEST_LOGIN_ENABLED`（默认 false）。false 时 `POST /api/auth/login` 返回 403 `password_login_disabled`，`/api/auth/dev-login` 返回 403 `dev_test_login_disabled`，`/api/auth/dev-login/options` 返回 `{enabled:false, accounts:[]}`，管理员 reset-password 也 403；登录页隐藏本地用户名 / 密码 / 登录按钮，注册页只有 Microsoft 角色选择 + 按钮。历史 `password_hash` / `username` 字段保留不删数据，仅不再作为默认登录入口；`POST /api/auth/register` 仍 410。仅 `DEV_TEST_LOGIN_ENABLED=true` 本地 / 测试模式显示 **TestAdmin / TestAuthor / TestUser** 三个一键开发测试按钮（`POST /api/auth/dev-login`，也接受 admin/author/user），原用户名密码登录在该模式仅供旧自动化测试使用；当前本地 `backend/.env` 已设 `DEV_TEST_LOGIN_ENABLED=true`，生产必须改回 false 并删除测试账号。
+- **OAuth 自动建号 / 正版名 / display_name**：首次 OAuth 仍按已验证 UUID 自动建号（不重复建号），新增 `display_name` 默认取 Minecraft Services 返回的 `minecraft_name`、`bio=NULL`；每次登录同步 `minecraft_name`（默认 display_name 跟随新名，用户自定义过的保留），重复登录不重复建号。`minecraft_uuid / minecraft_name / role` 不可通过个人资料修改。
+- **bootstrap 管理员**：新增 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`（`backend/.env.example` 有示例，支持带 / 不带连字符、大小写规范化）；命中的 UUID 首次 / 再次 Microsoft OAuth 登录后自动成为 active `admin`（已删除 / 禁用不恢复）；管理员仍可通过后台修改角色添加 / 移除管理员，并保留最后管理员 409 `last_admin` 保护。
+- **账号字段与迁移**：`users` 增加 `display_name`（非空、迁移回填 COALESCE(minecraft_name, username)、部分唯一索引 `uq_users_display_name_active` 仅未删除账号）与 `bio`（可空）。display_name 2–32 字符，仅中英文 / 数字 / 空格 / `_ . - ·`；拒绝换行 / 控制字符、管理员 / 官方 / 客服 / 系统 / admin / official / moderator / support 等保留词 / 敏感冒用词（422）；大小写不敏感唯一（409 `display_name_taken`）。`GET/PATCH /api/profile` 仅当前 Bearer 用户自己的 `display_name / bio`（extra forbid 拒绝 user_id / minecraft_uuid / minecraft_name / role）。bio 仅作者 / 管理员可编辑（普通玩家 403），最多 1000 字符，可空。管理员 `PATCH /api/admin/users/{id}` 现在只接受 display_name / role / status，不再接受 minecraft_name。已对本地 `backend/data/yes.db` 执行幂等迁移（新增列 / 回填 / 唯一索引）并对 test_author / test_player 运行 seed `--reset-passwords` 同步 display_name=TestAuthor / TestUser（admin 保留）。
+- **正版验证标识与展示**：`UserOut / AdminUserOut / MarketModelOut / ModelOut` 新增 `display_name`、`bio`、`minecraft_uuid_suffix`（UUID 去连字符后 6 位）、`verified_badge = "minecraft_name · suffix"`、`author_display_name / author_verified_badge / author_bio` 等字段。前端侧栏新增「账号管理」个人资料页（管理员 / 作者 / 玩家均一致，顶部用户名 / 头像不绑定跳转）：只读显示 minecraft_name、UUID、验证状态、角色，可改自己的 display_name，作者 / 管理员可编辑 bio；保存后顶部显示名、公开市场卡片 / 详情（作者 bio + 正版验证）、管理员用户 / 作者列表同步。修改 display_name 不改变正版验证标识，不能冒充正版玩家。
+- **UI 修复**：公开市场搜索区换用 `.market-search-form` 三列网格；搜索输入框 `type=search` 纳入 .field 样式，搜索框 / 排序下拉 / 搜索按钮统一高度 46px、圆角 12px、边框 / 背景 / 14px 左右内边距 / 字体 / 颜色 / 占位符；标签同顶、底部对齐，`.market-search-hint` 独立一行（14px 间距，移除旧 panel-lead 负边距重叠），720px / 520px 断点自动换行、无横向溢出。登记模型文本域样式统一（高度自适应、最小 96px、内边距、placeholder、focus），封面改成深色自定义 `.file-pick-btn` + `.file-pick-name`（初始“未选择文件”，选中显示文件名并高亮），编辑模型封面与文件输入同步统一。
+- **测试**：新增 `backend/tests/test_identity_profile_oauth.py` 6 项（默认 dev 登录关闭 / 密码登录 403 / 历史账号也拒绝、dev 开关三测试账号登录、OAuth 首次自动建号 / 重复不重复 / display_name 跟随与保留、display_name + bio + 伪造字段拒绝 + 唯一性 / 保留词 / 非法字符 + 市场作者 bio + 管理员列表、bootstrap UUID 管理员与重复登录、管理员升降级与最后管理员保护）；`test_platform_meta.py` 新增 1 项前端 UI / 资料契约测试（dev-login hidden、账号管理入口、搜索三控件与提示独立行、封面自定义、textarea 样式）。全量回归：**101 passed, 39 warnings in 约 40.5s**（94 项既有 + 7 项本轮）；`node --check app/static/app.js` 通过。
+- **浏览器验证（headless Chrome + CDP，临时数据已清理）**：开发模式 **26/26 通过**，零 JS 异常 / console.error / Log error。验证 TestAdmin / TestAuthor / TestUser 按钮、侧栏账号管理、搜索三控件计算样式完全一致 / 标签与底部对齐 / 提示间距 >=12px / 390px 窄屏换行无溢出、登记模型 textarea 主题一致 + 封面自定义按钮 + 选中文件显示文件名、作者修改 display_name / bio 后顶部显示名 / 市场卡片 / 详情 / 管理员用户与作者列表同步且验证标识仍为 `正版验证 TestAuthor · 222222`。生产模式登录页 **3/3 通过**：无可见本地用户名 / 密码 / 登录按钮、无 dev 测试按钮，注册页只有 Microsoft 角色选择 + 按钮，无 JS 错误。
+- **验证地址**：本机服务启动后 <http://127.0.0.1:8000/admin/>（本地 `.env` 的 DEV_TEST_LOGIN_ENABLED=true 时可直接点 TestAuthor / TestAdmin）；生产检查设 `DEV_TEST_LOGIN_ENABLED=false` 重启；Mojang API 审批未完成前真实 OAuth 最后返回 403 属正常，本地测试用 MockTransport / 开发测试登录。
+
 ## 最新更新（续）：安全自查与修补（2026-12-29）
 
 > 本次修改本地提交：`6b76b4b`（`security: remove market hash exposure and add audit regression tests`），未 push。
@@ -79,7 +91,7 @@
 | 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
 | 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
 | 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
-| 自动化测试 | ✅ | **94 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查；最新见顶部） |
+| 自动化测试 | ✅ | **101 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查 + 6 项 OAuth / 资料 / bootstrap + 1 项 UI 契约；最新见顶部） |
 | 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
 
 ### 0.2 增量 API 速查
@@ -105,10 +117,10 @@
 cd backend
 $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
-# 94 passed, 37 warnings in 37.6s（约）
+# 101 passed, 39 warnings in 40.5s（约）
 ```
 
-新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
+新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`、`tests/test_security_audit.py`、`tests/test_identity_profile_oauth.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
 
 浏览器冒烟临时数据 / 截图在 `backend/.test_runs/ui_check/`（已清理，不提交）。可检查页面地址：`http://127.0.0.1:8000/admin/`（启动后）；API 文档 `/docs`。
 
@@ -284,7 +296,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**94 passed, 37 warnings in 约 37.6s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
+最近一次执行结果：**101 passed, 39 warnings in 约 40.5s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
 
 测试文件：
 

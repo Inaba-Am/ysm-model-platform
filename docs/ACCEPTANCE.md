@@ -201,3 +201,16 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 5. 用普通玩家或作者令牌逐个调用 `/api/admin/*`：全部 403；未登录 401/403。带完整确认删除最后一个管理员仍 409 `last_admin`；删除仍有未处理模型的作者仍 409 `author_has_models`。
 6. `GET /api/users/lookup/{uuid}`：无 Key / 错 Key / 已禁用 Key / 仅 Bearer JWT 均 401；正确 `X-API-Key` 才能 200。创建 API Key 时明文只出现一次，列表与日志不出现明文。
 7. 本地测试账号（admin / test_author / test_player）固定密码仅用于测试；生产请删除 / 改密并关闭 `SEED_TEST_ACCOUNTS`。
+
+
+## 12. 阶段一增量：强制 Microsoft OAuth、账号管理、UI 统一手工验收
+
+1. **默认 / 生产模式**：设置 `DEV_TEST_LOGIN_ENABLED=false` 重启并打开 `/admin/`：登录页只看见 Microsoft 登录按钮（OAuth 未配置时显示未启用提示），看不到用户名、密码、登录按钮或 TestAdmin / TestAuthor / TestUser；切到注册页只有角色选择 + Microsoft 按钮，没有本地账号输入框。`POST /api/auth/login` 与 `/api/auth/dev-login` 返回 403，`/api/auth/dev-login/options` 返回 `{enabled:false,accounts:[]}`。历史账号、`password_hash` 等数据未被删除。
+2. **本地开发模式**：`backend/.env` 设 `DEV_TEST_LOGIN_ENABLED=true` 并重启：登录页显示 **TestAdmin / TestAuthor / TestUser** 三按钮，点击可一键进入管理员 / 作者 / 玩家；也可用原测试账号密码登录；管理员用户列表在 dev 模式显示“重置密码（开发）”，默认生产隐藏。
+3. **OAuth 自动建号 / 重复登录**：用 MockTransport 测试覆盖；真实环境按 `README` 第 14 节配置 Azure 应用后完成 Microsoft OAuth，首次登录自动建号并绑定 `minecraft_uuid` / `minecraft_name`，重复登录同 UUID 不新增账号且 `minecraft_name` 更新；`display_name` 默认跟随 minecraft_name，自定义后保留；Mojang API 审批未完成前真实 OAuth 最后一步 403 属正常。
+4. **bootstrap 管理员**：设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=<自己的正版 UUID>`，用该 UUID 首次 Microsoft OAuth 登录，账号应为 `role=admin`、`status=active`，可打开 `/api/admin/settings` 与后台系统设置。管理员后台可通过 `PATCH /api/admin/users/{id}` 修改角色添加 / 移除管理员；最后一个管理员仍不能被禁用 / 降级 / 删除（409 `last_admin`）。
+5. **账号管理（侧边栏入口）**：三种角色侧栏均有「账号管理」，顶部用户名 / 头像点击无跳转。个人资料页显示 display_name、minecraft_name、UUID、UUID 验证状态、角色；作者有 bio 文本框，玩家没有。修改自己的 display_name / bio 保存后，顶部显示名、个人资料页、返回公开市场卡片 / 详情、管理员用户 / 作者列表均显示新值；`正版验证 minecraft_name · UUID 后 6 位` 不变（例如 TestAuthor 仍为 `正版验证 TestAuthor · 222222`）。
+6. **资料校验 / 越权**：PATCH `/api/profile` 带 `minecraft_uuid` / `minecraft_name` / `role` / `user_id` 返回 422 且数据不变；玩家尝试写 bio 返回 403；把 display_name 改成别人的显示名返回 409 `display_name_taken`；`管理员` / `admin` / `官方客服` / `<script>` / 换行 / 过短 / 过长返回 422。普通用户无法通过资料接口修改别人的资料。
+7. **市场搜索区 UI**：桌面宽度检查搜索输入框、排序下拉、搜索按钮高度 / 圆角 / 边框 / 背景 / 内边距 / 字号 / 颜色 / 占位符颜色一致，标签水平对齐；说明文字单独一行且与控件有 14px 间距，不重叠；390px 窄屏换行、不重叠、无横向页面溢出。
+8. **登记模型弹窗 UI**：文本域背景、边框、字体颜色、占位符、内边距、focus 与相邻输入框协调；封面图片选择不是浏览器灰色原生样式，而是深色自定义按钮，初始显示“未选择文件”，选中后显示文件名并高亮；弹窗内其余输入框 / 下拉 / 文本域 / 按钮样式统一。
+9. 本地浏览器检查地址：<http://127.0.0.1:8000/admin/>；Swagger <http://127.0.0.1:8000/docs>；启动方式与测试步骤见 `README.md` 第 14 节。

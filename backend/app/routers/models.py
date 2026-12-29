@@ -52,6 +52,7 @@ from ..services.platform_policy import (
     get_model_upload_limit,
     get_version_retention,
 )
+from ..services.profiles import user_display_name
 from ..services.storage import (
     COVER_MEDIA_TYPES,
     EmptyUploadError,
@@ -91,7 +92,7 @@ PLACEHOLDER_COVER_PATH = "/admin/cover-placeholder.svg"
 def _display_name(user: User | None) -> str | None:
     if user is None:
         return None
-    return user.minecraft_name or user.username
+    return user_display_name(user)
 
 
 def _author_name(db: DbSession, model: Model) -> str | None:
@@ -119,10 +120,15 @@ def _effective_auth_count(db: DbSession, model_id: int) -> int:
 
 
 def _to_model_out(request: Request, db: DbSession, model: Model) -> ModelOut:
+    author = db.get(User, model.author_id)
     return ModelOut(
         id=model.id,
         author_id=model.author_id,
-        author_name=_author_name(db, model),
+        author_name=user_display_name(author) if author else None,
+        author_display_name=user_display_name(author) if author else None,
+        author_minecraft_name=author.minecraft_name if author else None,
+        author_verified_badge=author.verified_badge if author else None,
+        author_bio=author.bio if author else None,
         name=model.name,
         description=model.description or "",
         version=model.version or DEFAULT_MODEL_VERSION,

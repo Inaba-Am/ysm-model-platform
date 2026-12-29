@@ -19,6 +19,7 @@ from ..schemas import (
 )
 from ..services.lifecycle import authorization_is_effective, model_is_market_visible
 from ..services.notifications import notify_authorization
+from ..services.profiles import user_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -26,7 +27,7 @@ router = APIRouter(prefix="/api/market", tags=["公开市场"])
 
 
 def _display_name(user: User) -> str:
-    return user.minecraft_name or user.username
+    return user_display_name(user)
 
 
 def _cover_url(request: Request, model: Model) -> str:
@@ -43,6 +44,9 @@ def _to_market_out(request: Request, model: Model, author: User) -> MarketModelO
         description=model.description or "",
         version=model.version or "未标注",
         author_name=_display_name(author),
+        author_display_name=_display_name(author),
+        author_verified_badge=author.verified_badge,
+        author_bio=author.bio,
         cover_url=_cover_url(request, model),
         file_size=model.file_size,
         source_type=model.source_type,
@@ -76,6 +80,7 @@ def list_market_models(
                 func.lower(Model.description).like(pattern, escape="\\"),
                 func.lower(Model.version).like(pattern, escape="\\"),
                 func.lower(func.coalesce(User.minecraft_name, User.username)).like(pattern, escape="\\"),
+                func.lower(User.display_name).like(pattern, escape="\\"),
             )
         )
     total = db.scalar(select(func.count()).select_from(base.subquery())) or 0

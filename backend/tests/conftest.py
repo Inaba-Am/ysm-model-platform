@@ -54,6 +54,8 @@ def settings(workdir: Path) -> Settings:
         max_upload_bytes=64 * 1024,
         remote_hash_enabled=True,
         remote_hash_timeout_seconds=5.0,
+        # 测试环境显式启用开发测试登录；生产默认 false，密码登录与 dev-login 均关闭
+        dev_test_login_enabled=True,
     )
 
 

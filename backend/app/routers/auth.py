@@ -1,6 +1,6 @@
-"""账号密码登录（管理员 / 历史本地账号）与当前用户信息。
+"""当前用户信息、默认停用的本地密码登录，以及仅开发 / 测试模式可用的 Test* 模拟登录。
 
-公开注册已改为 Microsoft OAuth（见 microsoft_oauth.py）；不再接受手填 UUID 注册。
+生产默认只允许 Microsoft OAuth（见 microsoft_oauth.py）；不再接受手填 UUID 注册。
 """
 
 from __future__ import annotations
@@ -13,8 +13,20 @@ from sqlalchemy.exc import IntegrityError
 
 from ..deps import AppSettings, CurrentUser, DbSession
 from ..models import User
-from ..schemas import LoginRequest, TokenOut, UserOut
+from ..schemas import (
+    DevLoginAccountOut,
+    DevLoginOptionsOut,
+    DevLoginRequest,
+    LoginRequest,
+    TokenOut,
+    UserOut,
+)
 from ..security import create_access_token, verify_password
+from ..services.test_accounts import (
+    dev_login_options,
+    resolve_test_account,
+    seed_test_accounts,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +45,14 @@ def register_disabled() -> None:
 
 @router.post("/login", response_model=TokenOut)
 def login(payload: LoginRequest, request: Request, db: DbSession, settings: AppSettings) -> TokenOut:
+    if not settings.dev_test_login_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "password_login_disabled",
+                "message": "本地密码登录已停用，请使用 Microsoft OAuth 登录 / 注册",
+            },
+        )
     username = payload.username.strip().lower()
     user = db.scalar(select(User).where(User.username == username))
     if user is None:
@@ -73,3 +93,49 @@ def login(payload: LoginRequest, request: Request, db: DbSession, settings: AppS
 @router.get("/me", response_model=UserOut)
 def me(user: CurrentUser) -> User:
     return user
+
+
+@router.get("/dev-login/options", response_model=DevLoginOptionsOut)
+def dev_login_options_route(settings: AppSettings) -> DevLoginOptionsOut:
+    """仅当 DEV_TEST_LOGIN_ENABLED=true 时公开开发测试账号按钮信息；生产默认 false。"""
+
+    if not settings.dev_test_login_enabled:
+        return DevLoginOptionsOut(enabled=False, accounts=[])
+    return DevLoginOptionsOut(
+        enabled=True,
+        accounts=[DevLoginAccountOut(**row) for row in dev_login_options()],
+    )
+
+
+@router.post("/dev-login", response_model=TokenOut)
+def dev_login(payload: DevLoginRequest, db: DbSession, settings: AppSettings) -> TokenOut:
+    """开发 / 测试环境模拟登录：仅 DEV_TEST_LOGIN_ENABLED=true 时可用，生产关闭后 403。"""
+
+    if not settings.dev_test_login_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "dev_test_login_disabled",
+                "message": "开发测试登录未启用（DEV_TEST_LOGIN_ENABLED=false）",
+            },
+        )
+    spec = resolve_test_account(payload.account)
+    if spec is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="未知测试账号，请使用 admin / author / user 或 TestAdmin / TestAuthor / TestUser",
+        )
+    seed_test_accounts(db, settings)
+    user = db.scalar(select(User).where(User.username == spec.username))
+    if user is None or user.deleted_at is not None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="测试账号不存在或已删除，请运行种子脚本")
+    if user.status != "active":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="测试账号已被禁用或待审批")
+    token, expires_in = create_access_token(user.id, user.username, user.role, settings)
+    logger.info("dev test login account=%s user_id=%s", spec.username, user.id)
+    return TokenOut(
+        access_token=token,
+        token=token,
+        expires_in=expires_in,
+        user=UserOut.model_validate(user),
+    )

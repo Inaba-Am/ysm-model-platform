@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     # 仅本地 / 测试：启动时创建固定密码的测试账号（admin / test_author / test_player）。
     # 默认关闭；生产部署必须保持 false，或自行修改密码 / 删除这些账号。
     seed_test_accounts: bool = False
+    # 仅本地 / 开发 / 测试：启用 TestAdmin / TestAuthor / TestUser 开发测试登录与本地密码登录。
+    # 默认 false（生产只显示 Microsoft OAuth）；生产禁止开启。
+    dev_test_login_enabled: bool = False
+    # 该正版 UUID 首次通过 Microsoft OAuth 登录后自动成为管理员（管理员初始化）。
+    bootstrap_admin_minecraft_uuid: str = ""
 
     @property
     def is_sqlite(self) -> bool:

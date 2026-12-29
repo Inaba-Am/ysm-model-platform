@@ -22,6 +22,9 @@
     pendingCount: 0,
     confirmResolver: null,
     microsoftEnabled: false,
+    devTestLoginEnabled: false,
+    devTestAccounts: [],
+    profile: null,
     market: null,
     marketDetail: null,
     notifications: null,
@@ -97,7 +100,11 @@
   }
   const ROLE_LABELS = { player: "玩家", author: "作者", admin: "管理员" };
   function displayName(user) {
-    return (user && (user.minecraft_name || user.username)) || "";
+    return (user && (user.display_name || user.minecraft_name || user.username)) || "";
+  }
+  function verifiedBadge(badge) {
+    if (!badge) return "";
+    return `<span class="verified-badge" title="正版验证标识 = Minecraft 正版名 · UUID 后 6 位，不随 display_name 改变">${icon("shield", 12)}正版验证 ${esc(badge)}</span>`;
   }
   function statusBadge(status) {
     return status === "active"
@@ -621,7 +628,7 @@
     $("register-form").classList.toggle("hidden", isLogin);
     $("auth-title").textContent = isLogin ? "欢迎回来" : "使用 Microsoft 账号注册";
     $("auth-subtitle").textContent = isLogin
-      ? "管理员与已有本地账号使用密码登录；玩家、作者也可使用 Microsoft 账号。"
+      ? "生产环境仅支持 Microsoft OAuth 登录；首次验证自动建号并绑定正版 UUID。"
       : "不再手填 Minecraft UUID，正版身份验证通过后自动绑定并标记已验证。";
     setAuthNotice("");
   }
@@ -644,6 +651,34 @@
     renderMicrosoftAvailability();
   }
 
+  function renderDevLoginOptions() {
+    const enabled = state.devTestLoginEnabled === true;
+    $("dev-login-area").classList.toggle("hidden", !enabled);
+    document.querySelectorAll(".dev-login-only").forEach((el) => el.classList.toggle("hidden", !enabled));
+    $("dev-login-buttons").innerHTML = enabled
+      ? state.devTestAccounts.map((account) => {
+          const roleLabel = ROLE_LABELS[account.role] || account.role;
+          return `<button type="button" class="btn btn-ghost dev-login-btn" data-dev-login="${esc(account.key)}"><strong>${esc(account.label)}</strong><small>${esc(roleLabel)}</small></button>`;
+        }).join("")
+      : "";
+  }
+
+  async function refreshDevLoginOptions() {
+    try {
+      const data = await api("/api/auth/dev-login/options", { auth: false });
+      state.devTestLoginEnabled = Boolean(data && data.enabled);
+      state.devTestAccounts = Array.isArray(data && data.accounts) ? data.accounts : [];
+    } catch (_) {
+      state.devTestLoginEnabled = false;
+      state.devTestAccounts = [];
+    }
+    renderDevLoginOptions();
+  }
+
+  async function refreshAuthStatus() {
+    await Promise.all([refreshMicrosoftStatus(), refreshDevLoginOptions()]);
+  }
+
   function showAuth() {
     closeAllModals();
     $("app-screen").classList.add("hidden");
@@ -652,7 +687,7 @@
     $("login-form").reset();
     $("register-form").reset();
     switchAuthTab("login");
-    void refreshMicrosoftStatus();
+    void refreshAuthStatus();
   }
 
   function handleSessionExpired() {
@@ -692,6 +727,24 @@
       if (!err.handled) setAuthNotice(err.message, "error");
     } finally {
       setBusy(btn, false);
+    }
+  }
+
+  async function onDevLoginClick(button) {
+    const account = button && button.dataset ? button.dataset.devLogin : "";
+    if (!account || !state.devTestLoginEnabled) return;
+    setAuthNotice("");
+    const buttons = document.querySelectorAll("#dev-login-buttons button");
+    buttons.forEach((item) => { item.disabled = true; });
+    try {
+      const res = await api("/api/auth/dev-login", { method: "POST", body: { account }, auth: false });
+      persistAuth(res.access_token, res.user);
+      toast(`已使用开发测试账号 ${displayName(res.user)} 登录`, "success");
+      enterApp();
+    } catch (err) {
+      if (!err.handled) setAuthNotice(err.message, "error");
+    } finally {
+      buttons.forEach((item) => { item.disabled = false; });
     }
   }
 
@@ -755,6 +808,7 @@
     market: { eyebrow: "模型市场", title: "公开模型市场", subtitle: "浏览公开模型、搜索并自助领取授权；领取要求当前登录账号的 Minecraft UUID 已验证。" },
     my: { eyebrow: "玩家中心", title: "我的授权", subtitle: "查看当前账号已获授权的模型列表，并可下载当前生效版本。" },
     notifications: { eyebrow: "消息中心", title: "消息通知", subtitle: "取消授权、删除模型与 7 天缓冲开始 / 到期 / 取消等事件会写入这里。" },
+    profile: { eyebrow: "账号管理", title: "个人资料", subtitle: "查看正版验证身份，修改平台展示昵称 display_name；作者可编辑作者简介 bio。Minecraft 正版名与 UUID 不可手改。" },
   };
 
   function navItems() {
@@ -769,6 +823,7 @@
         { id: "adminnotes", label: "通知记录", iconName: "inbox" },
         { id: "apikeys", label: "API Key", iconName: "key" },
         { id: "settings", label: "系统设置", iconName: "sliders" },
+        { id: "profile", label: "账号管理", iconName: "user" },
       ];
     }
     if (role === "author") {
@@ -776,12 +831,14 @@
         { id: "market", label: "模型市场", iconName: "spark" },
         { id: "models", label: "我的模型", iconName: "cube" },
         { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread" },
+        { id: "profile", label: "账号管理", iconName: "user" },
       ];
     }
     return [
       { id: "market", label: "模型市场", iconName: "spark" },
       { id: "my", label: "我的授权", iconName: "shield" },
       { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread" },
+      { id: "profile", label: "账号管理", iconName: "user" },
     ];
   }
 
@@ -857,6 +914,7 @@
     else if (view === "my") loadMyModels();
     else if (view === "market") loadMarket();
     else if (view === "notifications") loadNotifications();
+    else if (view === "profile") loadProfile();
   }
 
   function renderViewLoading(message) {
@@ -927,6 +985,7 @@
             <span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span>
             <span class="badge">#${esc(model.id)}</span>
             <span class="badge">作者 ${esc(model.author_name || "#" + model.author_id)}</span>
+            ${verifiedBadge(model.author_verified_badge)}
             <span class="badge is-violet">${esc(model.version || "未标注")}</span>
             <span class="badge">授权 ${esc(model.authorization_count ?? 0)}</span>
           </div>
@@ -954,7 +1013,7 @@
   }
 
   // ---------- 登记模型弹窗 ----------
-  const FILE_HINT_DEFAULT = "文件本体将保存到后端受控存储，SHA-256 在接收时自动计算";
+  const FILE_HINT_DEFAULT = "仅允许 .ysm（检查 YSGP 文件头）· 默认最大 20MB · SHA-256 在接收时自动计算";
 
   function setSourceType(type) {
     const isUrl = type === "url";
@@ -982,12 +1041,21 @@
       drop.classList.remove("has-file");
     }
   }
+  function updateCoverLabel(inputId, labelId) {
+    const input = $(inputId);
+    const label = $(labelId);
+    if (!input || !label) return;
+    const file = input.files && input.files[0];
+    label.textContent = file ? file.name : "未选择文件";
+    label.classList.toggle("has-file", Boolean(file));
+  }
   function resetModelForm() {
     $("model-form").reset();
     showFormError($("model-form-error"), "");
     const advanced = document.querySelector("#model-form .advanced");
     if (advanced) advanced.open = false;
     updateFileLabel();
+    updateCoverLabel("model-cover", "model-cover-name");
     setSourceType("url");
     const checked = document.querySelector('#model-form input[name="source_type"]:checked');
     if (checked) checked.checked = true;
@@ -1284,6 +1352,7 @@
     if (!model) return;
     state.editingModelId = id;
     $("edit-model-form").reset();
+    updateCoverLabel("edit-model-cover", "edit-model-cover-name");
     showFormError($("edit-model-error"), "");
     $("edit-model-title").textContent = `更新模型 · ${model.name}`;
     $("edit-model-name").value = model.name || "";
@@ -1606,7 +1675,7 @@
       <div class="market-card-body">
         <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
         <h3>${esc(item.name)}</h3>
-        <p class="market-author">作者：${esc(item.author_name)}</p>
+        <p class="market-author">作者：${esc(item.author_display_name || item.author_name)} ${verifiedBadge(item.author_verified_badge)}</p>
         <p class="market-desc">${esc(item.description || "暂无简介")}</p>
         <div class="market-dates"><span>上传 ${esc(fmtDate(item.created_at))}</span><span>更新 ${esc(fmtDate(item.updated_at))}</span></div>
         <button type="button" class="btn btn-sm btn-soft" data-action="market-detail" data-id="${esc(item.id)}">查看详情</button>
@@ -1623,12 +1692,12 @@
       : "";
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="panel market-toolbar">
-        <form id="market-search-form" class="inline-form" novalidate>
-          <div class="field grow"><label for="market-q">搜索公开模型</label><input id="market-q" type="search" maxlength="100" placeholder="名称、简介、版本或作者" value="${esc(m.q || "")}" autocomplete="off"></div>
-          <div class="field"><label for="market-sort">排序</label><select id="market-sort"><option value="updated" ${m.sort === "updated" ? "selected" : ""}>最近更新</option><option value="newest" ${m.sort === "newest" ? "selected" : ""}>最新上传</option><option value="name" ${m.sort === "name" ? "selected" : ""}>名称</option></select></div>
-          <button type="submit" class="btn btn-primary">${icon("spark", 15)}搜索</button>
+        <form id="market-search-form" class="market-search-form" novalidate>
+          <div class="field market-search-query"><label for="market-q">搜索公开模型</label><input id="market-q" type="search" maxlength="100" placeholder="名称、简介、版本或作者" value="${esc(m.q || "")}" autocomplete="off"></div>
+          <div class="field market-search-sort"><label for="market-sort">排序</label><select id="market-sort"><option value="updated" ${m.sort === "updated" ? "selected" : ""}>最近更新</option><option value="newest" ${m.sort === "newest" ? "selected" : ""}>最新上传</option><option value="name" ${m.sort === "name" ? "selected" : ""}>名称</option></select></div>
+          <button type="submit" class="btn btn-primary market-search-btn">${icon("spark", 15)}搜索</button>
         </form>
-        <p class="panel-lead">公开模型可被浏览；登录且 Minecraft UUID 已验证的用户可以点击「自助领取」直接获得授权，无需作者审批。</p>
+        <p class="market-search-hint">公开模型可被浏览；登录且 Minecraft UUID 已验证的用户可以点击「自助领取」直接获得授权，无需作者审批。下载仍需有效授权。</p>
       </div>
       <div class="section-head"><h2>公开模型 <span class="count-badge">${m.total}</span></h2><span class="section-note">${m.q ? `搜索：${esc(m.q)}` : "全部公开模型"}</span></div>
       <div class="market-grid">${cards}</div>
@@ -1660,7 +1729,8 @@
         <div class="market-detail-body">
           <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
           <h2>${esc(item.name)}</h2>
-          <p class="market-author">作者：${esc(item.author_name)}</p>
+          <p class="market-author">作者：${esc(item.author_display_name || item.author_name)} ${verifiedBadge(item.author_verified_badge)}</p>
+          <p class="market-author-bio"><span>作者简介</span>${esc(item.author_bio || "作者暂未填写简介")}</p>
           <p class="market-detail-desc">${esc(item.description || "暂无简介")}</p>
           <dl class="detail-meta">
             <div><dt>模型大小</dt><dd>${esc(fmtBytes(item.file_size))}</dd></div>
@@ -1782,23 +1852,25 @@
   }
   function renderAdminUsers() {
     const users = state.adminUsers || [];
-    const verifyBadge = (v) => v ? '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>' : '<span class="badge is-pending">未验证</span>';
+    const verifyBadge = (u) => u.minecraft_verified
+      ? (verifiedBadge(u.verified_badge) || '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>')
+      : '<span class="badge is-pending">未验证</span>';
     const rows = users.length ? users.map((u) => {
       const authHtml = (u.authorized_models || []).length
         ? u.authorized_models.map((a) => `<div class="inline-auth"><span>${esc(a.model_name)} ${authorizationStatusBadge(a.status)}</span>${a.status === "pending_revoke" ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="admin-cancel-auth-revoke" data-auth-id="${esc(a.id)}">取消撤销</button>` : `<button type="button" class="btn btn-xs btn-ghost-danger" data-action="admin-revoke-auth" data-auth-id="${esc(a.id)}">取消授权</button>`}</div>`).join("")
         : '<span class="cell-sub">无</span>';
       const active = u.status === "active";
       return `<tr>
-        <td><span class="cell-main">${esc(displayName(u))}</span><span class="cell-sub">@${esc(u.username)} · #${esc(u.id)} · ${esc(ROLE_LABELS[u.role] || u.role)}</span></td>
+        <td><span class="cell-main">${esc(displayName(u))}</span><span class="cell-sub">@${esc(u.username)} · #${esc(u.id)} · ${esc(ROLE_LABELS[u.role] || u.role)}</span><span class="cell-sub">Minecraft 正版名：${esc(u.minecraft_name || "—（未验证）")}</span></td>
         <td><code class="mono-text">${esc(u.minecraft_uuid || "—")}</code></td>
-        <td>${verifyBadge(u.minecraft_verified)}</td>
+        <td>${verifyBadge(u)}</td>
         <td>${authHtml}${u.model_count ? `<span class="cell-sub">名下模型 ${esc(u.model_count)} 个</span>` : ""}</td>
         <td>${u.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : u.status === "disabled" ? '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>' : `<span class="badge">${esc(userStatusLabel(u.status))}</span>`}</td>
         <td class="nowrap">${esc(fmtDate(u.created_at))}</td>
         <td><div class="table-actions">
           <button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(u.id)}">修改</button>
           <button type="button" class="btn btn-xs ${active ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-user-status" data-id="${esc(u.id)}">${active ? "禁用" : "启用"}</button>
-          <button type="button" class="btn btn-xs btn-soft" data-action="reset-password" data-id="${esc(u.id)}">重置密码</button>
+          ${state.devTestLoginEnabled ? `<button type="button" class="btn btn-xs btn-soft" data-action="reset-password" data-id="${esc(u.id)}">重置密码（开发）</button>` : ""}
           <button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(u.id)}">软删除</button>
         </div></td>
       </tr>`;
@@ -1810,9 +1882,9 @@
         <div class="stat-card"><div class="stat-icon is-rose">${icon("alert", 19)}</div><div class="stat-copy"><small>已禁用</small><strong>${users.filter((u) => u.status === "disabled").length}</strong></div></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 UUID 验证状态与已授权模型，取消授权、禁用、重置密码或软删除账号</p></div>
+        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 display_name、minecraft_name 与 UUID 验证状态，取消授权、修改显示名、禁用或软删除账号</p></div>
         <div class="table-wrap"><table class="data-table">
-          <thead><tr><th>用户</th><th>Minecraft UUID</th><th>UUID 验证</th><th>已授权模型</th><th>状态</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
+          <thead><tr><th>用户</th><th>Minecraft UUID</th><th>正版验证</th><th>已授权模型</th><th>状态</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
       </div>
@@ -1932,7 +2004,8 @@
     $("edit-user-username").value = user.username;
     $("edit-user-role").value = user.role;
     $("edit-user-status").value = user.status === "pending" ? "pending" : (user.status === "active" ? "active" : "disabled");
-    $("edit-user-mcname").value = user.minecraft_name || "";
+    $("edit-user-displayname").value = user.display_name || user.minecraft_name || user.username || "";
+    $("edit-user-identity").innerHTML = `<span>Minecraft 正版名：<code>${esc(user.minecraft_name || "未验证")}</code></span><br><span>UUID：<code>${esc(user.minecraft_uuid || "—")}</code></span><br><span>UUID 验证：${user.minecraft_verified ? "已验证" : "未验证"}${user.minecraft_verified && user.verified_badge ? " · " + esc(user.verified_badge) : ""}</span><br><small>由 Microsoft OAuth 自动同步，不能在此手改。</small>`;
     openModal("edit-user-modal");
   }
   async function onEditUserSubmit(event) {
@@ -1943,7 +2016,7 @@
     const btn = $("edit-user-submit");
     const payload = {
       role: $("edit-user-role").value,
-      minecraft_name: $("edit-user-mcname").value.trim(),
+      display_name: $("edit-user-displayname").value.trim(),
     };
     const statusValue = $("edit-user-status").value;
     if (statusValue !== "pending") payload.status = statusValue;
@@ -2129,8 +2202,8 @@
       <div class="request-main">
         <div class="avatar" aria-hidden="true">${esc((displayName(a) || "?").slice(0, 1).toUpperCase())}</div>
         <div class="request-info">
-          <p class="request-name">${esc(displayName(a))} <span class="badge">#${esc(a.id)}</span></p>
-          <div class="request-meta"><span>UUID</span><code>${esc(a.minecraft_uuid || "未填写")}</code><span>申请于 ${esc(fmtDate(a.created_at))}</span></div>
+          <p class="request-name">${esc(displayName(a))} <span class="badge">#${esc(a.id)}</span> ${verifiedBadge(a.verified_badge)}</p>
+          <div class="request-meta"><span>Minecraft 正版名</span><code>${esc(a.minecraft_name || "未验证")}</code><span>UUID</span><code>${esc(a.minecraft_uuid || "未填写")}</code><span>申请于 ${esc(fmtDate(a.created_at))}</span></div>
         </div>
       </div>
       <div class="request-actions">
@@ -2139,10 +2212,11 @@
       </div>
     </div>`).join("");
     const table = authors.length ? `<div class="table-wrap"><table class="data-table">
-      <thead><tr><th>作者</th><th>Minecraft UUID</th><th>状态</th><th>已上传模型</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
+      <thead><tr><th>作者</th><th>Minecraft UUID</th><th>正版验证</th><th>状态</th><th>已上传模型</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
       <tbody>${authors.map((a) => `<tr>
-        <td><span class="cell-main">${esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span></td>
+        <td><span class="cell-main">${esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span><span class="cell-sub">Minecraft 正版名：${esc(a.minecraft_name || "—（未验证）")}</span></td>
         <td><code class="mono-text">${esc(a.minecraft_uuid || "—")}</code></td>
+        <td>${a.minecraft_verified ? (verifiedBadge(a.verified_badge) || '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>') : '<span class="badge is-pending">未验证</span>'}</td>
         <td>${a.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : a.status === "pending" ? '<span class="badge is-pending"><span class="badge-dot"></span>待审批</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>'}</td>
         <td>${esc(a.model_count ?? 0)}</td>
         <td class="nowrap">${esc(fmtDate(a.created_at))}</td>
@@ -2817,6 +2891,99 @@
     else if (action === "migrate-legacy-storage") await handleMigrateLegacyStorage(btn);
   }
 
+  // ----------------------------- 账号管理 / 个人资料 -----------------------------
+  async function loadProfile() {
+    renderViewLoading("正在加载个人资料…");
+    try {
+      const profile = await api("/api/profile");
+      state.profile = profile;
+      state.user = { ...(state.user || {}), ...profile };
+      persistAuth(state.token, state.user);
+      renderUser();
+      const isAuthor = profile.role === "author" || profile.role === "admin";
+      const roleLabel = ROLE_LABELS[profile.role] || profile.role;
+      const verifiedText = profile.minecraft_verified
+        ? verifiedBadge(profile.verified_badge) || "已验证"
+        : '<span class="badge is-warning">未完成正版验证</span>';
+      $("view-root").innerHTML = `<div class="view view-enter profile-grid">
+        <section class="panel profile-card">
+          <div class="profile-head">
+            <div class="profile-avatar">${esc((displayName(profile) || "?").slice(0, 1).toUpperCase())}</div>
+            <div class="profile-title">
+              <h2>${esc(displayName(profile))}</h2>
+              <p>${esc(profile.username)} · ${esc(roleLabel)}</p>
+              <div class="badge-row">${verifiedText}</div>
+            </div>
+          </div>
+          <dl class="detail-meta profile-meta">
+            <div class="wide"><dt>平台显示昵称 display_name</dt><dd>${esc(profile.display_name || displayName(profile))}</dd></div>
+            <div><dt>Minecraft 正版名 minecraft_name</dt><dd>${esc(profile.minecraft_name || "—（尚未绑定）")}</dd></div>
+            <div><dt>Minecraft UUID</dt><dd class="mono">${esc(profile.minecraft_uuid || "—（尚未绑定）")}</dd></div>
+            <div><dt>UUID 验证状态</dt><dd>${profile.minecraft_verified ? "已验证 · OAuth 自动绑定" : "未验证"}</dd></div>
+            <div><dt>平台角色</dt><dd>${esc(roleLabel)}（不可自行修改）</dd></div>
+            ${isAuthor ? `<div class="wide"><dt>作者简介 bio</dt><dd>${esc(profile.bio || "尚未填写")}</dd></div>` : ""}
+          </dl>
+          <p class="field-hint profile-note">${icon("lock", 14)} 正版验证标识 <strong>${profile.minecraft_verified ? esc(profile.verified_badge || "") : "未验证"}</strong> 由 Minecraft Services 返回的 minecraft_name 与 UUID 后 6 位生成，修改 display_name 不会改变它。</p>
+        </section>
+        <section class="panel">
+          <div class="panel-head"><h2>编辑个人资料</h2><p>只能修改当前登录账号自己的资料</p></div>
+          <form id="profile-form" class="profile-form" novalidate>
+            <div id="profile-form-error" class="form-error hidden" role="alert"></div>
+            <div class="field">
+              <label for="profile-display-name">平台显示昵称 display_name</label>
+              <input id="profile-display-name" type="text" maxlength="32" autocomplete="off" placeholder="输入 2-32 个字符" value="${esc(profile.display_name || "")}" required>
+              <p class="field-hint">用于侧边栏 / 顶部显示名、市场与作者信息；必须唯一，不能使用“管理员 / 官方”等保留词或特殊字符。</p>
+            </div>
+            ${isAuthor ? `<div class="field">
+              <label for="profile-bio">作者简介 bio</label>
+              <textarea id="profile-bio" rows="5" maxlength="1000" placeholder="向玩家介绍你的模型风格与创作经历（可留空）">${esc(profile.bio || "")}</textarea>
+              <p class="field-hint">最多 1000 个字符；会显示在公开模型详情的作者信息中。</p>
+            </div>` : `<div class="inline-notice">普通玩家仅可修改平台显示昵称；作者简介 bio 仅作者 / 管理员可编辑。</div>`}
+            <div class="readonly-box">
+              <strong>只读绑定</strong><br>
+              minecraft_uuid：<code>${esc(profile.minecraft_uuid || "—")}</code><br>
+              minecraft_name：<code>${esc(profile.minecraft_name || "—")}</code><br>
+              角色：<code>${esc(profile.role)}</code><br>
+              以上字段由 Microsoft OAuth 自动同步，账号管理接口不能修改。
+            </div>
+            <div class="modal-actions">
+              <button type="submit" id="profile-submit" class="btn btn-primary">${icon("check", 16)}保存个人资料</button>
+            </div>
+          </form>
+        </section>
+      </div>`;
+    } catch (err) {
+      renderViewError(err);
+    }
+  }
+
+  async function onProfileSubmit(event) {
+    event.preventDefault();
+    const form = event.target;
+    const errorBox = $("profile-form-error");
+    showFormError(errorBox, "");
+    const displayInput = $("profile-display-name");
+    const bioInput = $("profile-bio");
+    if (!displayInput) return;
+    const payload = { display_name: displayInput.value.trim() };
+    if (bioInput) payload.bio = bioInput.value;
+    const submit = $("profile-submit");
+    if (submit) setBusy(submit, true, "正在保存…");
+    try {
+      const updated = await api("/api/profile", { method: "PATCH", body: payload });
+      state.profile = updated;
+      state.user = { ...(state.user || {}), ...updated };
+      persistAuth(state.token, state.user);
+      renderUser();
+      toast("个人资料已保存", "success");
+      await loadProfile();
+    } catch (err) {
+      if (!err.handled) showFormError(errorBox, err.message || "保存失败");
+    } finally {
+      if (submit) setBusy(submit, false);
+    }
+  }
+
   function bindEvents() {
     $("tab-login").addEventListener("click", () => switchAuthTab("login"));
     $("tab-register").addEventListener("click", () => switchAuthTab("register"));
@@ -2824,6 +2991,10 @@
     $("register-form").addEventListener("submit", (event) => event.preventDefault());
     $("microsoft-login-btn").addEventListener("click", onMicrosoftLoginClick);
     $("microsoft-register-btn").addEventListener("click", onMicrosoftRegisterClick);
+    $("dev-login-buttons").addEventListener("click", (event) => {
+      const btn = event.target.closest("[data-dev-login]");
+      if (btn) void onDevLoginClick(btn);
+    });
     $("logout-btn").addEventListener("click", () => {
       clearAuth();
       showAuth();
@@ -2840,6 +3011,7 @@
       const target = event.target;
       if (target.name === "source_type") setSourceType(target.value);
       if (target.id === "model-file") updateFileLabel();
+      if (target.id === "model-cover") updateCoverLabel("model-cover", "model-cover-name");
     });
     $("grant-form").addEventListener("submit", onGrantSubmit);
     $("authz-list").addEventListener("click", (event) => {
@@ -2851,6 +3023,7 @@
     $("edit-model-form").addEventListener("submit", onEditModelSubmit);
     $("edit-model-form").addEventListener("change", (event) => {
       if (event.target.name === "edit-source") setEditSourceFields();
+      if (event.target.id === "edit-model-cover") updateCoverLabel("edit-model-cover", "edit-model-cover-name");
     });
     $("edit-user-form").addEventListener("submit", onEditUserSubmit);
     // 动态渲染的 API Key 表单走文档级提交委托
@@ -2865,6 +3038,9 @@
         state.market.sort = $("market-sort").value;
         state.market.page = 1;
         void loadMarket();
+      } else if (event.target && event.target.id === "profile-form") {
+        event.preventDefault();
+        void onProfileSubmit(event);
       }
     });
 
@@ -2932,6 +3108,7 @@
       try {
         const user = await api("/api/auth/me");
         state.user = user;
+        await refreshDevLoginOptions();
         enterApp();
         return;
       } catch (err) {

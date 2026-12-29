@@ -64,9 +64,14 @@ class UserOut(BaseModel):
 
     id: int
     username: str
+    display_name: str | None = None
+    bio: str | None = None
     minecraft_uuid: str | None
     minecraft_name: str | None = None
     minecraft_verified: bool = False
+    minecraft_uuid_suffix: str | None = None
+    # 正版验证标识：minecraft_name · UUID 后 6 位；不随 display_name 修改
+    verified_badge: str | None = None
     role: str
     status: str
     created_at: UtcDateTime
@@ -178,6 +183,10 @@ class ModelOut(BaseModel):
     id: int
     author_id: int
     author_name: str | None = None
+    author_display_name: str | None = None
+    author_minecraft_name: str | None = None
+    author_verified_badge: str | None = None
+    author_bio: str | None = None
     name: str
     description: str = ""
     version: str = "未标注"
@@ -286,6 +295,9 @@ class MarketModelOut(BaseModel):
     description: str
     version: str
     author_name: str
+    author_display_name: str = ""
+    author_verified_badge: str | None = None
+    author_bio: str | None = None
     cover_url: str
     file_size: int
     source_type: str
@@ -476,9 +488,13 @@ class AdminUserAuthorizationOut(BaseModel):
 class AdminUserOut(BaseModel):
     id: int
     username: str
+    display_name: str | None = None
+    bio: str | None = None
     minecraft_uuid: str | None
     minecraft_name: str | None = None
     minecraft_verified: bool = False
+    minecraft_uuid_suffix: str | None = None
+    verified_badge: str | None = None
     role: str
     status: str
     created_at: UtcDateTime
@@ -493,7 +509,36 @@ class AdminUserUpdate(BaseModel):
 
     role: Literal["player", "author", "admin"] | None = None
     status: Literal["active", "disabled"] | None = None
-    minecraft_name: Annotated[str | None, Field(max_length=64)] = None
+    # 只允许修改平台展示昵称；minecraft_name / UUID 由 OAuth 验证更新，不能手填
+    display_name: Annotated[str | None, Field(max_length=64)] = None
+
+
+class ProfileUpdate(BaseModel):
+    """仅当前登录用户可修改自己的 display_name / bio（禁止 UUID / minecraft_name / role）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Annotated[str | None, Field(max_length=64)] = None
+    bio: Annotated[str | None, Field(max_length=1000)] = None
+
+
+class DevLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 接受 admin / author / user 或 TestAdmin / TestAuthor / TestUser（大小写不敏感）
+    account: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class DevLoginAccountOut(BaseModel):
+    key: str
+    label: str
+    role: str
+    username: str
+
+
+class DevLoginOptionsOut(BaseModel):
+    enabled: bool
+    accounts: list[DevLoginAccountOut] = Field(default_factory=list)
 
 
 class ResetPasswordRequest(BaseModel):

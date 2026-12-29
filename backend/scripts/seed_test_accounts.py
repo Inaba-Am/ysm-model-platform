@@ -48,13 +48,14 @@ def main(argv: list[str] | None = None) -> int:
         with session_factory() as db:
             ensure_default_settings(db)
             result = seed_test_accounts(db, settings, reset_passwords=args.reset_passwords)
-        print("本地测试账号种子处理完成（生产环境禁止使用固定测试密码）。")
+        print("本地测试账号种子处理完成（生产环境禁止使用固定测试密码；设置 DEV_TEST_LOGIN_ENABLED=true 后可在登录页用 TestAdmin / TestAuthor / TestUser 按钮登录）。")
         print(f"  新建：{', '.join(result['created']) or '无'}")
         print(f"  重置为测试值：{', '.join(result['updated']) or '无'}")
         print(f"  已存在跳过：{', '.join(result['skipped']) or '无'}")
         for row in public_test_account_rows():
             print(
-                "  {username} / {password} / role={role} / uuid={uuid}".format(
+                "  {label} → {username} / {password} / role={role} / uuid={uuid}".format(
+                    label=row["label"],
                     username=row["username"],
                     password=row["password"],
                     role=row["role"],

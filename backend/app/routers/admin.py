@@ -75,6 +75,7 @@ from ..services.platform_policy import (
     get_model_upload_limit,
     get_version_retention,
 )
+from ..services.profiles import display_name_taken
 from ..services.secret_box import encrypt_secret
 from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
@@ -104,6 +105,7 @@ from ..services.storage_migration import (
     migrate_storage,
 )
 from .models import _to_model_out as _base_model_out
+from ..utils import clean_display_name
 
 logger = logging.getLogger(__name__)
 
@@ -352,9 +354,13 @@ def _admin_user_out(db: DbSession, user: User) -> AdminUserOut:
     return AdminUserOut(
         id=user.id,
         username=user.username,
+        display_name=user.display_name,
+        bio=user.bio,
         minecraft_uuid=user.minecraft_uuid,
         minecraft_name=user.minecraft_name,
         minecraft_verified=user.minecraft_verified,
+        minecraft_uuid_suffix=user.minecraft_uuid_suffix,
+        verified_badge=user.verified_badge,
         role=user.role,
         status=user.status,
         created_at=user.created_at,
@@ -422,16 +428,24 @@ def update_user(
                 status_code=status.HTTP_409_CONFLICT,
                 detail={"code": "last_admin", "message": "不能禁用、降级或删除最后一个管理员"},
             )
+    new_display_name: str | None = None
+    if payload.display_name is not None:
+        try:
+            display_name = clean_display_name(payload.display_name)
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        if display_name_taken(db, display_name, exclude_user_id=user.id):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "display_name_taken", "message": "该显示名称已被占用"},
+            )
+        new_display_name = display_name
     if payload.role is not None:
         user.role = new_role
     if payload.status is not None:
         user.status = new_status
-    if payload.minecraft_name is not None:
-        name = payload.minecraft_name.strip()
-        if not name:
-            user.minecraft_name = None
-        else:
-            user.minecraft_name = name
+    if new_display_name is not None:
+        user.display_name = new_display_name
     db.commit()
     db.refresh(user)
     logger.info("admin updated user user_id=%s operator_id=%s", user.id, admin.id)
@@ -447,6 +461,14 @@ def admin_reset_password(
     settings: AppSettings,
     response: Response,
 ) -> ResetPasswordOut:
+    if not settings.dev_test_login_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={
+                "code": "password_login_disabled",
+                "message": "本地密码登录已停用；生产环境账号只使用 Microsoft OAuth，不需要设置本地密码",
+            },
+        )
     user = db.get(User, user_id)
     if user is None or user.deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已删除")

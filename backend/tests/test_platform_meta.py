@@ -52,6 +52,9 @@ def test_health_openapi_and_required_contract_operations(client):
         "/api/auth/microsoft/login": {"get"},
         "/api/auth/microsoft/callback": {"get"},
         "/api/auth/microsoft/exchange": {"post"},
+        "/api/auth/dev-login/options": {"get"},
+        "/api/auth/dev-login": {"post"},
+        "/api/profile": {"get", "patch"},
         "/api/models": {"get", "post"},
         "/api/models/upload": {"post"},
         "/api/models/mine": {"get"},
@@ -109,6 +112,43 @@ def test_admin_web_assets_are_served_without_external_dependencies(client):
     assert "--accent" in css.text
     assert ".btn-microsoft" in css.text and ".oauth-status" in css.text
     assert ".storage-current" in css.text and "white-space: pre-line" in css.text
+
+
+def test_oauth_profile_and_unified_form_ui_contract(client):
+    html = client.get("/admin/").text
+    js = client.get("/admin/app.js").text
+    css = client.get("/admin/styles.css").text
+
+    # 默认 HTML 中本地用户名 / 密码表单隐藏；只有 DEV_TEST_LOGIN_ENABLED 的 JS 才显示 dev-login-only
+    assert 'id="dev-login-area" class="dev-login-area hidden"' in html
+    assert 'id="login-username"' in html and 'id="login-password"' in html
+    assert 'class="field dev-login-only hidden"' in html
+    assert 'id="login-submit"' in html and 'dev-login-only hidden' in html
+    assert "/api/auth/dev-login/options" in js and "devTestLoginEnabled" in js and "data-dev-login" in js
+    assert "<strong>${esc(account.label)}</strong>" in js
+    assert '<div id="dev-login-buttons" class="dev-login-grid"></div>' in html  # 测试账号按钮由 options 接口动态注入
+
+    # 侧边栏账号管理入口 / 个人资料页面 / 显示名与正版徽标
+    assert 'id: "profile", label: "账号管理"' in js
+    assert 'view === "profile"' in js and 'loadProfile()' in js and '/api/profile' in js
+    assert "verified_badge" in js and "verifiedBadge(" in js and "author_bio" in js
+    assert "minecraft_uuid" in js and "display_name" in js
+    # 不允许通过顶部用户名 / 头像进入账号管理：topbar 没有绑定 click 跳转 profile
+    assert 'user-name").addEventListener' not in js and 'user-avatar").addEventListener' not in js
+
+    # 登记模型文本框 / 自定义封面上传按钮 / 文件选择显示
+    assert 'id="model-cover" class="visually-hidden"' in html
+    assert 'id="model-cover-name" class="file-pick-name">未选择文件' in html
+    assert 'id="edit-model-cover-name"' in html
+    assert "updateCoverLabel" in js and 'target.id === "model-cover"' in js
+    assert ".field textarea { height: auto;" in css
+    assert ".file-pick-name" in css and ".file-pick-btn" in css
+    assert '.field input[type="search"]' in css
+    # 市场搜索区三列布局与单独一行提示，不使用旧 inline-form（旧负边距 panel-lead 会与搜索框重叠）
+    assert 'id="market-search-form" class="market-search-form"' in js
+    assert "inline-form" not in js[js.index("market-search-form"):js.index("market-search-hint") + 500]
+    assert ".market-search-form {" in css and ".market-search-hint {" in css
+    assert ".market-search-form input[type=\"search\"]" in css and "height: 46px" in css
 
 
 def test_card_action_groups_wrap_within_cards_and_are_narrow_screen_safe(client):

@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -44,6 +45,13 @@ class User(Base):
             sqlite_where=text("minecraft_verified_at IS NOT NULL"),
             postgresql_where=text("minecraft_verified_at IS NOT NULL"),
         ),
+        Index(
+            "uq_users_display_name_active",
+            "display_name",
+            unique=True,
+            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -59,12 +67,36 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # 管理员软删除账号：行保留用于审计与已发生通知，但登录与令牌校验均拒绝
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 平台展示昵称：默认取 OAuth 返回的 minecraft_name；用户可在账号管理修改（唯一、保留词/非法字符校验）
+    display_name: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    # 作者自我介绍；仅作者 / 管理员可编辑，普通玩家为 NULL
+    bio: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     models: Mapped[list["Model"]] = relationship(back_populates="author")
 
     @property
     def minecraft_verified(self) -> bool:
         return self.minecraft_verified_at is not None
+
+    @property
+    def minecraft_uuid_suffix(self) -> str | None:
+        if not self.minecraft_verified or not self.minecraft_uuid:
+            return None
+        return self.minecraft_uuid.replace("-", "")[-6:]
+
+    @property
+    def verified_badge(self) -> str | None:
+        """正版验证标识：Minecraft 正版名 + UUID 后 6 位，不随 display_name 修改。"""
+
+        if not self.minecraft_verified or not self.minecraft_uuid:
+            return None
+        return f"{self.minecraft_name or self.username} · {self.minecraft_uuid_suffix}"
+
+
+@event.listens_for(User, "before_insert")
+def _ensure_user_display_name(_mapper, _connection, target: User) -> None:
+    if not target.display_name:
+        target.display_name = target.minecraft_name or target.username
 
 
 class Model(Base):

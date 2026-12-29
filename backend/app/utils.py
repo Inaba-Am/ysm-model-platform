@@ -7,6 +7,39 @@ import uuid
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _USERNAME_RE = re.compile(r"^[a-z0-9_.-]{3,32}$")
+_DISPLAY_NAME_RE = re.compile(r"^[A-Za-z0-9_\u4e00-\u9fff.\-· ]{2,32}$")
+_DISPLAY_NAME_RESERVED = frozenset(
+    {
+        "admin",
+        "administrator",
+        "root",
+        "system",
+        "official",
+        "moderator",
+        "mod",
+        "support",
+        "staff",
+        "gm",
+        "yes",
+        "客服",
+        "管理员",
+        "官方",
+        "官方人员",
+        "官方团队",
+        "系统",
+        "系统管理员",
+    }
+)
+_DISPLAY_NAME_SENSITIVE_PARTS = (
+    "管理员",
+    "官方",
+    "客服",
+    "系统",
+    "admin",
+    "official",
+    "moderator",
+    "support",
+)
 
 
 def normalize_minecraft_uuid(value: str) -> str:
@@ -82,6 +115,42 @@ def normalize_sha256(value: str) -> str:
     if not isinstance(value, str) or not _SHA256_RE.fullmatch(value.strip()):
         raise ValueError("sha256_hash 必须是 64 位十六进制字符串")
     return value.strip().lower()
+
+
+def clean_display_name(value: str) -> str:
+    """平台别名：2-32 字符，仅字母 / 数字 / 中文 / `_ . - ·` / 空格；拒绝保留词与敏感冒用词。"""
+
+    if not isinstance(value, str):
+        raise ValueError("显示名称必须是字符串")
+    raw = value.strip()
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("显示名称不能包含换行、制表符等控制字符")
+    name = re.sub(r" +", " ", raw)
+    if not (2 <= len(name) <= 32):
+        raise ValueError("显示名称长度需为 2-32 个字符")
+    if not _DISPLAY_NAME_RE.fullmatch(name):
+        raise ValueError("显示名称只能包含中英文、数字、空格以及 _ . - ·，不能包含特殊符号或控制字符")
+    folded = name.casefold()
+    if folded in _DISPLAY_NAME_RESERVED or any(part in folded for part in _DISPLAY_NAME_SENSITIVE_PARTS):
+        raise ValueError("显示名称包含保留词或敏感冒用词，请换一个")
+    return name
+
+
+def clean_bio(value: str | None) -> str | None:
+    """作者简介：可空，最多 1000 字符，允许换行 / 制表符。"""
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("简介必须是字符串")
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > 1000:
+        raise ValueError("作者简介不能超过 1000 个字符")
+    if any((ord(ch) < 32 and ch not in "\n\r\t") or ord(ch) == 127 for ch in text):
+        raise ValueError("作者简介不能包含控制字符")
+    return text
 
 
 def is_valid_http_url(value: str) -> bool:

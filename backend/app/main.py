@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from . import __version__
 from .config import Settings, load_settings
 from .database import build_engine, build_session_factory, init_database
-from .routers import admin, auth, market, microsoft_oauth, models, notifications, users
+from .routers import admin, auth, market, microsoft_oauth, models, notifications, profile, users
 from .security import make_dummy_hash
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import StorageConfigError, ensure_storage_layout, get_storage_config
@@ -120,6 +120,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(auth.router)
     app.include_router(microsoft_oauth.router)
+    app.include_router(profile.router)
     app.include_router(models.router)
     app.include_router(market.router)
     app.include_router(notifications.router)

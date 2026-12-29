@@ -83,6 +83,34 @@ def init_database(engine: Engine) -> None:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN minecraft_verified_at {timestamp_type}"))
             if "deleted_at" not in columns:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN deleted_at {timestamp_type}"))
+            if "display_name" not in columns:
+                conn.execute(text("ALTER TABLE users ADD COLUMN display_name VARCHAR(64)"))
+            if "bio" not in columns:
+                conn.execute(text("ALTER TABLE users ADD COLUMN bio TEXT"))
+            conn.execute(
+                text(
+                    "UPDATE users SET display_name = COALESCE(NULLIF(TRIM(minecraft_name), ''), username) "
+                    "WHERE display_name IS NULL OR TRIM(display_name) = ''"
+                )
+            )
+            # 老库可能有多账号同名（例如同一 minecraft_name）；创建唯一索引前给活跃账号追加 id 后缀消歧
+            used_display_names: set[str] = set()
+            rows = conn.execute(
+                text("SELECT id, display_name FROM users WHERE deleted_at IS NULL ORDER BY id")
+            ).all()
+            for user_id, raw_display_name in rows:
+                candidate = (raw_display_name or "").strip() or f"user_{user_id}"
+                folded = candidate.casefold()
+                if folded in used_display_names:
+                    tail = f"_{user_id}"
+                    candidate = candidate[: 64 - len(tail)] + tail
+                    while candidate.casefold() in used_display_names:
+                        candidate = candidate[:60] + f"_{user_id}_{len(used_display_names)}"
+                    conn.execute(
+                        text("UPDATE users SET display_name = :name WHERE id = :id"),
+                        {"name": candidate, "id": user_id},
+                    )
+                used_display_names.add(candidate.casefold())
 
         if "models" in columns_by_table:
             columns = columns_by_table["models"]
@@ -141,6 +169,12 @@ def init_database(engine: Engine) -> None:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_models_is_public ON models (is_public)"))
             conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_authorizations_status ON authorizations (status)")
+            )
+            conn.execute(
+                text(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_display_name_active "
+                    "ON users (display_name) WHERE deleted_at IS NULL"
+                )
             )
             # 为已有模型补一条当前版本快照（已有 version 行的模型跳过）
             conn.execute(

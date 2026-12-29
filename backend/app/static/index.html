@@ -47,18 +47,23 @@
           <button type="button" id="tab-register" class="auth-tab" role="tab" aria-selected="false">注册账号</button>
         </div>
         <div id="auth-notice" class="inline-notice hidden" role="status"></div>
+        <div id="dev-login-area" class="dev-login-area hidden">
+          <div class="auth-divider"><span>开发测试登录 · 仅 DEV_TEST_LOGIN_ENABLED=true</span></div>
+          <div id="dev-login-buttons" class="dev-login-grid"></div>
+          <p class="oauth-note">仅供本地 / 自动化测试：TestAdmin / TestAuthor / TestUser 模拟管理员、作者与玩家。生产环境必须保持 DEV_TEST_LOGIN_ENABLED=false。</p>
+        </div>
 
         <form id="login-form" class="auth-form" autocomplete="on">
-          <div class="field">
+          <div class="field dev-login-only hidden">
             <label for="login-username">用户名</label>
             <input id="login-username" name="username" type="text" autocomplete="username" placeholder="输入用户名" maxlength="64" required>
           </div>
-          <div class="field">
+          <div class="field dev-login-only hidden">
             <label for="login-password">密码</label>
             <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="输入密码" maxlength="256" required>
           </div>
-          <button type="submit" id="login-submit" class="btn btn-primary btn-block btn-lg">登录后台</button>
-          <div class="auth-divider"><span>或</span></div>
+          <button type="submit" id="login-submit" class="btn btn-primary btn-block btn-lg dev-login-only hidden">登录后台</button>
+          <div class="auth-divider dev-login-only hidden"><span>或</span></div>
           <div id="oauth-login-area" class="oauth-area hidden">
             <button type="button" id="microsoft-login-btn" class="btn btn-microsoft btn-block btn-lg">
               <svg viewBox="0 0 21 21" width="17" height="17" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
@@ -97,7 +102,7 @@
             <li>Microsoft 账号授权</li><li>Xbox Live</li><li>XSTS</li><li>Minecraft 正版档案</li>
           </ol>
         </form>
-        <p class="auth-footnote">管理员账号由运维通过命令行创建；玩家与作者使用 Microsoft 账号登录 / 注册。</p>
+        <p class="auth-footnote">生产环境仅支持 Microsoft OAuth 登录 / 注册；首次验证自动建号并绑定正版 UUID。初始化管理员请配置 BOOTSTRAP_ADMIN_MINECRAFT_UUID。开发测试可显式设置 DEV_TEST_LOGIN_ENABLED=true 启用 TestAdmin / TestAuthor / TestUser。</p>
       </div>
       <p class="auth-copyright">YES Model Platform · 阶段一仅包含后端、数据库、API 与 Web 后台</p>
     </div>
@@ -214,7 +219,11 @@
 
         <div class="field">
           <label for="model-cover">封面图片（可选，单张）</label>
-          <input type="file" id="model-cover" accept=".jpg,.jpeg,.png,.webp,image/png,image/jpeg,image/webp">
+          <div class="file-pick-row">
+            <input type="file" id="model-cover" class="visually-hidden" accept=".jpg,.jpeg,.png,.webp,image/png,image/jpeg,image/webp">
+            <label for="model-cover" class="btn btn-ghost file-pick-btn">选择封面图片</label>
+            <span id="model-cover-name" class="file-pick-name">未选择文件</span>
+          </div>
           <p class="field-hint">仅 jpg / png / webp，检查文件头；默认最大 5MB，单独保存到 covers/ 目录。无图使用占位图。</p>
         </div>
 
@@ -334,7 +343,11 @@
         </div>
         <div class="field">
           <label for="edit-model-cover">更新封面（可选，单张 jpg / png / webp）</label>
-          <input type="file" id="edit-model-cover" accept=".jpg,.jpeg,.png,.webp,image/png,image/jpeg,image/webp">
+          <div class="file-pick-row">
+            <input type="file" id="edit-model-cover" class="visually-hidden" accept=".jpg,.jpeg,.png,.webp,image/png,image/jpeg,image/webp">
+            <label for="edit-model-cover" class="btn btn-ghost file-pick-btn">选择封面图片</label>
+            <span id="edit-model-cover-name" class="file-pick-name">未选择文件</span>
+          </div>
           <label class="oauth-clear"><input type="checkbox" id="edit-model-remove-cover"> 移除当前封面（恢复占位图）</label>
         </div>
         <div class="modal-actions">
@@ -377,8 +390,12 @@
           <input id="edit-user-username" type="text" readonly>
         </div>
         <div class="field">
-          <label for="edit-user-mcname">Minecraft 玩家名</label>
-          <input id="edit-user-mcname" type="text" maxlength="64" autocomplete="off">
+          <label for="edit-user-displayname">平台显示名称 display_name</label>
+          <input id="edit-user-displayname" type="text" maxlength="32" autocomplete="off" placeholder="2-32 个字符，用户可自行修改">
+        </div>
+        <div class="field">
+          <label>正版验证身份（不可修改）</label>
+          <div id="edit-user-identity" class="readonly-box"></div>
         </div>
         <div class="field-row">
           <div class="field">

@@ -103,6 +103,7 @@ def test_seed_test_accounts_setting_runs_on_startup(workdir):
         storage_base_dir=workdir,
         max_upload_bytes=64 * 1024,
         seed_test_accounts=True,
+        dev_test_login_enabled=True,
         cleanup_background_enabled=False,
     )
     app = create_app(settings)

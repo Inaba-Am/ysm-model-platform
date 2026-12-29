@@ -57,6 +57,7 @@ def test_health_openapi_and_required_contract_operations(client):
         "/api/profile": {"get", "patch"},
         "/api/authors/{author_id}": {"get"},
         "/api/models/mine/cards": {"get"},
+        "/api/avatars/{user_id}": {"get"},
         "/api/models": {"get", "post"},
         "/api/models/upload": {"post"},
         "/api/models/mine": {"get"},
@@ -162,6 +163,33 @@ def test_oauth_profile_and_unified_form_ui_contract(client):
     assert "function publicAuthorIdFromPath" in js and "/api/authors/" in js and 'id="public-view-root"' in html
     assert "data-public-model" in js and "showPublicModelDetail" in js and "publicModelCardHtml" in js
     assert ".author-link" in css and ".public-author-bio" in css and ".public-model-card" in css
+
+
+def test_manual_uuid_author_player_claim_and_avatar_frontend_contract(client):
+    html = client.get("/admin/").text
+    js = client.get("/admin/app.js").text
+    css = client.get("/admin/styles.css").text
+    # 手动 UUID 授权入口明确，不出现任何商业化页面文案 / 表单
+    assert "手动填写 Minecraft UUID 授权" in html and 'id="grant-submit"' in html and "手动授权" in html
+    for forbidden in ("购买", "支付", "订单", "价格", "抽成", "下单", "checkout", "pricing"):
+        assert forbidden.lower() not in html.lower(), forbidden
+    # 作者侧栏同时两组菜单；玩家中心 / 作者工作台成员正确
+    assert 'group: "玩家中心"' in js and 'group: "作者工作台"' in js
+    assert 'id: "my", label: "我的授权"' in js and 'id: "models", label: "我的模型"' in js
+    assert 'groups.map((group) => `<div class="nav-label">' in js
+    # 领取按钮状态：已领取 disabled；后端 is_authorized 字段驱动
+    assert "item.is_authorized" in js and "已领取" in js and 'disabled>${icon("check", 16)}已领取</button>' in js
+    assert "item.is_authorized ? '<span class=\"badge is-success\">已领取</span>'" in js
+    # 手动授权列表：来源 / 平台账号绑定是 / 否
+    assert 'a.source === "self_claim" ? "自助领取" : "手动 UUID 授权"' in js
+    assert "已绑定平台账号：" in js and "a.is_linked_user" in js
+    # 正版头像：代理 URL + 加载失败捕获回退字母
+    assert "avatar_url" in js and "function avatarInnerHtml" in js
+    assert "data-avatar-img" in js and "data-avatar-wrap" in js and "avatar-letter" in js
+    assert 'matches("img[data-avatar-img]")' in js and 'addEventListener("error"' in js
+    assert "avatarHtml(u, \"avatar-sm\")" in js and "avatarHtml(a, \"avatar-sm\")" in js
+    assert 'avatarInnerHtml(profile.avatar_url' in js and 'avatarInnerHtml(author.avatar_url' in js
+    assert ".avatar-img" in css and ".avatar-letter" in css and ".table-user" in css
 
 
 def test_card_action_groups_wrap_within_cards_and_are_narrow_screen_safe(client):

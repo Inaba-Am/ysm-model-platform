@@ -226,3 +226,14 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 6. **公开作者资料页**：应显示 display_name、正版验证标识（minecraft_name · UUID 后 6 位，如 `正版验证 TestAuthor · 222222`）、作者 bio；展示该作者的公开模型卡片（封面 / 名称 / 版本 / 大小 / 更新时间）；无公开模型显示空状态；页面不应出现完整 UUID、登录名、邮箱、密码哈希、下载地址、私有模型名。
 7. **点击模型卡片**：公开作者页模型卡片可点击进入公开模型详情（显示作者链接 / bio / 模型字段；无下载地址 / SHA-256），返回按钮回到作者资料页。
 8. **隐私 / 状态**：用 API 检查 `GET /api/authors/{id}` 只返回 `is_public=true` 且 `status=active` 的模型；作者禁用 / 软删除 / 待审批 / 普通玩家 / 不存在均 404 或不可用，不泄露敏感信息。作者修改 display_name / bio 后，作者资料页、市场卡片 / 详情、模型管理作者字段、授权卡片同步显示新值；验证标识不变。
+
+
+## 14. 手动 UUID 授权 / 作者玩家功能 / 领取状态 / 正版头像手工验收
+
+1. **作者手动 UUID 授权**：本地 `DEV_TEST_LOGIN_ENABLED=true` 点 TestAuthor 登录 → 模型「授权管理」→ 应看到“手动填写 Minecraft UUID 授权”与“手动授权”按钮。输入一个不存在的合法 UUID（标准 36 位带连字符，或 32 位无连字符 / 大写）→ 授权列表出现规范化后的 UUID，显示“来源：手动 UUID 授权”“已绑定平台账号：否”。对同一 UUID 再提交应提示已授权，列表仍只有一行。非法 UUID 应被拒绝。
+2. **未注册 UUID 可被 lookup 查到**：管理员创建 API Key 后 `GET /api/users/lookup/{UUID}` 带 `X-API-Key` 应返回该模型；平台用户表没有该 UUID 也不影响。撤销授权（立即 / 7 天缓冲）沿用现有带二次确认流程；缓冲期内 lookup 仍可查到，取消撤销恢复 active。
+3. **作者玩家功能**：TestAuthor 登录后侧栏应同时有“玩家中心”（模型市场 / 我的授权 / 消息通知）与“作者工作台”（我的模型 / 账号管理）两组；作者点「模型市场」→ 打开公开模型详情 → 点“自助领取授权”后应可在「我的授权」看到并下载该模型。普通玩家令牌请求 `/api/models` 等作者接口仍 403。
+4. **领取按钮状态**：未领取用户的市场详情显示可点击“自助领取授权”；点击领取后，按钮应变为 disabled 的“已领取”，市场卡片出现“已领取”徽标；刷新 / 重新进入详情仍为“已领取”。已授权用户再次调用领取接口返回 200 + `already_authorized:true`，不新增授权行；缓冲待撤销期间按钮仍为“已领取”，claim 不取消撤销计划。匿名或未验证用户 `is_authorized=false`。
+5. **正版头像**：TestAuthor 登录后顶部账号头像应加载正版头像图片（来源 `/api/avatars/{id}`，而不是字母）；账号管理、公开作者资料页、管理员用户 / 作者列表也应显示头像。把 `AVATAR_PRIMARY_URL_TEMPLATE` / `AVATAR_FALLBACK_URL_TEMPLATE` 配成不可用地址并重启后，头像加载失败应回退到字母占位，页面无 JS 异常 / console.error。默认模板为 Minotar 主 + Crafatar 回退（见 backend/.env.example）。
+6. **无商业化功能**：授权管理只有手动 UUID 授权与撤销，不存在购买 / 订单 / 支付 / 价格 / 抽成按钮或接口；OpenAPI 不出现 order / payment / purchase / price / checkout 等路径。
+7. 检查地址：<http://127.0.0.1:8000/admin/>（本地 `.env` 已开 DEV_TEST_LOGIN_ENABLED=true）；接口文档 <http://127.0.0.1:8000/docs>。

@@ -106,6 +106,16 @@
     if (!badge) return "";
     return `<span class="verified-badge" title="正版验证标识 = Minecraft 正版名 · UUID 后 6 位，不随 display_name 改变">${icon("shield", 12)}正版验证 ${esc(badge)}</span>`;
   }
+  function avatarInnerHtml(avatarUrl, name) {
+    const letter = esc(String(name || "?").trim().slice(0, 1).toUpperCase() || "?");
+    if (!avatarUrl) return `<span class="avatar-letter">${letter}</span>`;
+    // 图片请求失败时由全局 capture error 监听移除 img 并显示字母占位，不抛 JS 错误
+    return `<img class="avatar-img" src="${esc(avatarUrl)}" alt="" loading="lazy" decoding="async" data-avatar-img><span class="avatar-letter hidden">${letter}</span>`;
+  }
+  function avatarHtml(user, extraClass = "") {
+    const name = displayName(user);
+    return `<span class="avatar ${extraClass}" data-avatar-wrap aria-hidden="true">${avatarInnerHtml(user && user.avatar_url, name)}</span>`;
+  }
   function statusBadge(status) {
     return status === "active"
       ? '<span class="badge is-success"><span class="badge-dot"></span>已通过</span>'
@@ -686,7 +696,9 @@
     $("user-name").textContent = displayName(user);
     $("user-role").textContent = ROLE_LABELS[user.role] || user.role;
     $("user-role").className = `role-tag role-${user.role}`;
-    $("user-avatar").textContent = (displayName(user) || "?").slice(0, 1).toUpperCase();
+    $("user-avatar").setAttribute("data-avatar-wrap", "");
+    $("user-avatar").setAttribute("aria-hidden", "true");
+    $("user-avatar").innerHTML = avatarInnerHtml(user.avatar_url, displayName(user));
   }
 
   async function onDevLoginClick(button) {
@@ -768,42 +780,52 @@
     const role = state.user ? state.user.role : "player";
     if (role === "admin") {
       return [
-        { id: "models", label: "模型管理", iconName: "cube" },
-        { id: "market", label: "公开市场", iconName: "spark" },
-        { id: "authors", label: "作者管理", iconName: "userCheck", badge: true },
-        { id: "users", label: "用户管理", iconName: "user" },
-        { id: "queues", label: "删除 / 撤销队列", iconName: "clock" },
-        { id: "adminnotes", label: "通知记录", iconName: "inbox" },
-        { id: "apikeys", label: "API Key", iconName: "key" },
-        { id: "settings", label: "系统设置", iconName: "sliders" },
-        { id: "profile", label: "账号管理", iconName: "user" },
+        { id: "models", label: "模型管理", iconName: "cube", group: "管理后台" },
+        { id: "market", label: "公开市场", iconName: "spark", group: "管理后台" },
+        { id: "authors", label: "作者管理", iconName: "userCheck", badge: true, group: "管理后台" },
+        { id: "users", label: "用户管理", iconName: "user", group: "管理后台" },
+        { id: "queues", label: "删除 / 撤销队列", iconName: "clock", group: "管理后台" },
+        { id: "adminnotes", label: "通知记录", iconName: "inbox", group: "管理后台" },
+        { id: "apikeys", label: "API Key", iconName: "key", group: "管理后台" },
+        { id: "settings", label: "系统设置", iconName: "sliders", group: "管理后台" },
+        { id: "profile", label: "账号管理", iconName: "user", group: "管理后台" },
       ];
     }
     if (role === "author") {
+      // 作者同时拥有完整玩家功能：玩家中心 + 作者工作台两组菜单
       return [
-        { id: "market", label: "模型市场", iconName: "spark" },
-        { id: "models", label: "我的模型", iconName: "cube" },
-        { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread" },
-        { id: "profile", label: "账号管理", iconName: "user" },
+        { id: "market", label: "模型市场", iconName: "spark", group: "玩家中心" },
+        { id: "my", label: "我的授权", iconName: "shield", group: "玩家中心" },
+        { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread", group: "玩家中心" },
+        { id: "models", label: "我的模型", iconName: "cube", group: "作者工作台" },
+        { id: "profile", label: "账号管理", iconName: "user", group: "作者工作台" },
       ];
     }
     return [
-      { id: "market", label: "模型市场", iconName: "spark" },
-      { id: "my", label: "我的授权", iconName: "shield" },
-      { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread" },
-      { id: "profile", label: "账号管理", iconName: "user" },
+      { id: "market", label: "模型市场", iconName: "spark", group: "玩家中心" },
+      { id: "my", label: "我的授权", iconName: "shield", group: "玩家中心" },
+      { id: "notifications", label: "消息通知", iconName: "inbox", badge: "unread", group: "玩家中心" },
+      { id: "profile", label: "账号管理", iconName: "user", group: "玩家中心" },
     ];
   }
 
   function buildNav() {
     const items = navItems();
-    const role = state.user ? state.user.role : "player";
-    const groupLabel = role === "admin" ? "管理后台" : role === "author" ? "作者工作台" : "玩家中心";
-    $("nav").innerHTML = `<div class="nav-label">${groupLabel}</div>` + items.map((item) => {
+    const groups = [];
+    for (const item of items) {
+      const groupName = item.group || "菜单";
+      let group = groups.find((entry) => entry.label === groupName);
+      if (!group) {
+        group = { label: groupName, items: [] };
+        groups.push(group);
+      }
+      group.items.push(item);
+    }
+    $("nav").innerHTML = groups.map((group) => `<div class="nav-label">${esc(group.label)}</div>` + group.items.map((item) => {
       const badgeCount = item.badge === "unread" ? state.unreadCount : state.pendingCount;
       const badge = item.badge ? `<span class="nav-badge${badgeCount > 0 ? "" : " hidden"}">${badgeCount}</span>` : "";
       return `<button type="button" class="nav-item${state.view === item.id ? " is-active" : ""}" data-view="${item.id}">${icon(item.iconName, 18)}<span>${item.label}</span>${badge}</button>`;
-    }).join("");
+    }).join("")).join("");
   }
   function setPendingBadge(count) {
     state.pendingCount = count;
@@ -1190,7 +1212,7 @@
     const auths = state.activeAuths;
     $("authz-count").textContent = String(auths.length);
     if (!auths.length) {
-      $("authz-list").innerHTML = `<div class="empty-inline">尚未授权任何玩家。在上方输入正版 Minecraft UUID 即可授予访问权限。</div>`;
+      $("authz-list").innerHTML = `<div class="empty-inline">尚未授权任何玩家。可在上方手动填写 Minecraft UUID 授予访问权限（不要求已注册平台账号）。</div>`;
       return;
     }
     $("authz-list").innerHTML = auths.map((a) => `<div class="auth-row">
@@ -1199,7 +1221,8 @@
         <code class="auth-row-uuid">${esc(a.player_uuid)}</code>
         <div class="auth-row-sub">
           ${authorizationStatusBadge(a.status)}
-          ${a.user_id ? `<span class="linked">已关联注册账号 #${esc(a.user_id)}</span>` : `<span class="unlinked">未关联已注册账号，玩家注册后按 UUID 自动匹配</span>`}
+          <span class="badge">来源：${a.source === "self_claim" ? "自助领取" : "手动 UUID 授权"}</span>
+          <span class="${a.is_linked_user ? "linked" : "unlinked"}">已绑定平台账号：${a.is_linked_user ? "是" : "否"}</span>
           <span class="sep"></span><span>授权于 ${esc(fmtDate(a.created_at))}</span>
           ${a.revoke_after ? `<span class="sep"></span><span>计划撤销于 ${esc(fmtDate(a.revoke_after))}</span>` : ""}
         </div>
@@ -1615,7 +1638,7 @@
     const params = new URLSearchParams({ page: String(m.page || 1), page_size: "12", sort: m.sort || "updated" });
     if (m.q) params.set("q", m.q);
     try {
-      const data = await api(`/api/market/models?${params.toString()}`, { auth: false });
+      const data = await api(`/api/market/models?${params.toString()}`);
       if (state.view !== "market") return;
       state.market = { items: data.items, total: data.total, page: data.page, pages: data.pages, q: m.q, sort: m.sort || "updated" };
       renderMarket();
@@ -1627,7 +1650,7 @@
     return `<article class="market-card" data-action="market-detail" data-id="${esc(item.id)}">
       <div class="market-cover-wrap"><img class="market-cover" alt="" src="${esc(item.cover_url)}" loading="lazy"></div>
       <div class="market-card-body">
-        <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
+        <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span>${item.is_authorized ? '<span class="badge is-success">已领取</span>' : ""}</div>
         <h3>${esc(item.name)}</h3>
         <p class="market-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
         <p class="market-desc">${esc(item.description || "暂无简介")}</p>
@@ -1663,7 +1686,7 @@
     renderViewLoading("正在加载模型详情…");
     window.scrollTo(0, 0);
     try {
-      const item = await api(`/api/market/models/${id}`, { auth: false });
+      const item = await api(`/api/market/models/${id}`);
       state.marketDetail = item;
       renderMarketDetail();
     } catch (err) {
@@ -1693,9 +1716,11 @@
             <div><dt>更新日期</dt><dd>${esc(fmtDate(item.updated_at))}</dd></div>
             <div class="wide"><dt>下载与校验信息</dt><dd>授权后可查看外链地址 / 下载地址与 SHA-256</dd></div>
           </dl>
-          ${verified
-            ? `<button type="button" class="btn btn-primary btn-lg" data-action="claim-model" data-id="${esc(item.id)}">${icon("shield", 16)}自助领取授权</button><p class="field-hint">领取后将直接授权给当前已验证的 Minecraft UUID：<code>${esc(state.user.minecraft_uuid || "")}</code>，无需作者审批。</p>`
-            : `<div class="oauth-status is-warning">${icon("alert", 17)}<div><strong>当前账号尚未验证正版 Minecraft UUID</strong><p>请使用 Microsoft 账号登录 / 注册并完成验证后，再回到市场领取公开模型。</p></div></div>`}
+          ${item.is_authorized
+            ? `<button type="button" class="btn btn-primary btn-lg" disabled>${icon("check", 16)}已领取</button><p class="field-hint">你已拥有该模型的有效授权，可在「我的授权」中查看与下载。</p>`
+            : verified
+              ? `<button type="button" class="btn btn-primary btn-lg" data-action="claim-model" data-id="${esc(item.id)}">${icon("shield", 16)}自助领取授权</button><p class="field-hint">领取后将直接授权给当前已验证的 Minecraft UUID：<code>${esc(state.user.minecraft_uuid || "")}</code>，无需作者审批。</p>`
+              : `<div class="oauth-status is-warning">${icon("alert", 17)}<div><strong>当前账号尚未验证正版 Minecraft UUID</strong><p>请使用 Microsoft 账号登录 / 注册并完成验证后，再回到市场领取公开模型。</p></div></div>`}
         </div>
       </div>
     </div>`;
@@ -1815,7 +1840,7 @@
         : '<span class="cell-sub">无</span>';
       const active = u.status === "active";
       return `<tr>
-        <td><span class="cell-main">${esc(displayName(u))}</span><span class="cell-sub">@${esc(u.username)} · #${esc(u.id)} · ${esc(ROLE_LABELS[u.role] || u.role)}</span><span class="cell-sub">Minecraft 正版名：${esc(u.minecraft_name || "—（未验证）")}</span></td>
+        <td><div class="table-user">${avatarHtml(u, "avatar-sm")}<div><span class="cell-main">${esc(displayName(u))}</span><span class="cell-sub">@${esc(u.username)} · #${esc(u.id)} · ${esc(ROLE_LABELS[u.role] || u.role)}</span><span class="cell-sub">Minecraft 正版名：${esc(u.minecraft_name || "—（未验证）")}</span></div></div></td>
         <td><code class="mono-text">${esc(u.minecraft_uuid || "—")}</code></td>
         <td>${verifyBadge(u)}</td>
         <td>${authHtml}${u.model_count ? `<span class="cell-sub">名下模型 ${esc(u.model_count)} 个</span>` : ""}</td>
@@ -2154,7 +2179,7 @@
     const disabled = authors.filter((a) => a.status === "disabled");
     const requests = pending.map((a) => `<div class="author-request">
       <div class="request-main">
-        <div class="avatar" aria-hidden="true">${esc((displayName(a) || "?").slice(0, 1).toUpperCase())}</div>
+        ${avatarHtml(a)}
         <div class="request-info">
           <p class="request-name">${esc(displayName(a))} <span class="badge">#${esc(a.id)}</span> ${verifiedBadge(a.verified_badge)}</p>
           <div class="request-meta"><span>Minecraft 正版名</span><code>${esc(a.minecraft_name || "未验证")}</code><span>UUID</span><code>${esc(a.minecraft_uuid || "未填写")}</code><span>申请于 ${esc(fmtDate(a.created_at))}</span></div>
@@ -2168,7 +2193,7 @@
     const table = authors.length ? `<div class="table-wrap"><table class="data-table">
       <thead><tr><th>作者</th><th>Minecraft UUID</th><th>正版验证</th><th>状态</th><th>已上传模型</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
       <tbody>${authors.map((a) => `<tr>
-        <td><span class="cell-main">${a.status === "active" ? `<a class="author-link" href="/authors/${encodeURIComponent(a.id)}" title="查看作者公开资料">${esc(displayName(a))}</a>` : esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span><span class="cell-sub">Minecraft 正版名：${esc(a.minecraft_name || "—（未验证）")}</span></td>
+        <td><div class="table-user">${avatarHtml(a, "avatar-sm")}<div><span class="cell-main">${a.status === "active" ? `<a class="author-link" href="/authors/${encodeURIComponent(a.id)}" title="查看作者公开资料">${esc(displayName(a))}</a>` : esc(displayName(a))}</span><span class="cell-sub">@${esc(a.username)} · ID #${esc(a.id)}</span><span class="cell-sub">Minecraft 正版名：${esc(a.minecraft_name || "—（未验证）")}</span></div></div></td>
         <td><code class="mono-text">${esc(a.minecraft_uuid || "—")}</code></td>
         <td>${a.minecraft_verified ? (verifiedBadge(a.verified_badge) || '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>') : '<span class="badge is-pending">未验证</span>'}</td>
         <td>${a.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : a.status === "pending" ? '<span class="badge is-pending"><span class="badge-dot"></span>待审批</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>'}</td>
@@ -2865,7 +2890,7 @@
       $("view-root").innerHTML = `<div class="view view-enter profile-grid">
         <section class="panel profile-card">
           <div class="profile-head">
-            <div class="profile-avatar">${esc((displayName(profile) || "?").slice(0, 1).toUpperCase())}</div>
+          <div class="profile-avatar" data-avatar-wrap aria-hidden="true">${avatarInnerHtml(profile.avatar_url, displayName(profile))}</div>
             <div class="profile-title">
               <h2>${esc(displayName(profile))}</h2>
               <p>${esc(profile.username)} · ${esc(roleLabel)}</p>
@@ -2979,7 +3004,7 @@
       <div class="detail-top-actions"><a class="btn btn-sm btn-ghost" href="/admin/">${icon("spark", 14)}返回模型市场 / 登录</a></div>
       <section class="panel public-author-head">
         <div class="profile-head">
-          <div class="profile-avatar" aria-hidden="true">${esc((author.display_name || "?").slice(0, 1).toUpperCase())}</div>
+          <div class="profile-avatar" data-avatar-wrap aria-hidden="true">${avatarInnerHtml(author.avatar_url, author.display_name)}</div>
           <div class="profile-title">
             <p class="eyebrow">作者资料</p>
             <h2>${esc(author.display_name || "未知作者")}</h2>
@@ -3043,6 +3068,16 @@
   }
 
   function bindEvents() {
+    // 正版头像加载失败（第三方服务不可用 / 404）→ 回退到现有字母占位头像，不产生 JS 错误
+    document.addEventListener("error", (event) => {
+      const img = event.target && event.target.matches && event.target.matches("img[data-avatar-img]") ? event.target : null;
+      if (!img) return;
+      const wrap = img.closest("[data-avatar-wrap]");
+      if (!wrap) return;
+      img.remove();
+      const letter = wrap.querySelector(".avatar-letter");
+      if (letter) letter.classList.remove("hidden");
+    }, true);
     $("microsoft-login-btn").addEventListener("click", onMicrosoftLoginClick);
     $("dev-login-buttons").addEventListener("click", (event) => {
       const btn = event.target.closest("[data-dev-login]");

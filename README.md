@@ -19,6 +19,10 @@
 | 密码登录 / DEV_TEST_LOGIN | ✅ | **默认 false / 生产强制 Microsoft OAuth**：本地密码登录、账号注册、管理员重置密码入口全部停用（403）；登录页严格条件渲染：生产只显示 Microsoft OAuth 入口，`DEV_TEST_LOGIN_ENABLED=true` 时只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + “仅本地 / 自动化测试”说明，**两种模式都不显示通用用户名 / 密码表单与登录 / 注册账号 tab**（开发模式接口仍兼容旧自动化测试，但 UI 不提供密码表单）。历史 `password_hash` 字段保留不破坏数据 |
 | 账号资料 / 正版标识 | ✅ | `display_name` 可改（唯一、长度、保留词 / 敏感冒用词 / 非法字符校验），`bio` 作者可编辑；`minecraft_uuid` / `minecraft_name` / 角色不可自行修改；展示 `正版验证 minecraft_name · UUID 后 6 位`；侧边栏「账号管理」个人资料页；`BOOTSTRAP_ADMIN_MINECRAFT_UUID` OAuth 初始化管理员 |
 | 作者公开资料页 | ✅ | 新增 `GET /api/authors/{id}` + 前端路由 `/authors/{id}`：display_name、正版验证标识（minecraft_name · UUID 后 6 位）、bio、公开模型卡片；只展示 `is_public=true AND status=active` 模型；禁用 / 删除 / 待审批 / 非作者 404；不返回完整 UUID、登录名、下载地址、哈希、私有模型；模型管理卡片 / 市场卡片 / 详情 / 我的授权 / 作者资料页作者名均可点击跳转（hover 反馈） |
+| 手动 UUID 授权 / 来源 | ✅ | 作者授权管理明确提供“手动填写 Minecraft UUID 授权”：标准 36 位或 32 位无连字符自动规范化；不要求目标已注册账号；重复有效授权 409；`authorizations.source` = `manual_uuid` / `self_claim`，`is_linked_user` 仅表示已 / 未绑定平台账号；兼容现有立即 / 7 天缓冲撤销与二次确认；lookup 按 player_uuid 查询，未注册 UUID 也可查到 |
+| 作者拥有完整玩家功能 | ✅ | 作者侧栏同时显示 **玩家中心**（模型市场 / 我的授权 / 消息通知）与 **作者工作台**（我的模型 / 账号管理）；作者可访问 `/api/models/mine`、`/api/models/mine/cards` 并自助领取公开模型；普通玩家仍不能调用作者接口（403） |
+| 公开市场领取状态 | ✅ | 市场列表 / 详情按当前已验证 UUID 返回 `is_authorized`；已授权按钮置灰“已领取”，未授权可“自助领取授权”；后端重复领取返回 200 + `already_authorized:true`（明确已授权提示），不新增授权行；缓冲待撤销期间仍视为已授权且 claim 不重置撤销计划；个性化市场响应 `Cache-Control: no-store` |
+| Minecraft 正版头像 | ✅ | 基于已验证 `minecraft_uuid` 生成（不请求微软头像）：主 `https://minotar.net/helm/{uuid}/64.png`、回退 `https://crafatar.com/avatars/{uuid}?size=64&overlay`，模板可经 `AVATAR_PRIMARY_URL_TEMPLATE` / `AVATAR_FALLBACK_URL_TEMPLATE` 配置；后端 `/api/avatars/{user_id}` 代理并按用户短时缓存成功 / 失败；两端失败返回 404，前端 `onerror` 回退字母占位不报 JS 错误；顶部账号区、个人资料、公开作者页、用户 / 作者列表均显示头像 |
 | 搜索区 / 登记模型弹窗 UI | ✅ | 市场搜索输入框 / 排序下拉 / 搜索按钮统一深色主题、高度 46px、圆角 12px、边框 / 背景 / 内边距 / 字体 / 占位符颜色，说明独立一行不与输入框重叠，窄屏自动换行；登记模型文本域样式统一、封面自定义深色文件选择并显示已选文件名 / 未选择文件 |
 | 模型 / 授权 / API Key / 下载 | ✅ | 阶段一能力保留：上传与外链自动哈希、UUID 授权、`/models/mine`、`/api/users/lookup`（X-API-Key）、受控下载、API Key 哈希存储 |
 | 存储设置与安全迁移 | ✅ | 后台“系统设置 → 存储设置”共同管理 `storage_root`（默认 `./storage`）；固定 `models/`、`covers/`、`tmp/`；保存时规范化路径、自动创建、可写探测、拒绝穿越 / 系统关键目录 / 源码与 Web 静态目录；修改已有上传的根目录必须走复制 → SHA-256/大小校验 → 单事务更新相对 `local_path` 与配置；失败回滚保留旧配置与原文件；外链模型不迁移 |
@@ -31,12 +35,13 @@
 
 **本次自动化结果（实际运行）**
 
-- `pytest`：**105 passed**（101 项既有回归 + 3 项公开作者资料接口测试 + 1 项 Microsoft OAuth 配置读取 / 登录按钮契约测试；含 OAuth Mock 首次建号 / 重复登录不重复、DEV_TEST_LOGIN 默认关闭、display_name / bio / 正版徽标、bootstrap 管理员等）。
+- `pytest`：**111 passed**（105 项既有回归 + 5 项手动 UUID 授权 / 作者玩家 / 领取状态 / 正版头像代理测试 + 1 项前端契约测试）。
 - 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
 - 删除确认浏览器回归（headless Chrome + CDP，临时数据 + Network 请求统计）：弹窗显示对象 / 授权数量 / 影响范围；关闭弹窗不发 DELETE；7 天缓冲需名称输入、立即删除需勾选“我确认立即删除”；作者授权撤销、管理员软删除用户、物理清理均取消不发请求、确认后才带 confirmation 调用；**27/27 通过，零 JS 异常 / console.error / Log error**。
 - 安全自查回归：`tests/test_security_audit.py` **6 项**覆盖公开 / 私有模型下载授权、市场脱敏与外链 URL 授权后才返回、上传本体非静态直链且随机命名、作者全部接口所有权 / 普通玩家 403、全部管理路由非管理员 403、lookup X-API-Key 及 API Key 不写日志 / 列表不回明文 / 禁用失效；全量 **101 passed**（该轮 94 项 + 本轮 7 项）。
 - 本轮 UI / 账号资料浏览器回归（headless Chrome + CDP，临时数据）：**26/26 通过，零 JS 异常 / console.error / Log error**。验证开发模式 TestAdmin/TestAuthor/TestUser 按钮；市场搜索三控件高度 / 圆角 / 边框 / 背景 / 内边距 / 字体 / 占位符一致、标签对齐、说明文字独立一行间距 ≥12px、390px 窄屏自动换行无重叠 / 横向溢出；登记模型文本域与相邻输入框主题一致，自定义封面上传按钮初始显示“未选择文件”、选中文件后显示 `ui-cover.png`；作者账号管理页修改 display_name / bio 后顶部显示名、市场卡片、模型详情（正版验证 TestAuthor · 222222、作者简介）与管理员用户 / 作者列表同步；普通玩家无 bio 编辑框。生产模式登录页单独验证 **3/3 通过**：无可见本地用户名 / 密码 / 登录按钮与 dev 测试按钮，注册页无本地输入框（仅 Microsoft 角色选择 + 按钮）。
 - 登录页清理 / 公开作者资料页浏览器回归（headless Chrome + CDP，临时数据）：**20/20 通过，零 JS 异常 / console.error / Log error**。OAuth 启用生产登录仅显示 Microsoft 登录入口 + 身份选择；OAuth 未启用生产只显示配置提示且无本地密码兜底；dev 登录只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + 仅本地测试说明；模型管理卡片、公开市场卡片 / 详情、我的授权卡片的作者链接；匿名 `/authors/{id}` 作者资料页、公开模型卡片、bio、隐私字段检查；点击作者链接跳转、点击模型卡片进入详情并可返回。
+- 第五轮浏览器回归（headless Chrome + CDP，临时数据已清理）：**21/21 通过，零 JS 异常 / console.error**（头像失败时浏览器仅记录网络 404，不产生 JS 错误）。验证作者侧栏两组菜单；授权弹窗手动填写未注册 UUID 授权 + 重复 409 提示；市场详情未领取按钮启用 → 点击领取 → 按钮置灰“已领取”；作者在我的授权看到已领取模型；顶部 / 个人资料 / 公开作者页 / 管理员用户与作者列表显示正版头像代理图片；头像服务不可用时顶部及个人资料回退字母占位；未领取普通玩家仍可领取。
 - 本轮无头 Chrome（137 + CDP，临时 SQLite / 临时 storage）：**25/25 通过，零 JS 异常 / console.error / Log error**。覆盖管理员登录、模型卡片新字段、编辑 / 版本 / 授权弹窗、公开市场列表与详情、用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面，以及玩家登录、自助领取、我的授权下载按钮、消息通知页面。
 - 真实 Uvicorn 进程 · OAuth（复制旧本地库到临时目录，端口 8012）：**20 项通过**。验证旧库自动迁移、管理员密码登录仍可用、默认关闭、保存配置立即生效、真实生成 PKCE 授权跳转、state Cookie、错误回调映射、密文落库等。
 - 真实 Uvicorn 进程 · 存储（复制含旧上传的本地库到临时目录，端口 8013）：**34 项通过**。验证旧版裸文件名仍可下载、默认 `./storage` 与固定目录、409 迁移提示、2 个真实旧模型（共 2,501,187 字节）复制校验后切到相对 `models/...`、幂等重试、外链不迁移、迁移后新上传/删除、独立脚本对运行中服务即时切换。
@@ -171,6 +176,9 @@ Copy-Item .env.example .env   # 已有可跳过；不要覆盖你的真实密钥
 | `SEED_TEST_ACCOUNTS` | false | **仅本地 / 测试**：true 时启动自动创建 `admin / test_author / test_player` 固定测试账号（开发测试按钮对应 TestAdmin / TestAuthor / TestUser）；生产必须保持 false |
 | `DEV_TEST_LOGIN_ENABLED` | false | **仅本地 / 开发 / 测试**：true 时登录页显示 TestAdmin / TestAuthor / TestUser 一键模拟登录，并允许 `/api/auth/login` 与管理员重置密码（供测试 / 本地种子账号）；false（默认 / 生产）密码登录 / 开发测试登录 / 重置密码均 403、登录页只显示 Microsoft OAuth。生产必须保持 false |
 | `BOOTSTRAP_ADMIN_MINECRAFT_UUID` | 空 | 该正版 UUID 首次 Microsoft OAuth 登录后自动成为 `admin`（支持带 / 不带连字符，大小写不敏感）；管理员后续可在后台添加 / 移除管理员，始终不能删除最后一个管理员。留空不自动提升 |
+| `AVATAR_PRIMARY_URL_TEMPLATE` | `https://minotar.net/helm/{uuid}/64.png` | Minecraft 正版头像主服务 URL 模板（`{uuid}` 替换为标准 36 位 UUID；只使用已验证 minecraft_uuid，不请求微软头像） |
+| `AVATAR_FALLBACK_URL_TEMPLATE` | `https://crafatar.com/avatars/{uuid}?size=64&overlay` | 主服务失败时的回退头像模板 |
+| `AVATAR_CACHE_TTL_SECONDS` / `AVATAR_FAILURE_TTL_SECONDS` / `AVATAR_TIMEOUT_SECONDS` | 21600 / 60 / 2.5 | 头像代理成功缓存 / 失败缓存 / 上游超时；服务不可用时前端字母占位，不影响页面 |
 | `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | true / 30 | 外链自动计算哈希 |
 | `LOG_LEVEL` | INFO | 日志级别 |
 
@@ -360,7 +368,7 @@ XSTS 常见错误码映射：`2148916227` 封禁、`2148916233` 无 Xbox 档案�
 | GET | `/api/models/{id}/versions` | 所有者 / admin | 版本记录（永久保留）；`GET .../versions/{version_id}/download` 下载仍保留的旧版本 |
 | POST/DELETE/GET | `/api/models/{id}/cover` | 所有者 / admin（GET 公开模型匿名可读） | 上传单张 jpg/png/webp 封面（文件头校验，默认 5MB 可配）/ 删除 / 读取；无封面返回占位 SVG |
 | DELETE | `/api/models/{id}?mode=immediate|buffer` | 所有者 / admin | 软删除：立即（立即撤权 + `deleted`，7 天后清理文件）或 7 天缓冲（`pending_delete`，期间可取消）；`POST /api/models/{id}/cancel-delete` 取消缓冲 |
-| POST/GET | `/api/models/{id}/authorizations` | 所有者 / admin | 按 UUID 授权 / 查看（含 `status` 等）；有效授权重复 409；被撤销旧行重新授予复用；只自动关联已验证账号 |
+| POST/GET | `/api/models/{id}/authorizations` | 所有者 / admin | 手动填写 UUID 授权 / 查看：标准 36 位或 32 位无连字符规范化；不要求目标已注册；返回 `id, model_id, player_uuid, user_id, source(manual_uuid/self_claim), is_linked_user, status, revoke_after, created_at`；有效授权重复 409；被撤销旧行重新授予复用并更新 source；只自动关联已验证账号 |
 | DELETE | `/api/models/{id}/authorizations/{aid}?mode=immediate|buffer` | 所有者 / admin | 撤销授权（默认立即；buffer 7 天内仍有效且可取消）；`POST .../authorizations/{aid}/cancel-revoke` 取消缓冲 |
 | GET | `/api/models/mine` | 已验证 Bearer JWT | 返回全部授权模型：`id,name,source_type,download_url,sha256_hash,file_size`；未验证返回 403 |
 | GET | `/api/models/mine/cards` | 已验证 Bearer JWT | 「我的授权」卡片数据：保留上述精确字段并额外返回 `author_id,author_display_name,author_verified_badge`；同样只返回有效授权模型 |
@@ -384,10 +392,11 @@ XSTS 常见错误码映射：`2148916227` 封禁、`2148916233` 无 Xbox 档案�
 
 | 方法 | 路径 | 鉴权 | 说明 |
 | --- | --- | --- | --- |
-| GET | `/api/market/models?q=&page=&page_size=&sort=updated|newest|name` | 无 | 公开模型市场分页列表（仅 `is_public=true AND status=active`）；返回 `{items,total,page,page_size,pages}` |
-| GET | `/api/market/models/{id}` | 无 | 公开模型详情；私有 / 下架 / 删除 404 |
+| GET | `/api/market/models?q=&page=&page_size=&sort=updated|newest|name` | 可选 Bearer（用于 `is_authorized`） | 公开模型市场分页列表（仅 `is_public=true AND status=active`）；返回 `{items,total,page,page_size,pages}`；每个模型含 `is_authorized`（当前已验证 UUID 是否有有效授权），响应 `Cache-Control: no-store` |
+| GET | `/api/market/models/{id}` | 可选 Bearer（用于 `is_authorized`） | 公开模型详情；含 `is_authorized` 与 `author_id`；私有 / 下架 / 删除 404；`Cache-Control: no-store` |
+| GET | `/api/avatars/{user_id}` | 无（仅已验证 / 未删除用户的代理头像） | 正版头像代理：按已验证 `minecraft_uuid` 从配置模板拉取（主 Minotar、回退 Crafatar），成功 / 失败均短时缓存；两个服务都失败 404，前端回退字母占位；不返回 / 不泄露完整 UUID |
 | GET | `/api/authors/{id}` | 无 | 公开作者资料：display_name、minecraft_name、verified_badge、bio、只含 `is_public=true AND status=active` 的 `models`；禁用 / 删除 / 待审批 / 非作者 404；不泄露完整 UUID、登录名、私有模型或下载地址 |
-| POST | `/api/market/models/{id}/claim` | Bearer 且 `minecraft_verified=true` | 自助领取：直接给当前已验证 UUID 授权，无需作者审批；返回 `{authorization, already_authorized}`；未验证 403、私有 / 不存在 404 |
+| POST | `/api/market/models/{id}/claim` | Bearer 且 `minecraft_verified=true` | 自助领取：直接给当前已验证 UUID 授权，来源 `self_claim`，无需作者审批；返回 `{authorization, already_authorized}`；有效授权重复领取返回 200 且 `already_authorized:true`、不插入新行；pending_revoke 仍有效时不重置撤销计划；未验证 403、私有 / 不存在 404 |
 | GET | `/api/notifications?unread_only=&limit=&offset=` | Bearer | 当前用户通知 `{items,total,unread_count}`；`GET /api/notifications/unread-count`；`POST /api/notifications/{id}/read`；`POST /api/notifications/read-all` |
 | GET | `/api/admin/users/{id}/authorizations` | admin | 该用户全部授权历史（含撤销 / 缓冲状态） |
 | DELETE | `/api/admin/authorizations/{aid}?mode=immediate|buffer` | admin | 管理员撤销任意授权；`POST .../cancel-revoke` 取消缓冲 |
@@ -487,7 +496,7 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前结果：**105 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归 + 6 项安全自查回归 + 8 项强制 OAuth / 资料 / UI 回归 + 3 项公开作者资料回归；OAuth 测试完整保留）。
+当前结果：**111 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归 + 6 项安全自查回归 + 8 项强制 OAuth / 资料 / UI 回归 + 3 项公开作者资料回归 + 6 项手动 UUID / 作者玩家 / 领取 / 头像回归；OAuth 测试完整保留）。
 
 真实运行服务的非 OAuth 手工检查（健康检查、管理员密码登录、旧接口 410、模型 API 等）见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。真实 Microsoft 登录需要按第 10 节配置自己的 Azure 应用后用浏览器验证。
 
@@ -656,3 +665,13 @@ cd backend
 - 自动化：`tests/test_public_author_page.py` 3 项（公开资料只返回公开模型与安全身份、display_name / bio 同步；空状态 / 禁用 / 待审批 / 作者软删除 / 非作者 404；`/mine` 精确契约不变 + `/mine/cards` 作者链接字段）；`test_identity_profile_oauth.py` 增加 Microsoft OAuth 配置读取 / 启用后登录入口可用 / 登录页清理契约。全量 **105 passed, 39 warnings in 约 42.1s**。
 - 本轮浏览器回归（headless Chrome + CDP，临时数据已清理）：**20/20 通过**，零 JS 运行时 / console / Log error。覆盖：OAuth 启用生产登录只显示 Microsoft 按钮 + 身份选择；OAuth 未启用生产只显示配置提示（无本地密码兜底 / 无 tab / 无测试按钮）；dev 登录只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + 仅本地测试说明；模型管理卡片、公开市场卡片、市场详情、我的授权卡片的作者链接；匿名 `/authors/{id}` 公开资料页 / 公开模型卡片 / 作者 bio / 空状态与隐私；点击作者链接跳转 `/authors/{id}`、点击模型卡片进入详情并返回作者页。
 - 浏览器检查地址：<http://127.0.0.1:8000/admin/>（本地 dev 登录页见 Test* 快捷按钮）；作者资料页例如 `/authors/{作者ID}`（从任意作者名链接进入）。测试步骤：开发模式登录 TestAuthor → 我的模型 / 公开市场卡片查看作者链接 → 点击作者名 → `/authors/{id}` 页面检查公开资料 / 公开模型 / 点击模型详情；对含私有模型的作者确认私有模型不显示，页面源码不含完整 UUID。
+
+
+### 14.6 手动 UUID 授权 / 作者玩家能力 / 领取状态 / 正版头像（2026-12-29 第五轮增量）
+
+- **手动 UUID 授权**：作者授权管理入口改名为“手动填写 Minecraft UUID 授权”，按钮“手动授权”。`POST /api/models/{id}/authorizations` 仍是 `{minecraft_uuid}`，`AuthorizationCreate` 校验标准 UUID 并兼容 32 位无连字符 / 大写输入自动规范化；不要求 UUID 存在平台账号。`Authorization` 新增 `source`（`manual_uuid` / `self_claim`；旧行迁移默认 `manual_uuid`）与 `is_linked_user` 计算属性；`AuthorizationOut` 返回它们（`is_linked_user` 仅表示 `user_id` 是否非空，不强制注册）。授权列表显示 UUID、来源（手动 UUID 授权 / 自助领取）、已绑定平台账号：是 / 否；保留原 7 天缓冲 / 立即撤销与 `confirmDestructive` 二次确认。`GET /api/users/lookup/{uuid}` 只按 `player_uuid` 查询有效授权，未注册 UUID 也可查到。重复有效授权返回 409，不新增记录；撤销后重新授予复用同一行并更新 source。没有新增任何购买 / 订单 / 支付 / 价格功能或接口。
+- **作者完整玩家功能**：`navItems()` 支持分组；作者侧栏两段：**玩家中心**（模型市场 / 我的授权 / 消息通知）与 **作者工作台**（我的模型 / 账号管理）；`buildNav()` 按 `group` 渲染多个 `.nav-label`。后端 `CurrentUser` 的 `/api/models/mine`、`/api/models/mine/cards` 和 `/api/market/models/{id}/claim` 对已验证作者同样开放（作者可自助领取），普通玩家访问作者接口仍 403；`/api/models`（作者接口）仍由 `ManagerUser` 限定 `author/admin`。
+- **公开市场领取状态**：`MarketModelOut.is_authorized` 由 `OptionalUser` 的已验证 `minecraft_uuid` + 有效授权（active 或未到期 pending_revoke）计算，列表 / 详情都返回；未登录 / 未验证 / 其他 UUID 为 false。市场列表与详情改为携带 Bearer（匿名仍可调用）并设置 `Cache-Control: no-store` 防止跨用户缓存。前端市场卡片显示“已领取”徽标、详情已授权按钮 disabled 且文案“已领取”，未授权仍“自助领取授权”。后端重复领取返回 200 `{already_authorized:true}`（明确已授权提示），不重复插入；pending_revoke 有效期间仍返回已授权且不重置撤销计划。`ClaimResultOut.authorization` 也包含 source / is_linked_user。
+- **正版头像代理**：新增 `app/services/avatars.py` 与 `GET /api/avatars/{user_id}`（`app/routers/avatars.py`）。配置：`AVATAR_PRIMARY_URL_TEMPLATE` 默认 `https://minotar.net/helm/{uuid}/64.png`，`AVATAR_FALLBACK_URL_TEMPLATE` 默认 `https://crafatar.com/avatars/{uuid}?size=64&overlay`，`AVATAR_CACHE_TTL_SECONDS=21600`、`AVATAR_FAILURE_TTL_SECONDS=60`、`AVATAR_TIMEOUT_SECONDS=2.5`；只使用已验证 `minecraft_uuid`，不请求微软头像。后端按 user_id 代理拉取（主失败切回退，均失败 404、失败短缓存，成功缓存 bytes），响应不给完整 UUID；`User.avatar_url` = `/api/avatars/{id}`（仅未删除且已验证 UUID）。`UserOut / AdminUserOut / PublicAuthorOut` 返回 `avatar_url`，`MarketModelOut / ModelOut` 返回 `author_avatar_url`。前端 `avatarInnerHtml()` / `avatarHtml()` 用 `<img data-avatar-img>`，`document` capture `error` 监听移除失败 img 并显示 `.avatar-letter`；顶部账号区 / 个人资料 / 公开作者页 / 管理用户 / 作者列表与待审批作者头像均使用，失败回退字母占位无 JS 错误。
+- **测试 / 验证**：新增 `backend/tests/test_manual_uuid_author_avatar.py` 5 项（未注册 UUID 手动授权 + lookup + 规范化 + 非法 / 重复拒绝 + 已注册绑定 + 立即 / 缓冲撤销 / 重新授予 + 无商业化接口；作者可 mine / claim / 普通玩家 403；`is_authorized` 匿名/未授权/已授权/pending_revoke/手动授权 + 重复 claim 不新增 + no-store；头像默认 / 自定义模板 URL；头像主失败回退成功 + 缓存 + 双失败 404 + 未验证不请求 + API avatar 字段）。`test_platform_meta.py` 新增前端契约。全量 **111 passed, 39 warnings in 约 43.0s**；`node --check app/static/app.js` 通过。
+- **浏览器验收**（本地启动后）：<http://127.0.0.1:8000/admin/>；本地 `.env` `DEV_TEST_LOGIN_ENABLED=true`，点 TestAuthor 登录 → 侧栏应见 玩家中心 / 作者工作台 两组；打开任意模型「授权管理」→ 手动填写未注册 UUID → 应显示“来源：手动 UUID 授权 / 已绑定平台账号：否”；到模型市场打开模型详情 → 未领取按钮“自助领取授权” → 点击后变置灰“已领取”；作者可点玩家中心「我的授权」看到该模型；顶部、个人资料、公开作者资料页、管理员用户 / 作者列表显示正版头像（第三方服务不可达时自动显示字母占位，不报 JS 错误）。手动 UUID 授权不需要玩家先注册，仍无购买 / 订单 / 支付入口。

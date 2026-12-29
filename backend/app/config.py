@@ -53,6 +53,14 @@ class Settings(BaseSettings):
     dev_test_login_enabled: bool = False
     # 该正版 UUID 首次通过 Microsoft OAuth 登录后自动成为管理员（管理员初始化）。
     bootstrap_admin_minecraft_uuid: str = ""
+    # --- Minecraft 正版头像（仅使用已验证 minecraft_uuid；不请求微软头像）---
+    # 模板占位符 {uuid} 会替换为规范化的 36 位 UUID；后端 /api/avatars/{user_id} 代理拉取并短时缓存
+    avatar_primary_url_template: str = "https://minotar.net/helm/{uuid}/64.png"
+    avatar_fallback_url_template: str = "https://crafatar.com/avatars/{uuid}?size=64&overlay"
+    avatar_cache_ttl_seconds: int = 21600
+    # 服务不可用时失败结果也缓存一小段时间，避免每个页面 / 用户都重新打第三方服务
+    avatar_failure_ttl_seconds: int = 60
+    avatar_timeout_seconds: float = 2.5
 
     @property
     def is_sqlite(self) -> bool:

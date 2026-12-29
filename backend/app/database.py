@@ -146,12 +146,19 @@ def init_database(engine: Engine) -> None:
                 "purge_after": timestamp_type,
                 "purged_at": timestamp_type,
                 "revoked_by_id": "INTEGER",
+                "source": "VARCHAR(16)",
             }
             for name, column_type in additions.items():
                 if name not in columns:
                     conn.execute(text(f"ALTER TABLE authorizations ADD COLUMN {name} {column_type}"))
             conn.execute(
                 text("UPDATE authorizations SET status = 'active' WHERE status IS NULL OR status = ''")
+            )
+            conn.execute(
+                text(
+                    "UPDATE authorizations SET source = 'manual_uuid' "
+                    "WHERE source IS NULL OR TRIM(source) = ''"
+                )
             )
 
     Base.metadata.create_all(bind=engine)

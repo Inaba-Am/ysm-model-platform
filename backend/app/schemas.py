@@ -72,6 +72,7 @@ class UserOut(BaseModel):
     minecraft_uuid_suffix: str | None = None
     # 正版验证标识：minecraft_name · UUID 后 6 位；不随 display_name 修改
     verified_badge: str | None = None
+    avatar_url: str | None = None
     role: str
     status: str
     created_at: UtcDateTime
@@ -187,6 +188,7 @@ class ModelOut(BaseModel):
     author_minecraft_name: str | None = None
     author_verified_badge: str | None = None
     author_bio: str | None = None
+    author_avatar_url: str | None = None
     name: str
     description: str = ""
     version: str = "未标注"
@@ -288,6 +290,8 @@ class AuthorizationOut(BaseModel):
     model_id: int
     player_uuid: str
     user_id: int | None
+    source: str = "manual_uuid"
+    is_linked_user: bool = False
     status: str = "active"
     revoke_after: UtcDateTime | None = None
     revoked_at: UtcDateTime | None = None
@@ -307,10 +311,12 @@ class MarketModelOut(BaseModel):
     author_display_name: str = ""
     author_verified_badge: str | None = None
     author_bio: str | None = None
+    author_avatar_url: str | None = None
     cover_url: str
     file_size: int
     source_type: str
     is_public: bool
+    is_authorized: bool = False
     created_at: UtcDateTime
     updated_at: UtcDateTime
 
@@ -331,6 +337,7 @@ class PublicAuthorOut(BaseModel):
     minecraft_name: str | None = None
     verified_badge: str | None = None
     minecraft_verified: bool = False
+    avatar_url: str | None = None
     bio: str | None = None
     models: list[MarketModelOut] = Field(default_factory=list)
 
@@ -516,6 +523,7 @@ class AdminUserOut(BaseModel):
     minecraft_verified: bool = False
     minecraft_uuid_suffix: str | None = None
     verified_badge: str | None = None
+    avatar_url: str | None = None
     role: str
     status: str
     created_at: UtcDateTime

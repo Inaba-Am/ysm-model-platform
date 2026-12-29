@@ -39,6 +39,7 @@ def get_public_author(request: Request, author_id: int, db: DbSession) -> Public
         minecraft_name=author.minecraft_name if author.minecraft_verified else None,
         verified_badge=author.verified_badge,
         minecraft_verified=author.minecraft_verified,
+        avatar_url=author.avatar_url,
         bio=author.bio,
         models=[_to_market_out(request, model, author) for model in models],
     )

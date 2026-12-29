@@ -361,6 +361,7 @@ def _admin_user_out(db: DbSession, user: User) -> AdminUserOut:
         minecraft_verified=user.minecraft_verified,
         minecraft_uuid_suffix=user.minecraft_uuid_suffix,
         verified_badge=user.verified_badge,
+        avatar_url=user.avatar_url,
         role=user.role,
         status=user.status,
         created_at=user.created_at,

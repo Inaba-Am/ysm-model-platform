@@ -2,6 +2,16 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
+## 最新更新（续）：手动 UUID 授权 + 作者玩家功能 + 领取状态 + 正版头像（2026-12-29）
+
+- **手动 UUID 授权**：原授权管理内的 UUID 授予入口升级为明确的“手动填写 Minecraft UUID 授权”（按钮“手动授权”），支持标准 36 位带连字符、32 位无连字符 / 大写输入自动规范化；`AuthorizationCreate` 既有校验；不要求目标 UUID 注册平台账号；有效重复授权 409 不新增；撤销 / 7 天缓冲 / 取消沿用原逻辑与二次确认。`Authorization` 新增 `source`（`manual_uuid` / `self_claim`，旧行迁移 / 默认 manual_uuid）与 `is_linked_user` 属性（user_id 非空与否，只显示绑定是 / 否）；`AuthorizationOut` 返回 source / is_linked_user。手动授权新建 / 重新授予已撤销行写 `manual_uuid`，自助领取新建 / 重新领取写 `self_claim`。授权列表显示 UUID、来源、已绑定平台账号是 / 否；lookup 仍按 player_uuid 查询，未注册 UUID 可被查到。**没有新增任何购买 / 订单 / 支付 / 价格 / 抽成接口或页面元素**（OpenAPI 与 HTML 自动化断言）。
+- **作者完整玩家功能**：`navItems()` 支持 `group`，作者侧栏同时渲染 **玩家中心**（模型市场 / 我的授权 / 消息通知）与 **作者工作台**（我的模型 / 账号管理）两个 `.nav-label` 分组；`buildNav()` 按组渲染。作者可访问 `/api/models/mine`、`/api/models/mine/cards` 并 `POST /api/market/models/{id}/claim`；普通玩家调用作者接口 `/api/models` 等仍 403。
+- **领取状态**：`MarketModelOut.is_authorized`（默认 false）由 `list_market_models` / `market_model_detail` 的 `OptionalUser` 按已验证 `minecraft_uuid` + 有效授权（active / 未到期 pending_revoke）计算；匿名、未验证、其他 UUID 均为 false。列表 / 详情设置 `Cache-Control: no-store`；前端 `loadMarket` / `loadMarketDetail` 改为携带 Bearer（匿名仍可访问），卡片显示已领取徽标，详情已授权按钮 disabled + “已领取”，未授权仍“自助领取授权”。重复 claim 改判任何 `authorization_is_effective(existing)`（含 pending_revoke）→ 返回 200 `already_authorized:true`，不插入新行、不重置 pending_revoke 计划；`ClaimResultOut.authorization` 含 source / is_linked_user。
+- **正版头像代理**：新增配置 `AVATAR_PRIMARY_URL_TEMPLATE`（默认 `https://minotar.net/helm/{uuid}/64.png`）、`AVATAR_FALLBACK_URL_TEMPLATE`（默认 `https://crafatar.com/avatars/{uuid}?size=64&overlay`）、`AVATAR_CACHE_TTL_SECONDS=21600`、`AVATAR_FAILURE_TTL_SECONDS=60`、`AVATAR_TIMEOUT_SECONDS=2.5`；新服务 `services/avatars.py` + `GET /api/avatars/{user_id}` 使用已验证 `minecraft_uuid` 向主头像服务拉取，失败切回退，成功 bytes 按 TTL 缓存、双失败 404 且失败短缓存；不请求微软头像，不返回完整 UUID。`User.avatar_url=/api/avatars/{id}`（未验证 / 已删除 None）；`UserOut / AdminUserOut / PublicAuthorOut.avatar_url`、`MarketModelOut / ModelOut.author_avatar_url` 输出；`User` ORM 增加 avatar_url 属性。前端 `avatarInnerHtml()` / `avatarHtml()` 输出 `<img data-avatar-img>` + `.avatar-letter`，document capture `error` 移除失败 img 显示字母；顶部账号区、个人资料、公开作者页、管理员用户 / 作者列表与待审批作者全部接入，加载失败回退字母占位且无 JS 错误。
+- **测试**：新增 `tests/test_manual_uuid_author_avatar.py` 5 项：① 未注册 UUID 手动授权（规范化 / 非法 / 重复 / lookup / 已注册绑定 / source / 立即 & 缓冲撤销 / 重新授予 / 无商业接口）② 作者 mine / claim / 我的授权 cards / 普通玩家作者接口 403 ③ is_authorized（匿名 / 未授权 / 已授权 / pending_revoke / 手动授权）+ 重复 claim 不新增 + no-store ④ 默认 / 自定义头像模板 URL ⑤ 头像代理主失败回退成功 + 缓存 / 双失败 404 + 未验证不请求 + API avatar 字段。`test_platform_meta.py` 增加 1 项前端契约（manual 入口、无商业文案、作者两组菜单、is_authorized/已领取、source/is_linked_user、头像 helper / error fallback / CSS）并补 `/api/avatars/{user_id}` 契约。全量回归 **111 passed, 39 warnings in 约 43.0s**；`node --check app/static/app.js` 通过。
+- **浏览器验证（headless Chrome + CDP，临时数据库 / 临时头像本机静态 mock，已清理）**：**21/21 通过**，零 JS 异常 / console.error（头像失败场景仅浏览器网络 404 日志）。验证作者侧栏玩家中心 + 作者工作台两组；授权管理手动填写未注册 UUID → 显示来源手动 / 未绑定；重复手动授权 409 提示且仍 1 行；市场详情未领取按钮“自助领取授权”启用 → 点击领取成功后 disabled “已领取”；作者可进「我的授权」看到已领取模型；顶部 / 个人资料 / 公开作者页 / 管理员用户和作者列表显示正版头像代理图片（自然宽 > 0）；另一临时服务全部头像源不可达时顶部和个人资料回退字母占位且无 JS 错误；未领取普通玩家仍显示可领取按钮。
+- **验证地址**：<http://127.0.0.1:8000/admin/>（本地 `.env` DEV_TEST_LOGIN_ENABLED=true，点 TestAuthor 登录）；作者授权管理在模型卡片「授权管理」；市场在「玩家中心 → 模型市场」；个人资料在「账号管理」；公开作者页 `/authors/{id}`。本地 `.env` 可设置 AVATAR_* 模板；默认使用 Minotar / Crafatar。
+
 ## 最新更新（续）：登录页清理 + 公开作者资料页与作者链接（2026-12-29）
 
 > 本次修改本地提交：`d05db2e`（`feat: clean login page and add public author profiles`），未 push。
@@ -105,7 +115,7 @@
 | 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
 | 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
 | 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
-| 自动化测试 | ✅ | **105 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查 + 6 项 OAuth / 资料 / bootstrap + 1 项 UI 契约 + 3 项公开作者资料 + 1 项 OAuth 配置 / 登录入口契约；最新见顶部） |
+| 自动化测试 | ✅ | **111 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局 + 4 项删除确认后端 + 1 项确认前端契约 + 6 项安全自查 + 6 项 OAuth / 资料 / bootstrap + 1 项 UI 契约 + 3 项公开作者资料 + 1 项 OAuth 配置 / 登录入口契约 + 5 项手动 UUID / 作者玩家 / 领取 / 头像 + 1 项前端契约；最新见顶部） |
 | 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
 
 ### 0.2 增量 API 速查
@@ -131,10 +141,10 @@
 cd backend
 $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
-# 105 passed, 39 warnings in 42.1s（约）
+# 111 passed, 39 warnings in 43.0s（约）
 ```
 
-新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`、`tests/test_security_audit.py`、`tests/test_identity_profile_oauth.py`、`tests/test_public_author_page.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
+新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`、`tests/test_seed_test_accounts.py`、`tests/test_delete_confirmation.py`、`tests/test_security_audit.py`、`tests/test_identity_profile_oauth.py`、`tests/test_public_author_page.py`、`tests/test_manual_uuid_author_avatar.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
 
 浏览器冒烟临时数据 / 截图在 `backend/.test_runs/ui_check/`（已清理，不提交）。可检查页面地址：`http://127.0.0.1:8000/admin/`（启动后）；API 文档 `/docs`。
 
@@ -310,7 +320,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**105 passed, 39 warnings in 约 42.1s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
+最近一次执行结果：**111 passed, 39 warnings in 约 43.0s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
 
 测试文件：
 

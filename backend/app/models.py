@@ -92,6 +92,14 @@ class User(Base):
             return None
         return f"{self.minecraft_name or self.username} · {self.minecraft_uuid_suffix}"
 
+    @property
+    def avatar_url(self) -> str | None:
+        """Minecraft 正版头像代理地址；只有已验证 UUID 的账号才有（不泄露完整 UUID）。"""
+
+        if self.deleted_at is not None or not self.minecraft_verified or not self.minecraft_uuid:
+            return None
+        return f"/api/avatars/{self.id}"
+
 
 @event.listens_for(User, "before_insert")
 def _ensure_user_display_name(_mapper, _connection, target: User) -> None:
@@ -153,6 +161,10 @@ class Authorization(Base):
     model_id: Mapped[int] = mapped_column(ForeignKey("models.id", ondelete="CASCADE"), index=True, nullable=False)
     player_uuid: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
     user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    # 授权来源：manual_uuid（作者 / 管理员手动填写 UUID）或 self_claim（已验证玩家公开市场自助领取）
+    source: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="manual_uuid", server_default="manual_uuid"
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     # 软撤销：active → pending_revoke（7 天缓冲，可取消）→ revoked → purged
     status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", index=True)
@@ -163,6 +175,12 @@ class Authorization(Base):
     revoked_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     model: Mapped[Model] = relationship(back_populates="authorizations")
+
+    @property
+    def is_linked_user(self) -> bool:
+        """是否已绑定平台账号（仅前端显示是 / 否；不强制 UUID 对应的玩家注册）。"""
+
+        return self.user_id is not None
 
 
 class SystemSetting(Base):

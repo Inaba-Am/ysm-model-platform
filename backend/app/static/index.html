@@ -225,14 +225,14 @@
       <div class="modal-body">
         <form id="grant-form" class="grant-form" novalidate>
           <div class="field grow">
-            <label for="grant-uuid">按正版 Minecraft UUID 授予</label>
+            <label for="grant-uuid">手动填写 Minecraft UUID 授权</label>
             <input id="grant-uuid" type="text" class="mono" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx（也可不带连字符）" maxlength="40" autocomplete="off" spellcheck="false">
           </div>
-          <button type="submit" id="grant-submit" class="btn btn-primary">授予访问</button>
+            <button type="submit" id="grant-submit" class="btn btn-primary">手动授权</button>
         </form>
         <div id="grant-error" class="form-error hidden" role="alert"></div>
-        <p class="field-hint authz-hint">无需玩家提前注册：授权直接绑定 UUID，玩家之后注册或登录时按 UUID 自动匹配。只返回授权列表，不会切换玩家当前模型。</p>
-        <div class="authz-section-head"><span>已授权玩家</span><span id="authz-count" class="count-pill">0</span></div>
+        <p class="field-hint authz-hint">标准 36 位带连字符 Minecraft UUID；也支持 32 位无连字符自动规范化。不要求目标 UUID 已注册本平台账号：授权记录与账号解耦，玩家之后注册 / 登录时按 UUID 自动匹配。公开模型仍免费自助领取，本入口仅授予访问权限，不产生费用或交易。</p>
+        <div class="authz-section-head"><span>已授权 UUID（来源 / 平台账号绑定）</span><span id="authz-count" class="count-pill">0</span></div>
         <div id="authz-list" class="authz-list"></div>
       </div>
     </div>

@@ -130,6 +130,7 @@ def _to_model_out(request: Request, db: DbSession, model: Model) -> ModelOut:
         author_minecraft_name=author.minecraft_name if author else None,
         author_verified_badge=author.verified_badge if author else None,
         author_bio=author.bio if author else None,
+        author_avatar_url=author.avatar_url if author else None,
         name=model.name,
         description=model.description or "",
         version=model.version or DEFAULT_MODEL_VERSION,
@@ -996,6 +997,7 @@ def grant_authorization(
         existing.purged_at = None
         existing.revoked_by_id = None
         existing.created_at = now
+        existing.source = "manual_uuid"
         if existing.user_id is None:
             existing.user_id = linked_user_id
         authorization = existing
@@ -1004,6 +1006,7 @@ def grant_authorization(
             model_id=model.id,
             player_uuid=canonical,
             user_id=linked_user_id,
+            source="manual_uuid",
             status="active",
             created_at=now,
         )

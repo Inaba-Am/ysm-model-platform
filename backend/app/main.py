@@ -18,6 +18,7 @@ from .database import build_engine, build_session_factory, init_database
 from .routers import (
     admin,
     auth,
+    avatars,
     market,
     microsoft_oauth,
     models,
@@ -127,8 +128,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.session_factory = build_session_factory(engine)
     # 测试可注入 httpx.MockTransport；生产为 None，走真实 HTTPS
     app.state.microsoft_http_transport = None
+    # 正版头像代理缓存 / 测试可注入 httpx transport（不用于 OAuth）
+    app.state.avatar_http_transport = None
+    app.state.avatar_cache = {}
 
     app.include_router(auth.router)
+    app.include_router(avatars.router)
     app.include_router(microsoft_oauth.router)
     app.include_router(profile.router)
     app.include_router(public_authors.router)

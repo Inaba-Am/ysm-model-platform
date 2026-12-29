@@ -4,6 +4,8 @@
 
 ## 最新更新（续）：强制 Microsoft OAuth + 侧边栏账号管理 + UI 统一（2026-12-29）
 
+> 本次修改本地提交：`7e2b7bf`（`feat: enforce Microsoft OAuth and add account profile UI`），未 push。
+
 - **强制 Microsoft OAuth（默认 / 生产）**：新增配置 `DEV_TEST_LOGIN_ENABLED`（默认 false）。false 时 `POST /api/auth/login` 返回 403 `password_login_disabled`，`/api/auth/dev-login` 返回 403 `dev_test_login_disabled`，`/api/auth/dev-login/options` 返回 `{enabled:false, accounts:[]}`，管理员 reset-password 也 403；登录页隐藏本地用户名 / 密码 / 登录按钮，注册页只有 Microsoft 角色选择 + 按钮。历史 `password_hash` / `username` 字段保留不删数据，仅不再作为默认登录入口；`POST /api/auth/register` 仍 410。仅 `DEV_TEST_LOGIN_ENABLED=true` 本地 / 测试模式显示 **TestAdmin / TestAuthor / TestUser** 三个一键开发测试按钮（`POST /api/auth/dev-login`，也接受 admin/author/user），原用户名密码登录在该模式仅供旧自动化测试使用；当前本地 `backend/.env` 已设 `DEV_TEST_LOGIN_ENABLED=true`，生产必须改回 false 并删除测试账号。
 - **OAuth 自动建号 / 正版名 / display_name**：首次 OAuth 仍按已验证 UUID 自动建号（不重复建号），新增 `display_name` 默认取 Minecraft Services 返回的 `minecraft_name`、`bio=NULL`；每次登录同步 `minecraft_name`（默认 display_name 跟随新名，用户自定义过的保留），重复登录不重复建号。`minecraft_uuid / minecraft_name / role` 不可通过个人资料修改。
 - **bootstrap 管理员**：新增 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`（`backend/.env.example` 有示例，支持带 / 不带连字符、大小写规范化）；命中的 UUID 首次 / 再次 Microsoft OAuth 登录后自动成为 active `admin`（已删除 / 禁用不恢复）；管理员仍可通过后台修改角色添加 / 移除管理员，并保留最后管理员 409 `last_admin` 保护。

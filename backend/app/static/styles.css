@@ -1044,6 +1044,29 @@ table.data-table { width: 100%; border-collapse: collapse; }
 .profile-form { display: flex; flex-direction: column; gap: 16px; }
 @media (max-width: 900px) { .profile-grid { grid-template-columns: 1fr; } }
 
+/* ---------------------------- 账号管理：独立客户端令牌 ---------------------------- */
+.client-token-panel { grid-column: 1 / -1; min-width: 0; }
+.client-token-generate { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 14px 0 16px; }
+.client-token-generate .field { flex: 1 1 280px; margin: 0; min-width: 0; }
+.client-token-once {
+  border: 1px solid rgba(246, 184, 75, 0.32); background: rgba(246, 184, 75, 0.07);
+  border-radius: 14px; padding: 14px 16px; margin: 14px 0 16px; min-width: 0;
+}
+.client-token-once .panel-head { margin-bottom: 8px; }
+.client-token-plain { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; min-width: 0; }
+.client-token-plain code {
+  flex: 1 1 260px; min-width: 0; display: block; padding: 11px 12px; border-radius: 10px;
+  background: rgba(8, 12, 22, 0.72); border: 1px solid rgba(148, 163, 184, 0.2);
+  color: #ffe2a8; font-family: var(--mono); font-size: 12.5px; overflow-wrap: anywhere; user-select: all;
+}
+.client-token-table { width: 100%; }
+.client-token-table td { overflow-wrap: anywhere; }
+.client-token-panel .table-wrap { margin-top: 12px; }
+@media (max-width: 640px) {
+  .client-token-generate { align-items: stretch; }
+  .client-token-generate .btn { width: 100%; }
+}
+
 
 /* ---------------------------- 作者名链接 / 公开作者资料页 ---------------------------- */
 .author-link {

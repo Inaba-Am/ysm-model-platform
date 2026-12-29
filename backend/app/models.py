@@ -31,6 +31,7 @@ STATUSES = ("active", "pending", "disabled", "deleted")
 SOURCE_TYPES = ("url", "upload")
 MODEL_STATUSES = ("active", "taken_down", "pending_delete", "deleted", "purged")
 AUTHORIZATION_STATUSES = ("active", "pending_revoke", "revoked")
+CLIENT_TOKEN_STATUSES = ("active", "revoked")
 DEFAULT_MODEL_VERSION = "未标注"
 
 
@@ -199,6 +200,36 @@ class ApiKey(Base):
     prefix: Mapped[str] = mapped_column(String(16), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ClientToken(Base):
+    """独立客户端令牌（Forge 客户端模组专用）：只存 SHA-256 哈希，不存明文。
+
+    令牌在生成时绑定账号当时的已验证 minecraft_uuid；客户端每次请求必须同时携带
+    X-Minecraft-UUID，且必须与令牌绑定的 minecraft_uuid 一致。网页登录 JWT 不是客户端令牌。
+    """
+
+    __tablename__ = "client_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    # 生成令牌时绑定该账号已验证的 Minecraft UUID（规范化小写 36 位）
+    minecraft_uuid: Mapped[str] = mapped_column(String(36), index=True, nullable=False)
+    label: Mapped[str] = mapped_column(String(64), nullable=False, default="客户端令牌")
+    # 明文只在生成 / 重新生成响应里返回一次；数据库仅保存 SHA-256 哈希与前缀
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    prefix: Mapped[str] = mapped_column(String(24), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_by_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    @property
+    def is_active(self) -> bool:
+        return self.status == "active" and self.revoked_at is None
 
 
 class OAuthState(Base):

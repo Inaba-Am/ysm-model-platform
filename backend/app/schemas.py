@@ -87,6 +87,75 @@ class TokenOut(BaseModel):
     user: UserOut
 
 
+# ----------------------------- 独立客户端令牌（网页管理） -----------------------------
+
+
+class ClientTokenCreate(BaseModel):
+    """生成客户端令牌：label 可空，默认“客户端令牌”。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[str | None, Field(max_length=64)] = None
+
+
+class ClientTokenOut(BaseModel):
+    """客户端令牌元数据：绝不含明文令牌 / 哈希；列表、撤销、重新生成时复用。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    label: str
+    prefix: str
+    minecraft_uuid: str
+    status: str
+    is_active: bool = False
+    created_at: UtcDateTime
+    last_used_at: UtcDateTime | None = None
+    revoked_at: UtcDateTime | None = None
+
+
+class ClientTokenCreatedOut(ClientTokenOut):
+    """生成 / 重新生成响应：明文 token 只在这里返回一次。"""
+
+    token: str
+
+
+# ----------------------------- 客户端模组专用接口 -----------------------------
+
+
+class ClientTokenInfoOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    label: str
+    prefix: str
+    minecraft_uuid: str
+    status: str
+    created_at: UtcDateTime
+    last_used_at: UtcDateTime | None = None
+
+
+class ClientSessionOut(BaseModel):
+    """GET /api/client/me：客户端令牌校验通过后的账号 + 令牌摘要。"""
+
+    user: UserOut
+    token: ClientTokenInfoOut
+
+
+class ClientModelOut(BaseModel):
+    """GET /api/client/models/mine：当前已验证 UUID 的有效授权模型。"""
+
+    id: int
+    name: str
+    version: str
+    source_type: str
+    file_size: int
+    sha256_hash: str
+    # 受控下载地址（/api/client/models/{id}/download）；外链 URL 不在此处暴露
+    download_url: str
+    updated_at: UtcDateTime
+
+
 # ----------------------------- 模型 -----------------------------
 
 

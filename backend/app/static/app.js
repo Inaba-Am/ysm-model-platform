@@ -25,6 +25,8 @@
     devTestLoginEnabled: false,
     devTestAccounts: [],
     profile: null,
+    clientTokens: [],
+    newClientToken: null,
     market: null,
     marketDetail: null,
     notifications: null,
@@ -275,6 +277,8 @@
     state.models = [];
     state.authors = [];
     state.apiKeys = [];
+    state.clientTokens = [];
+    state.newClientToken = null;
     state.settings = null;
     state.activeModel = null;
     state.activeAuths = [];
@@ -875,6 +879,8 @@
     if (!VIEW_META[view]) return;
     if (!navItems().some((item) => item.id === view)) return;
     state.view = view;
+    // 客户端令牌明文只在生成 / 重新生成后显示一次：离开账号管理页即从内存和 DOM 清除
+    if (view !== "profile") state.newClientToken = null;
     document.querySelectorAll("#nav .nav-item").forEach((btn) => btn.classList.toggle("is-active", btn.dataset.view === view));
     $("page-eyebrow").textContent = VIEW_META[view].eyebrow;
     $("page-title").textContent = VIEW_META[view].title;
@@ -2871,13 +2877,70 @@
     else if (action === "save-storage-settings") await handleSaveStorageSettings(btn);
     else if (action === "save-limit-settings") await handleSaveLimitSettings(btn);
     else if (action === "migrate-legacy-storage") await handleMigrateLegacyStorage(btn);
+    else if (action === "generate-client-token") await handleGenerateClientToken(btn);
+    else if (action === "revoke-client-token") await handleRevokeClientToken(id, btn);
+    else if (action === "regenerate-client-token") await handleRegenerateClientToken(id, btn);
   }
 
   // ----------------------------- 账号管理 / 个人资料 -----------------------------
+  function clientTokenSuffix(uuid) {
+    const bare = String(uuid || "").replace(/-/g, "");
+    return bare.length >= 6 ? bare.slice(-6) : "------";
+  }
+
+  function clientTokensSectionHtml(profile) {
+    const verified = Boolean(profile.minecraft_verified && profile.minecraft_uuid);
+    const ownerBadge = verified ? `${profile.minecraft_name || profile.username || ""} · ${clientTokenSuffix(profile.minecraft_uuid)}` : "";
+    const fresh = state.newClientToken && state.newClientToken.token ? `
+      <div class="client-token-once" id="new-client-token-box" role="status">
+        <div class="panel-head"><h3>${icon("key", 16)}新客户端令牌（仅显示这一次）</h3><span class="badge is-pending">请立即复制保存</span></div>
+        <p class="field-hint">归属正版账号：<strong>${esc(ownerBadge)}</strong>。关闭 / 刷新页面或离开本页后不会再次显示明文；平台只保存哈希，遗失后只能撤销并重新生成。</p>
+        <div class="client-token-plain"><code id="new-client-token-value">${esc(state.newClientToken.token)}</code><button type="button" class="btn btn-primary btn-sm" data-copy="${esc(state.newClientToken.token)}">${icon("copy", 15)}复制令牌</button></div>
+        <p class="field-hint">游戏内：<code>/ysmplatform set-url &lt;平台地址&gt;</code> → <code>/ysmplatform login &lt;客户端令牌&gt;</code>（或先复制令牌再执行 <code>/ysmplatform login</code> 读取剪贴板）。请勿把令牌发给他人。</p>
+      </div>` : "";
+    const issue = verified ? `
+      <div class="client-token-generate">
+        <div class="field">
+          <label for="client-token-label">令牌名称 / 设备标签（可空，默认“客户端令牌”）</label>
+          <input id="client-token-label" type="text" maxlength="64" autocomplete="off" placeholder="例如：家里的电脑">
+          <p class="field-hint">生成后绑定当前已验证正版 UUID（<strong>${esc(ownerBadge)}</strong>）；每个令牌可单独撤销 / 重新生成。</p>
+        </div>
+        <button type="button" class="btn btn-soft" id="generate-client-token" data-action="generate-client-token">${icon("plus", 16)}生成客户端令牌</button>
+      </div>` : `<div class="inline-notice is-warning">当前账号尚未完成正版 Minecraft UUID 验证，不能生成客户端令牌。请先用 Microsoft 账号完成验证。</div>`;
+    const tokens = Array.isArray(state.clientTokens) ? state.clientTokens : [];
+    const rows = tokens.map((t) => {
+      const active = t.is_active === true || t.status === "active";
+      const owner = `${profile.minecraft_name || profile.username || ""} · ${clientTokenSuffix(t.minecraft_uuid)}`;
+      return `<tr data-client-token-id="${esc(t.id)}">
+        <td><strong>${esc(t.label || "客户端令牌")}</strong></td>
+        <td><code>${esc(t.prefix)}…</code></td>
+        <td>${esc(owner)}</td>
+        <td>${esc(fmtDate(t.created_at))}</td>
+        <td>${t.last_used_at ? esc(fmtDate(t.last_used_at)) : "从未使用"}</td>
+        <td>${active ? '<span class="badge is-success"><span class="badge-dot"></span>有效</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已撤销</span>'}</td>
+        <td class="table-actions">${active ? `<button type="button" class="btn btn-sm btn-soft" data-action="regenerate-client-token" data-id="${esc(t.id)}">重新生成</button><button type="button" class="btn btn-sm btn-ghost-danger" data-action="revoke-client-token" data-id="${esc(t.id)}">撤销</button>` : "—"}</td>
+      </tr>`;
+    }).join("");
+    const table = tokens.length ? `
+      <div class="table-wrap"><table class="client-token-table">
+        <thead><tr><th>名称 / 标签</th><th>前缀</th><th>归属（正版名 · 后缀）</th><th>创建时间</th><th>最后使用</th><th>状态</th><th class="table-actions">操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table></div>` : `<div class="inline-notice">还没有客户端令牌。生成一个后，在游戏内用 <code>/ysmplatform login &lt;客户端令牌&gt;</code> 绑定即可同步已授权的模型。</div>`;
+    return `<section class="panel client-token-panel" id="client-token-section">
+      <div class="panel-head"><h2>${icon("key", 16)}客户端令牌（Forge 1.20.1 模组 /ysmplatform）</h2><p>独立于网页登录会话 · 仅本账号可管理</p></div>
+      <p class="field-hint">生成流程：登录网页后台 → 「账号管理 → 客户端令牌」→ 生成并复制令牌 → 游戏内 <code>/ysmplatform login &lt;客户端令牌&gt;</code> 绑定。令牌专用于游戏模组登录：绑定当前已验证正版 UUID，可单独撤销 / 重新生成，撤销后立即失效。网页登录 JWT 不能作为客户端令牌；不要把网页登录凭据交给任何客户端。</p>
+      ${fresh}
+      ${issue}
+      ${table}
+    </section>`;
+  }
+
   async function loadProfile() {
     renderViewLoading("正在加载个人资料…");
     try {
       const profile = await api("/api/profile");
+      const tokens = await api("/api/auth/client-tokens");
+      state.clientTokens = Array.isArray(tokens) ? tokens : [];
       state.profile = profile;
       state.user = { ...(state.user || {}), ...profile };
       persistAuth(state.token, state.user);
@@ -2933,6 +2996,7 @@
             </div>
           </form>
         </section>
+        ${clientTokensSectionHtml(profile)}
       </div>`;
     } catch (err) {
       renderViewError(err);
@@ -2963,6 +3027,56 @@
       if (!err.handled) showFormError(errorBox, err.message || "保存失败");
     } finally {
       if (submit) setBusy(submit, false);
+    }
+  }
+
+  async function handleGenerateClientToken(btn) {
+    const input = $("client-token-label");
+    const label = input ? input.value.trim() : "";
+    if (btn) setBusy(btn, true, "正在生成…");
+    try {
+      const created = await api("/api/auth/client-tokens", { method: "POST", body: label ? { label } : {} });
+      state.newClientToken = created;
+      toast("客户端令牌已生成，明文仅显示一次，请立即复制保存", "success", 5200);
+      await loadProfile();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "生成客户端令牌失败", "error");
+    } finally {
+      if (btn) setBusy(btn, false);
+    }
+  }
+
+  async function handleRevokeClientToken(id, btn) {
+    const token = (state.clientTokens || []).find((t) => t.id === id);
+    const label = token ? token.label : `#${id}`;
+    if (!window.confirm(`确定撤销客户端令牌“${label}”吗？该令牌会立即失效，使用它的游戏客户端将无法继续同步或下载（本地已下载模型不会自动删除），需要重新生成并绑定。`)) return;
+    if (btn) setBusy(btn, true, "正在撤销…");
+    try {
+      await api(`/api/auth/client-tokens/${id}`, { method: "DELETE" });
+      if (state.newClientToken && state.newClientToken.id === id) state.newClientToken = null;
+      toast("客户端令牌已撤销", "success");
+      await loadProfile();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "撤销客户端令牌失败", "error");
+    } finally {
+      if (btn) setBusy(btn, false);
+    }
+  }
+
+  async function handleRegenerateClientToken(id, btn) {
+    const token = (state.clientTokens || []).find((t) => t.id === id);
+    const label = token ? token.label : `#${id}`;
+    if (!window.confirm(`确定重新生成客户端令牌“${label}”吗？旧令牌会立即撤销失效，新令牌明文只显示一次；使用旧令牌的游戏客户端需要重新执行 /ysmplatform login。`)) return;
+    if (btn) setBusy(btn, true, "正在重新生成…");
+    try {
+      const created = await api(`/api/auth/client-tokens/${id}/regenerate`, { method: "POST" });
+      state.newClientToken = created;
+      toast("已重新生成客户端令牌，旧令牌已失效；新令牌明文仅显示一次", "success", 5200);
+      await loadProfile();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "重新生成客户端令牌失败", "error");
+    } finally {
+      if (btn) setBusy(btn, false);
     }
   }
 

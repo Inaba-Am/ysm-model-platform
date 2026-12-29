@@ -9,6 +9,9 @@ node_modules/
 dist/
 build/
 backend/.test_runs/
+# ForgeGradle 客户端模组：本地 Gradle 缓存与 runClient/runServer 运行目录（含游戏存档 / 日志 / 账号数据）
+client-mod/.gradle/
+client-mod/run/
 .pytest_cache/
 **/__pycache__/
 __pycache__/

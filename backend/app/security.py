@@ -14,6 +14,8 @@ from .config import Settings
 
 API_KEY_PREFIX = "ysm_"
 API_KEY_HEADER = "X-API-Key"
+# 独立客户端令牌：与网页登录 JWT 完全不同的凭证类型，前缀便于快速拒绝网页 JWT
+CLIENT_TOKEN_PREFIX = "ysm_client_"
 
 
 class TokenError(Exception):
@@ -89,3 +91,24 @@ def generate_api_key() -> str:
 def hash_api_key(plain_key: str) -> str:
     # 高熵随机密钥无需慢哈希，SHA-256 足以支持按哈希索引查询
     return hashlib.sha256(plain_key.encode("utf-8")).hexdigest()
+
+
+# ----------------------------- 客户端令牌 -----------------------------
+
+
+def generate_client_token() -> str:
+    """生成独立客户端令牌：ysm_client_ + 256 bit 随机值；明文只在生成时返回一次。"""
+
+    return CLIENT_TOKEN_PREFIX + secrets.token_urlsafe(32)
+
+
+def hash_client_token(plain_token: str) -> str:
+    """客户端令牌只保存 SHA-256 哈希（高熵随机值无需慢哈希，可按哈希建索引查询）。"""
+
+    return hashlib.sha256(plain_token.encode("utf-8")).hexdigest()
+
+
+def client_token_prefix(plain_token: str) -> str:
+    """列表展示用前缀：固定前缀 + 随机部分前 8 位，不泄露完整令牌。"""
+
+    return plain_token[: len(CLIENT_TOKEN_PREFIX) + 8]

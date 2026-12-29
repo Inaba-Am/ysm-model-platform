@@ -1,8 +1,8 @@
 # YES 模型授权与分发平台
 
-面向 Minecraft 1.20.1 Forge + YSM 生态的模型授权平台。目前实现的是**阶段一后端与 Web 后台**（含 Microsoft OAuth 2.0、存储安全迁移，以及本轮“阶段一增量”：公开市场、封面、版本、软删除 / 7 天缓冲、站内通知与管理员补充）。
+面向 Minecraft 1.20.1 Forge + YSM 生态的模型授权平台。已实现**阶段一后端与 Web 后台**（含 Microsoft OAuth 2.0、存储安全迁移、公开市场、封面、版本、软删除 / 7 天缓冲、站内通知与管理员补充）与**阶段二 Forge 1.20.1 客户端基础模组**（`client-mod/` 0.2.0：**独立客户端令牌**绑定当前游戏正版 UUID、进入世界按 UUID 冷却同步、拉取 `/api/client/models/mine`、动态探测 YSM 模型目录、逐玩家隔离目录、下载进度、临时下载校验通过后再替换、本地只留当前生效版本、完成提示；见第 15 节修订说明、第 16 节与 `client-mod/README.md`）。
 
-没有创建 `client-mod`、`server-plugin`、`ysm-adapter`，没有编写 Forge 客户端、Spigot/Paper 插件、YSM 网络协议或任何同步指令。
+仍**没有**创建 `server-plugin`、`ysm-adapter`：没有 Spigot/Paper 插件、YSM 网络协议、频道 / payload、广播或联机同步代码；客户端不自动切换模型。阶段一全部功能（OAuth、公开市场、作者 / 管理员后台、删除确认、正版头像、手动 UUID 授权等）保持兼容。阶段二修订新增独立 `client_tokens` 表与 6 个接口（`/api/auth/client-tokens*` 网页管理、`/api/client/*` 客户端专用），网页登录 JWT 与客户端令牌严格分离。
 
 ![登录页（启用 Microsoft OAuth 时）](docs/screenshots/login.png)
 
@@ -32,9 +32,11 @@
 | 取消公开 / 软删除 / 7 天缓冲（增量） | ✅ | 取消公开必须选保留或撤销已有授权；删除模型与撤销授权支持立即执行或 7 天缓冲（期间可取消）；状态标记、通知、定时清理（默认每 300 秒 + 管理员手动接口），版本记录永久保留 |
 | 站内通知（增量） | ✅ | 授权 / 删除 / 缓冲开始、到期、取消 / 下架 / 转移等事件写入通知；用户列表、未读数、单条已读、全部已读；未关联账号 UUID 的通知在 OAuth 验证绑定后可见 |
 | 管理员补充（增量） | ✅ | 用户管理（UUID 验证状态、已授权模型、取消授权、禁用、重置密码、修改、软删除）、作者管理（模型数、审批 / 禁用 / 修改 / 删除）、模型管理（版本 / 公开 / 状态 / 授权数 / 下架 / 恢复 / 转移作者 / 删除）、删除撤销队列、通知记录、不能删除最后一个管理员、删除作者前必须处理模型 |
+| 阶段二：Forge 1.20.1 客户端基础（`client-mod/` 0.2.0，独立客户端令牌版） | ✅ 已完成（仅客户端；无广播 / 无 YSM 协议 / 无服务端插件） | 独立客户端令牌（网页生成 / 列表 / 撤销 / 重新生成；明文只显示一次；只存哈希；绑定已验证正版 UUID；客户端请求 Bearer 令牌 + `X-Minecraft-UUID`，UUID 不匹配 403“该令牌属于其他正版账号”）；进入世界按当前游戏 UUID 冷却同步、`/api/client/models/mine`、YSM 目录动态探测（2.x `config/yes_steve_model/custom` / 3.x `ysm/model`）、逐玩家隔离目录 `ysm-platform/<UUID>/`、下载进度、临时文件 → 大小 + SHA-256 + YSGP 头校验 → 原子替换、失败保留旧模型、本地只留当前生效版本、更新提示重启、令牌失效保留本地旧模型、授权撤销只清平台管理目录、完成提示“模型已下载，可自行切换”（不自动切换）。详见第 16 节 |
 
 **本次自动化结果（实际运行）**
 
+- **阶段二修订（2026-12-29，独立客户端令牌 + 可移植构建）**：后端全量回归 **121 passed**（原 111 项全部通过 + `tests/test_client_tokens.py` 8 项 + `tests/test_phase2_client_contract.py` 2 项）；`client-mod` 0.2.0 构建 **BUILD SUCCESSFUL**（ForgeGradle 6.0.54 / Gradle 8.8 / JDK 17，且用**环境变量 `JAVA_HOME`** 临时移开本机用户级配置后 `gradlew.bat clean build` 跑通一次；reobf 产物 `client-mod/build/libs/ysm-client-0.2.0.jar`）；客户端 JUnit **44 passed + 1 个真实后端端到端 passed**（默认 `test` 运行 45 项中 1 项端到端跳过）；真实后端端到端覆盖独立客户端令牌全链路（生成 / 校验 / UUID 不匹配 / 网页 JWT 拒绝 / 只返回授权模型 / 未授权下载 403 / 安装 / unchanged / 更新替换 / 重新生成 / 撤销令牌保留本地旧模型 / 新令牌继续同步 / 授权撤销清理平台目录且玩家自有文件不动，临时数据已删除）；`node --check backend/app/static/app.js` 通过。
 - **最终收尾复核（2026-12-29）**：全量 `pytest` **111 passed**；`node --check backend/app/static/app.js` 通过；项目没有独立前端构建流水线（无 `package.json`），静态资源由 FastAPI 直接提供。仓库扫描未跟踪 `.env`、数据库、storage / uploads、日志、venv、node_modules 或真实密钥 / Token。
 - `pytest`：**111 passed**（105 项既有回归 + 5 项手动 UUID 授权 / 作者玩家 / 领取状态 / 正版头像代理测试 + 1 项前端契约测试）。
 - 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
@@ -105,6 +107,11 @@
 ├── docs/
 │   ├── ACCEPTANCE.md                   # 手工验收走查（含 OAuth 说明）
 │   └── screenshots/
+├── client-mod/                         # 阶段二：Forge 1.20.1 仅客户端模组（见第 15 节 / client-mod/README.md）
+│   ├── build.gradle / settings.gradle / gradle.properties
+│   ├── src/main/java/com/yesmodel/platform/client/   # YsmClient、config、client/（事件/命令/调度）、core/（HTTP、探测、校验、同步）
+│   ├── src/main/resources/META-INF/mods.toml         # modId=ysm_platform_client
+│   └── src/test/java/...                             # JUnit 5 单元测试 + 真实后端端到端（默认跳过）
 ├── start-backend.cmd                   # Windows 一键启动
 └── README.md
 ```
@@ -608,11 +615,11 @@ cd backend
 6. **Client Secret 可选**：纯 PKCE 公开客户端不带 Secret；若 Azure 将你的应用视为机密 Web 客户端，必须填写 Secret 才能令牌交换。密码 / Secret 的加密依赖 `SECRET_KEY`，轮换需重新填写 Secret。
 7. **不保存 refresh token / 下游 token**：每次登录都重新走微软授权；应用会话是自己签发的 7 天 JWT，无服务端吊销列表（每次请求仍校验账号 `active`；轮换 SECRET_KEY 可立即使全部 JWT 失效）。
 8. **PostgreSQL 未实机集成**：迁移与模型使用标准 SQLAlchemy / 标准 SQL，但本次测试仍全部在 SQLite；上线 PostgreSQL 前请在预发复跑迁移与登录。
-9. **阶段二～四未实现**：没有客户端模组、YSM 协议适配、插件或同步指令；OAuth 仅解决网页注册 / 登录时的正版身份验证，不改变后续服务端插件按 UUID lookup 的契约。
+9. **阶段二已实现客户端基础；阶段三～四未实现**：`client-mod/` 只做 Forge 1.20.1 仅客户端基础（见第 15 节）；仍没有 YSM 协议适配（`ysm-adapter`）、服务端插件（`server-plugin`）、频道 / payload、广播或联机同步指令。OAuth 仅解决网页登录时的正版身份验证，不改变后续服务端插件按 UUID lookup 的契约。
 10. 其余限制：外链自动哈希存在 SSRF 面（可关闭 `REMOTE_HASH_ENABLED`）、外链 URL 的后缀 / 文件头 / 大小 / 哈希校验留待客户端阶段、上传未重新解码图片像素（封面只做文件头魔数 + 扩展名校验）、Web 令牌存 localStorage（生产请加 HTTPS / CSP）。模型 `.ysm` 预检只校验 YSGP 头 / 基础结构，不验证内部加密完整性，也不解密或执行模型。
 11. **存储迁移范围与耗时**：迁移覆盖 DB 中 `source_type=upload` 且未处于 deleted/purged 的模型记录；外链模型不迁移；`covers/` 现已用于封面业务、`tmp/` 仍为预留，未登记在 models 表的孤立旧文件不会被自动搬运或删除。后台迁移在单个管理员 HTTP 请求内同步执行，大文件 / 慢磁盘可能耗时较长，必要时请用独立脚本在维护窗口执行并适当调大反向代理超时。迁移成功后旧副本保留会暂时占用双份空间，确认无误后由运维清理。
 12. **增量生命周期**：7 天缓冲 / 清理窗口当前为常量（`BUFFER_DAYS=7`、`PURGE_DAYS=7`）；后台清理任务默认每 300 秒运行，应用停机期间不会执行，重启或管理员手动 `POST /api/admin/cleanup/run` 补齐；版本记录永久保留，清理只删旧文件并标记；软删除 / 撤销 / 已清理模型保留墓碑行与审计记录。通知仅站内（无邮件 / 短信 / Webhook）。
-13. **阶段二客户端更新模型备注（本阶段不实现，仅写入文档）**：客户端更新模型时先下载临时文件 → 校验类型 / 大小 / SHA-256 → 成功再替换 → 失败保留旧模型 → 本地只留当前生效版 → 游戏运行中提示重启生效 → 撤销 / 删除只清平台管理目录，不碰玩家自己放的文件。仍不存在 `client-mod`、`server-plugin`、`ysm-adapter`；公开市场仅平台 Web 市场，不含支付 / 交易。
+13. **阶段二客户端更新替换规则（已实现并自动化验证）**：先下载到平台管理目录内 `.tmp/*.part` 临时文件 → 校验类型（YSGP 文件头）/ 大小 / SHA-256 → 全部通过才原子替换 → 任一失败删除临时文件并保留旧模型与旧清单 → 本地每个模型只留当前生效版本（改名时删除旧文件名文件）→ 已有模型更新后提示“重启游戏后生效” → 撤销 / 删除只清理平台管理目录中清单记录过的文件，不碰玩家自己放在 YSM 目录里的文件 → 新模型完成提示“模型已下载，可自行切换”，不自动切换。仍不存在 `server-plugin`、`ysm-adapter`、YSM 协议 / 广播代码；公开市场仅平台 Web 市场，不含支付 / 交易。
 
 ## 13. 参考资料
 
@@ -685,3 +692,111 @@ cd backend
 - **生产认证 / 外部等待项**：生产强制 Microsoft OAuth，不提供本地密码登录 / 注册表单；管理员可用 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 首次 OAuth 登录初始化。Minecraft API 访问审批（<https://aka.ms/mce-reviewappid>）尚未完成；在审批通过前，真实 OAuth 最后一步（`login_with_xbox` → `minecraft_app_not_approved`）返回 403 属正常，MockTransport / 开发测试登录可完整回归其余流程。
 - **仓库排除项**：`.gitignore` 排除 `.env` / `.env.*`（仅保留 `.env.example` 占位）、`*.db*` / `*.sqlite*`、`backend/data/`、`storage/`、`uploads/`、`*.ysm`、`*.log`、`*.pem` / `*.key` / `*.p12` / `*.pfx`、`secrets/`、`backend/.venv/` / `.venv/` / `venv/`、`node_modules/`、`dist/` / `build/`、`backend/.test_runs/`、`__pycache__/`、`.pytest_cache/` 等。本机 `backend/.env`、本地数据库、上传文件与测试运行产物均未跟踪；仓库无真实 Microsoft Client Secret / JWT SECRET_KEY / API Key / 密码 / GitHub Token。
 - **阶段二（新开会话，仅做 Forge 1.20.1 客户端基础）**：只实现登录、进服同步 + 冷却、下载校验、玩家独立目录、临时下载成功再替换、本地只留当前生效版、完成提示。**先不做广播；暂不碰 YSM 协议**；不创建 server-plugin / ysm-adapter，不开始阶段三 / 四。进入阶段二前先确认客户端平台地址可配置（不要写死 `localhost` / `127.0.0.1`），并先定义旧模型更新替换规则（临时文件下载 → 类型 / 大小 / SHA-256 校验 → 成功再替换 → 失败保留旧模型 → 本地只留当前生效版）。
+
+## 15. 阶段二：Forge 1.20.1 客户端基础（2026-12-29 初版记录）
+
+> **本节保留初版（0.1.0，复用网页 JWT 临时方案）的实现与测试记录；该令牌方案已被第 16 节修订取代。**
+> 当前生效实现（0.2.0，独立客户端令牌 + 可移植构建）以第 16 节、`client-mod/README.md`、`client-mod/MANUAL_ACCEPTANCE.md` 为准；
+> 第 15.3 / 15.4 的同步、目录探测、下载校验替换规则与配置项在修订后保持不变。
+
+### 15.1 范围与边界
+
+- 新增 `client-mod/`：Minecraft 1.20.1 + Forge 47.3.0 的**仅客户端**模组，modId `ysm_platform_client`，Java 17，ForgeGradle 6.0.54 + Gradle 8.8，产物 `client-mod/build/libs/ysm-client-0.1.0.jar`（reobf 后）。`IExtensionPoint.DisplayTest.IGNORESERVERONLY`，服务器无需安装。
+- **只做**：登录 / 令牌、进入世界按已验证 UUID 冷却同步、`GET /api/models/mine`、YSM 模型目录动态探测、逐玩家隔离目录、下载进度、临时下载 → 类型 / 大小 / SHA-256 校验 → 成功再原子替换、失败保留旧模型、本地只留当前生效版本、更新提示重启生效、撤销 / 删除只清平台管理目录、完成提示“模型已下载，可自行切换”（不自动切换）。
+- **不做**：广播、YSM 频道 / payload / 协议调用、引用 YSM / GeckoLib 类、`server-plugin`、`ysm-adapter`、自动切换模型、任何后端 API / 数据库变更。模组不读写 YSM 配置。
+- 初版曾复用阶段一既有接口（`/api/auth/me`、`/api/auth/dev-login`、`/api/models/mine`、`/api/models/{id}/download`）并复制网页 JWT；**修订后已改为独立客户端令牌 + `/api/client/*` 专用接口**（见第 16 节），客户端源码中已无 `/api/auth/*` 依赖与 `dev-login` 命令。
+
+### 15.2 登录 / 令牌（初版，已由第 16 节取代）
+
+初版曾让网页「账号管理」复制当前登录 JWT 作为客户端 Bearer 令牌，并支持 `/ysmplatform dev-login`。该方案已被废止：
+网页登录 JWT 只用于网页会话；游戏内改为使用网页「账号管理 → 客户端令牌」生成的独立 `ysm_client_...` 令牌，并同时携带当前游戏玩家正版 UUID。
+完整设计与流程见第 16 节与 `client-mod/README.md`。
+
+### 15.3 同步与目录
+
+- `ClientPlayerNetworkEvent.LoggingIn` 触发自动同步：按令牌账号的**已验证 Minecraft UUID** 分别记录冷却时间（`syncCooldownSeconds` 默认 300 秒，持久化在 `players/<uuid>.json`，重进游戏仍生效）；手动 `/ysmplatform sync` 不受冷却限制。网络 / 磁盘 I/O 在独立守护线程，同一时刻只允许一个同步；结果与进度切回客户端主线程显示。
+- YSM 目录运行时探测（`YsmDirectoryLocator`）：配置 `ysmModelDirectoryOverride`（必须已存在）优先；否则按 `ModList` 判定——加载 `ysm`（YSM 3.x 快照）→ `<gameDir>/ysm/model`，加载 `yes_steve_model`（YSM 2.x）→ `<gameDir>/config/yes_steve_model/custom`；无法判定时按目录存在性（`ysm/model` 优先于 `config/yes_steve_model`）；都没有则提示未探测到，不创建随机目录。依据：YSM 官方 Wiki 与官方仓库 `dev/1.20` 快照说明（见 `client-mod/README.md` 顶部链接）。
+- 平台管理目录固定为 `<探测到的 YSM 模型目录>/ysm-platform/<已验证 UUID>/`。YSM 2.2.1+ 会递归扫描 `custom/` 下最多 16 层子目录，YSM 3.x 快照扫描 `ysm/model`，因此无需调用 YSM 协议即可让 YSM 列表出现平台下载的 `.ysm`，由玩家自行切换。
+
+### 15.4 下载 → 校验 → 替换（核心状态机，`ModelSynchronizer`，与 Minecraft 解耦可单测）
+
+1. 元数据预检：`id>0`、`source_type∈{upload,url}`、SHA-256 为 64 位十六进制、`file_size>0` 且 ≤ `maxDownloadBytes`（默认 256 MiB）；不满足直接失败、不下载、不删除旧模型。
+2. 与本地清单对比：`sha256_hash` + `file_size` 相同、文件存在且大小一致 → unchanged（不重复下载）；仅模型改名 → 本地原子重命名，不重新下载。
+3. 新增 / 更新：受控接口流式下载到 `.tmp/<id>-<时间>-<随机>.part`（非 `.ysm` 扩展名，YSM 扫描不会加载半成品）；超声明大小或上限立即中止。网络 / HTTP 失败 → 删除临时文件，旧模型与旧清单原样保留。
+4. 校验顺序：非空 → ≤ 上限 → 大小 == `file_size` → SHA-256 == `sha256_hash` → `YsmFileValidator` 的 YSGP 头预检（与后端 `is_valid_ysm_file` 同规则：v1/v2 魔数 + 大端版本 1/2 且 ≥24 字节；v3 BOM + `YSGP` 文本头含 `<format>N`(N>0) 与 `<crypto>3`、NUL 后小端版本 3、至少 64 字节尾部）。任一失败 → 删临时文件、保留旧模型 / 旧清单并标记“旧版本已保留”。只做结构预检，不解密 / 不执行。
+5. 全部通过后才替换：先把旧目标移到 `.tmp/` 备份 → `ATOMIC_MOVE`（不支持时退回普通 move + REPLACE_EXISTING）落位新文件 → 失败则恢复备份 → 成功后删除备份；模型改名时删除旧文件名文件（删不掉记入 `staleFiles` 下次同步重试）。
+6. 最终文件名 `<modelId>-<清理后的模型名>.ysm`（清理控制字符 / 路径分隔符 / 非法符号，空名回退 `model`，≤64 字符）；清单文件名解析用 `resolveInside` 拒绝 `..` / 绝对路径 / 盘符。
+7. 状态每次变更后原子写回 `players/<uuid>.json`；每个模型只保留当前生效版本文件。
+8. `/api/client/models/mine` 中不再出现的模型（授权撤销 / 到期、模型删除 / 不可访问）：只删除清单记录过的平台管理文件并移出清单；删除失败保留下次重试。**清单之外的文件（包括玩家自己放在 YSM 目录里的任何文件）一律不碰。** 令牌本身失效 / 401 / 403 时直接中止同步、不进入清理流程，本地旧模型保持不变。
+
+### 15.5 玩家可见提示
+
+- 新模型：`模型已下载，可自行切换：<名称…>`（绿色，不自动切换）。
+- 更新：`模型已更新，重启游戏后生效：<名称…>`（金色）。
+- 撤销 / 删除清理：`授权已撤销或模型已删除，已清理平台管理目录中的模型：<名称…>`（灰色）。
+- 失败：`模型 <名> 同步失败：<原因>`（红色；旧版本保留时追加“（旧版本已保留）”）。
+- 下载中动作栏显示百分比与 MiB 进度（节流约 150–200ms）；手动同步无变化时提示“同步完成：已是最新（N 个授权模型）”，自动同步无变化保持静默。
+
+### 15.6 配置项（`config/ysm_platform_client-client.toml`）
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `platformBaseUrl` | `""` | 必填；只接受 http/https 绝对地址（生产建议 HTTPS），可带路径前缀，不允许 query / fragment / userinfo；修改后旧会话失效需重登 |
+| `syncCooldownSeconds` | `300` | 进入世界自动同步冷却（秒，按 UUID 分别计时）；0 = 每次进入世界都同步；手动同步不受限 |
+| `requestTimeoutSeconds` | `30` | 连接 / 响应头超时秒数（5–300） |
+| `maxDownloadBytes` | `268435456` | 单模型下载大小硬上限（1 KiB–2 GiB） |
+| `ysmModelDirectoryOverride` | `""` | 空 = 自动探测；否则必须是已存在的 YSM 模型根目录（相对路径相对 gameDir）；不静默回退 |
+
+### 15.7 自动化与验收（本轮实际结果）
+
+- `mc_gradle build`（`client-mod`）：**BUILD SUCCESSFUL**；产物 `client-mod/build/libs/ysm-client-0.1.0.jar`（reobf 后）；jar 内 `META-INF/mods.toml` 已展开为 `modId="ysm_platform_client"` / `version="0.1.0"` / `loaderVersion="[47,)"` / forge + minecraft 依赖区间正确；manifest 含 `Implementation-Version: 0.1.0`。
+- 客户端 JUnit（`gradlew test`）：**41 passed** + 1 个默认可跳过的真实后端端到端用例（`RealBackendIntegrationTest`）。覆盖：YSGP v1/v2/v3 头校验与伪装 / 截断 / 错误版本拒绝（6 项）、平台地址 / 同源 / UUID（5 项）、YSM 两种目录布局 / 覆盖目录 / 启发式（6 项）、`ModelSynchronizer` 安装 / 幂等 / 更新只留当前版本 / 仅改名不重下 / SHA-256 不符保留旧模型 / 大小不符 / 伪装类型 / 下载异常 / 撤销清理不碰玩家文件 / 元数据非法不下载 / 本地文件丢失重下 / stale 重试 / 进度与重复 ID（12 项）、会话与平台地址绑定 / 逐 UUID 状态 / 文件名清理与防越界 / 备份替换（4 项）、`PlatformApiClient` 真实 HTTP 桩（8 项：登录校验、dev-login、`/mine` 契约、401 文案、Bearer 下载、跨源重定向丢弃令牌、403/401 错误体映射、不可达平台）。
+- 真实后端端到端（临时 SQLite + 临时存储目录启动真实 Uvicorn，`DEV_TEST_LOGIN_ENABLED=true`，端口 8765）：**1 passed**。执行 dev-login(author/user) → 作者 multipart 上传私有 `.ysm` → 按 TestPlayer UUID 授权 → 客户端 `me` / `mine` → 下载安装并校验 → 第二次同步 unchanged 不重复下载 → 作者重新上传更新 → 客户端替换且旧版本不保留 → 作者立即撤销授权（带 `confirmation`：`confirm` + `acknowledge_immediate`）→ 客户端只清理平台管理目录中该模型，玩家自己放在 `custom/` 的 `.ysm` 仍在。跑完已删除临时数据库 / 存储并关闭临时进程。
+- 后端全量回归：**113 passed**（原 111 项全部保持通过；新增 `tests/test_phase2_client_contract.py` 2 项：Web 控制台复制令牌入口且无新增后端端点；`client-mod` 无写死本机地址 / 无网络频道或 YSM 协议 API / 覆盖必需行为关键字 / 构建元数据钉选）；`node --check backend/app/static/app.js` 通过。
+- **未执行**：本机未用带图形界面的真实 Minecraft 客户端 + YSM 做手动冒烟（无正版会话 / OpenGL 无头环境限制）；游戏内命令交互、动作栏进度与 YSM 列表加载显示需在装有 YSM 的客户端手工确认。核心逻辑、HTTP 契约、真实后端全链路与 jar 元数据均已自动化验证。
+
+### 15.8 已知限制（阶段二）
+
+- 目录自动探测面向 YSM 2.2.1+ 与 3.x 快照；≤2.2.0 的 YSM 不识别子目录，平台隔离目录中的模型不会出现在其界面（可升级 YSM）。
+- 冷却与隔离目录以**当前游戏玩家（启动器账号）UUID** 为准；令牌必须与当前游戏 UUID 匹配，否则 403“该令牌属于其他正版账号”。客户端令牌无自动过期，可随时在网页单独撤销 / 重新生成；`/ysmplatform logout` 只删本地令牌文件，不吊销服务端令牌。
+- 单线程顺序下载、无断点续传；失败后按冷却在下次进入世界重试或手动 `/ysmplatform sync`。令牌明文保存在本机 `ysm-platform/sessions/<uuid>.json`（模组访问平台必需），平台数据库只存哈希；共享电脑请及时在网页撤销令牌。
+- 外链模型经平台受控下载 307 后直接读取外链内容，客户端始终执行大小 / SHA-256 / YSGP 头校验，不通过不落位；仍不代理内容、不验证模型加密完整性、不解密 / 不执行 / 不反序列化模型。
+
+## 16. 阶段二修订：独立客户端令牌 + 可移植构建（2026-12-29，当前生效）
+
+> 完整安装 / 配置 / 命令 / 替换规则 / 安全说明见 `client-mod/README.md`；非开发者游戏内手动验收步骤与自动化覆盖对照见 `client-mod/MANUAL_ACCEPTANCE.md`。
+
+### 16.1 独立客户端令牌（替代“复制网页登录 JWT”）
+
+- **数据表 `client_tokens`**（ORM `ClientToken`，`init_database()` 幂等建表，不动旧表）：`id, user_id(FK users CASCADE), minecraft_uuid(绑定生成时的已验证正版 UUID), label(默认“客户端令牌”, ≤64), token_hash(唯一，仅 SHA-256), prefix(展示用 ysm_client_ + 8 位), status(active/revoked), created_at, last_used_at, revoked_at, revoked_by_id`。**不存明文**；明文只在生成 / 重新生成响应出现一次；不写日志、列表 / 撤销 / 重新生成响应均不含明文或哈希。
+- **仅已验证账号可生成**：`POST /api/auth/client-tokens` 要求当前用户 `minecraft_verified=true` 且有规范化 `minecraft_uuid`（否则 403 `minecraft_not_verified`），令牌绑定该 UUID；标签可空默认“客户端令牌”，≤64 字符、拒绝控制字符；多余字段 422。
+- **网页管理接口（只接受网页登录 JWT，`CurrentUser`；只能管理自己的令牌，他人令牌按 404 不泄露存在）**：
+  - `GET /api/auth/client-tokens` → 自己的令牌列表（元数据：id,label,prefix,minecraft_uuid,status,is_active,created_at,last_used_at,revoked_at），按 id 倒序；
+  - `POST /api/auth/client-tokens` `{label?}` → 201 `ClientTokenCreatedOut`（元数据 + `token` 明文一次）；
+  - `DELETE /api/auth/client-tokens/{id}` → 200 撤销（`status=revoked`、`revoked_at`、`revoked_by_id`），立即失效；重复撤销 / 撤销后重新生成 → 409 `client_token_revoked`；
+  - `POST /api/auth/client-tokens/{id}/regenerate` → 201：旧令牌立即撤销，新令牌沿用标签并绑定当前已验证 UUID，返回新明文一次；已撤销 → 409。
+- **客户端鉴权依赖 `deps.get_client_token_context`（只用于 `/api/client/*`）**：`Authorization: Bearer ysm_client_...` + **`X-Minecraft-UUID`** 请求头。顺序校验：Bearer 与 `ysm_client_` 前缀（网页 JWT / 空值 / 未知格式一律 401 `client_token_invalid`，不回显令牌）→ UUID 头存在且合法（否则 401 `minecraft_uuid_required` / `minecraft_uuid_invalid`）→ 令牌哈希查库且 `status=active`、未撤销（否则 401 `client_token_invalid`）→ 账号存在、未删除、active（删除 401、禁用 403 `client_account_disabled`、其他非 active 403 `client_account_inactive`）→ 账号已验证且账号当前 UUID == 令牌绑定 UUID（否则 401）→ 请求头 UUID == 令牌绑定 UUID（否则 **403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”**）→ 更新 `last_used_at` 并提交。失败不更新 `last_used_at`。
+- **客户端专用接口 `/api/client/*`（`routers/client.py`；只认独立客户端令牌，网页 JWT 一律 401；客户端令牌调任何网页接口也一律 401，两套凭证严格区分）**：
+  - `GET /api/client/me` → `{user: UserOut, token: {id,label,prefix,minecraft_uuid,status,created_at,last_used_at}}`，`Cache-Control: no-store`；
+  - `GET /api/client/models/mine` → `ClientModelOut[]`：`id,name,version,source_type,file_size,sha256_hash,download_url(恒为受控地址 <base>/api/client/models/{id}/download),updated_at`，按 id 升序，`Cache-Control: no-store`；**只返回令牌绑定 UUID 的有效授权**（active 或未到期 pending_revoke，且模型 active/taken_down 或未到期 pending_delete）——私有未授权、公开未领取、他人授权、已撤销授权一律不返回；外链真实 URL、local_path 等不出现在列表；
+  - `GET /api/client/models/{id}/download` → 再次校验该令牌 UUID 对目标模型有效授权（管理员 / 作者身份不绕过授权；仅凭模型 ID 不能下载）；deleted/purged 404；未授权 403 且不泄露外链；上传模型 200 `application/octet-stream` 附件；外链模型鉴权通过后 307 到外链；`Cache-Control: no-store`。
+- **Web 控制台「账号管理 → 客户端令牌」区域**（纯前端 `app.js` + `styles.css`；旧的“复制客户端令牌”（复制网页 JWT）按钮已移除）：令牌名称输入 + **生成客户端令牌** → 新令牌一次性显示框（明文 `ysm_client_...`、归属“正版名 · UUID 后 6 位”、仅显示这一次、复制令牌按钮、使用指引）；下方列表：名称 / 标签、前缀、归属、创建时间、最后使用时间（或“从未使用”）、状态（有效 / 已撤销）、操作（重新生成 / 撤销，撤销与重新生成有确认提示）；明文只保存在内存 `state.newClientToken`，离开账号管理页即清除；不提供任何复制 `state.token`（网页 JWT）的入口。
+- **客户端（`client-mod` 0.2.0）**：`/ysmplatform set-url <url>`（校验并写入 Forge CLIENT 配置 `platformBaseUrl`，也支持别名 `/model-platform`）；`/ysmplatform login [客户端令牌]`（无参数读剪贴板；本地先校验 `ysm_client_` 前缀，网页 JWT / 空值直接拒绝“这不是客户端令牌”）→ 读取当前游戏玩家正版 UUID（`Minecraft.getUser().getProfileId()`）→ `GET /api/client/me` + Bearer 令牌 + `X-Minecraft-UUID` → 匹配：按当前游戏 UUID 保存会话到 `<gameDir>/ysm-platform/sessions/<uuid>.json` 并立即同步一次；不匹配：提示“该令牌属于其他正版账号，未保存令牌”，不写入；其他失败不保存、不覆盖已有有效令牌。旧版 `session.json` 与 `dev-login` 命令已移除，发现旧 `session.json` 即删除。`/ysmplatform sync`、`/ysmplatform status`、`/ysmplatform browser`、`/ysmplatform logout`、`/ysmplatform help` 保留；状态最多显示令牌标签 + 前缀 + 令牌 ID，任何提示不回显完整令牌。`PlatformApiClient` 改为 `clientMe / clientMine / clientDownload`（移除 `loginWithToken / devLogin / me / mine / openDownload`）；下载跨源重定向时同时丢弃 `Authorization` 与 `X-Minecraft-UUID`；401 `client_token_invalid` 映射为“客户端令牌无效或已被撤销，请在网页「账号管理 → 客户端令牌」重新生成并重新执行 /ysmplatform login 绑定”，403 `client_token_uuid_mismatch` 映射为“该令牌属于其他正版账号”。
+- **同步失败语义**：`runSync` 先 `clientMe` / `clientMine`，任一认证失败（401/403、令牌撤销、UUID 不匹配）或网络失败直接提示并返回，**不进入 `ModelSynchronizer`** → 本地旧模型、清单、玩家自有文件完全不动；只有成功拿到当前 UUID 的授权列表后，才按既有规则下载 → 校验 → 替换 / 清理平台管理目录（`/api/client/models/mine` 中消失的已安装模型才会被清理）。
+
+### 16.2 可移植构建（JDK 17，不写死本机路径）
+
+- 项目 `client-mod/gradle.properties` **不含 `org.gradle.java.home` 等本机 JDK 绝对路径**（只保留注释说明与 `org.gradle.jvmargs=-Xmx3G`、`org.gradle.daemon=false`）；仓库内不包含任何本机 JDK 目录的绝对路径。
+- 要求：Gradle 8.8 需运行在 JDK 17–21 上；ForgeGradle 6.0.54 + Forge 1.20.1-47.3.0；foojay 0.7.0 自动装编译工具链 17。
+- 本机做法：仓库外的用户级 `~/.gradle/gradle.properties` 写 `org.gradle.java.home=<本机 JDK 17 目录>`（不入库）；或终端设置 `JAVA_HOME=<JDK 17 目录>`。`client-mod/README.md` §1 写明两种方式与命令。
+- 验证：临时移开用户级配置、只设环境变量 `JAVA_HOME` 指向本机 JDK 17 执行 `gradlew.bat clean build --no-daemon` → **BUILD SUCCESSFUL**（10 tasks executed，测试通过）；恢复用户级配置后 `mc_gradle build` 同样成功。
+
+### 16.3 修订后自动化与验收结果
+
+- **后端全量回归：121 passed**（`backend/`：`.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`）：阶段一原 111 项全部通过 + 新增 `tests/test_client_tokens.py` 8 项 + 更新后的 `tests/test_phase2_client_contract.py` 2 项。`test_client_tokens.py` 覆盖：生成只显示一次明文 / 数据库仅存 SHA-256 哈希 / 无明文列 / 日志与列表不回传；默认标签与标签校验；未验证账号 403；客户端令牌 + `X-Minecraft-UUID` 校验 / UUID 不匹配 403 精确文案 / 缺或非法 UUID 头 401 / 无令牌 / 未知令牌 / 网页 JWT 冒充 401 / 撤销后 401 且不更新 `last_used_at`；网页接口拒绝客户端令牌（`/api/auth/me`、`/api/models/mine`、`/api/models/mine/cards`、`/api/auth/client-tokens`、`/api/profile`）；只能操作自己的令牌（他人撤销 / 重新生成 404 且令牌仍有效）；撤销 / 重复撤销 409 / 重新生成旧令牌立即失效、新令牌可用并沿用标签与绑定 UUID；模型列表只含当前 UUID 有效授权（私有已授权 / 公开已领取 / 外链已授权在列；私有未授权 / 公开未领取 / 他人授权 / 已撤销授权不在列）、字段契约、受控 `download_url`、外链真实 URL 与 `local_path` 不泄露、`Cache-Control: no-store`；下载：已授权上传 200 字节、已授权外链 307、未授权 403 无泄露、不存在 404、UUID 不匹配 403、网页 JWT 在 `/api/client/*` 401、客户端令牌在网页下载接口 401、管理员令牌不绕过授权、立即撤销后 403、7 天缓冲期内仍可用且到期后（清理未跑）立即 403、令牌撤销后 401；账号禁用 403 / 启用恢复 / 软删除 401；OpenAPI 新增接口路径。
+- 契约测试 `tests/test_phase2_client_contract.py` 2 项：Web 控制台含客户端令牌生成 / 列表 / 撤销 / 重新生成 / 一次性明文显示区且**已移除复制网页 JWT 的旧入口**、OpenAPI 含 6 个新接口且无商业化路径；`client-mod` 主代码无 localhost / 127.0.0.1、只调用 `/api/client/*`、无 `/api/auth/*` 与 `dev-login`、含 `X-Minecraft-UUID` / `ysm_client_` 校验与“该令牌属于其他正版账号”、无 `SimpleChannel / NetworkRegistry / ChannelBuilder / PacketDistributor / RegisterPayloadHandlersEvent` 等网络频道 API、不引用 YSM / GeckoLib 类、命令含 `set-url/login/sync/status` 与 `/model-platform` 别名、`gradle.properties` 无未注释的 `org.gradle.java.home` 且钉选 Forge 1.20.1 / ForgeGradle 6.0.54 / Java 17 / reobfJar。
+- `node --check backend/app/static/app.js` 通过（DSH 内置 Node）。
+- **客户端构建**：`mc_gradle build` 与 `JAVA_HOME` 环境变量构建均 **BUILD SUCCESSFUL**；产物 `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf 后）；jar 内 `META-INF/mods.toml` 展开为 `modId="ysm_platform_client"` / `version="0.2.0"` / `loaderVersion="[47,)"` / forge `[47,)` / minecraft `[1.20.1,1.21)`，manifest `Implementation-Version: 0.2.0`。
+- **客户端 JUnit：44 passed**（`YsmFileValidatorTest` 6、`PlatformUrlTest` 5、`YsmDirectoryLocatorTest` 6、`ModelSynchronizerTest` 12、`SessionAndFilesTest` 5、`PlatformApiClientTest` 10）+ **`RealBackendIntegrationTest` 1 passed**（真实临时后端，默认 `gradlew test` 时跳过：45 项中 1 skipped）。`PlatformApiClientTest` 覆盖：`cleanClientToken` 拒绝网页 JWT / 空值 / 缺前缀；`clientMe` 发送令牌 + UUID 并解析账号与令牌摘要；UUID 不匹配 me/mine/download 均 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”；撤销 / 无效令牌 401 文案；`clientMine` 字段契约；下载携带 Bearer + `X-Minecraft-UUID`；跨源重定向同时丢弃两个头；403 `not_authorized` / 401 错误体映射；非法 UUID；不可达平台网络错误。`SessionAndFilesTest` 新增“按游戏 UUID 分文件保存、不同账号令牌不混用”。`ModelSynchronizerTest` 12 项（安装 / 幂等 / 更新只留当前版 / 仅改名不重下 / SHA-256 不符保留旧模型 / 大小不符 / 伪装类型 / 下载异常 / 撤销清理不碰玩家文件 / 元数据非法不下载 / 缺失本地文件重下 / stale 重试 / 进度与重复 ID）继续通过。
+- **真实后端端到端 1 passed**（临时 SQLite + 临时 `STORAGE_BASE_DIR` 启动真实 Uvicorn，端口 8765，`DEV_TEST_LOGIN_ENABLED=true`）：作者上传两个私有模型（仅一个授权给 TestPlayer UUID）→ 玩家在网页生成客户端令牌（列表无明文）→ `/api/client/me`（令牌 + UUID）→ UUID 不匹配 403 精确文案 → 网页 JWT 被本地拒绝 → `/api/client/models/mine` 只含已授权模型且为受控下载地址 → 未授权模型下载 403“未获授权下载该模型” → 下载安装校验 → unchanged → 作者更新文件 → 替换且旧版本不保留 → 重新生成令牌（旧令牌 401、新令牌可用）→ 撤销令牌后本地旧模型仍在 → 新令牌继续同步 unchanged → 作者立即撤销授权（`confirm` + `acknowledge_immediate`）→ 客户端只清理平台管理目录中的模型，玩家自己放在 `custom/` 的 `.ysm` 仍在。跑完临时数据库 / 存储已删除、临时进程已关闭、端口 8765 已关闭。
+- **未执行**：带图形界面的真实 Minecraft 客户端 + YSM 手动验收（本机无正版启动会话 / 无头 OpenGL 环境）；需按 `client-mod/MANUAL_ACCEPTANCE.md` 在真实客户端完成（包括游戏内命令显示、下载进度动作栏、YSM Alt+Y 能看到模型并手动切换、更新重启生效等）。

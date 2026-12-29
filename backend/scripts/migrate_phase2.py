@@ -2,7 +2,7 @@
 """阶段一增量数据库迁移脚本（可重复执行，不删除已有数据）。
 
 做什么：
-  - 建新表：model_versions（模型版本记录）、notifications（站内通知）
+  - 建新表：model_versions（模型版本记录）、notifications（站内通知）、client_tokens（独立客户端令牌）
   - 给 users / models / authorizations 增量补列：软删除、公开状态、版本、更新时间、"
     封面、删除/撤销缓冲与清理时间等
   - 把旧数据回填为安全默认：is_public=false（旧模型不会突然公开）、version='未标注'、
@@ -29,7 +29,7 @@ from sqlalchemy import func, select  # noqa: E402
 
 from app.config import load_settings  # noqa: E402
 from app.database import build_engine, build_session_factory, init_database  # noqa: E402
-from app.models import Authorization, Model, ModelVersion, Notification, User  # noqa: E402
+from app.models import Authorization, ClientToken, Model, ModelVersion, Notification, User  # noqa: E402
 from app.services.lifecycle import run_cleanup  # noqa: E402
 from app.services.settings_service import ensure_default_settings  # noqa: E402
 
@@ -53,6 +53,7 @@ def main(argv: list[str] | None = None) -> int:
                 "authorizations": db.scalar(select(func.count()).select_from(Authorization)) or 0,
                 "model_versions": db.scalar(select(func.count()).select_from(ModelVersion)) or 0,
                 "notifications": db.scalar(select(func.count()).select_from(Notification)) or 0,
+                "client_tokens": db.scalar(select(func.count()).select_from(ClientToken)) or 0,
             }
             cleanup = None
             if args.cleanup:
@@ -60,7 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         print("阶段一增量迁移完成（可重复执行，未删除任何已有账号 / 模型 / 授权 / 配置）。")
         print(
             "  数据统计：用户 {users} · 模型 {models} · 授权 {authorizations} · "
-            "版本记录 {model_versions} · 通知 {notifications}".format(**counts)
+            "版本记录 {model_versions} · 通知 {notifications} · 客户端令牌 {client_tokens}".format(**counts)
         )
         print("  旧模型默认：is_public=false、version='未标注'、status=active；已有模型已补当前版本快照。")
         if cleanup is not None:

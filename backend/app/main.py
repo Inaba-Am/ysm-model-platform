@@ -19,6 +19,8 @@ from .routers import (
     admin,
     auth,
     avatars,
+    client,
+    client_tokens,
     market,
     microsoft_oauth,
     models,
@@ -133,6 +135,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.avatar_cache = {}
 
     app.include_router(auth.router)
+    app.include_router(client_tokens.router)
+    app.include_router(client.router)
     app.include_router(avatars.router)
     app.include_router(microsoft_oauth.router)
     app.include_router(profile.router)

@@ -1,6 +1,6 @@
 # PROGRESS — 项目进度与交接
 
-> 交接快照：2026-12-29（最终收尾）。当前分支 `main`；GitHub 仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`），其后阶段一各轮增量已本地提交、待最终推送，未改写历史。最终收尾复跑：**111 passed**，前端 `node --check app/static/app.js` 通过（无独立前端构建流水线）；仓库安全扫描未发现已跟踪的 `.env` / 数据库 / 存储 / 日志 / 虚拟环境或真实密钥 / Token。
+> 最终收尾快照：2026-12-29。当前分支 `main`，GitHub 仓库 <https://github.com/Inaba-Am/ysm-model-platform>；阶段一全部增量已提交并推送到 `main`（最新提交号见 `git log -1 --oneline`），未改写历史。最终收尾复跑：**111 passed**，前端 `node --check app/static/app.js` 通过（无独立前端构建流水线）；仓库安全扫描未发现已跟踪的 `.env` / 数据库 / 存储 / 日志 / 虚拟环境或真实密钥 / Token。
 
 ## 最新更新（续）：手动 UUID 授权 + 作者玩家功能 + 领取状态 + 正版头像（2026-12-29）
 
@@ -100,6 +100,8 @@
 - 自动化测试：`tests/test_seed_test_accounts.py` 4 项（三账号创建与幂等、保留现有 admin 且重置只作用于 test_* 账号、启动开关、三账号端到端流程：作者上传公开模型 → 更新元数据 → 重新上传文件新增版本 → 上传私有模型并按测试玩家 UUID 授权；玩家市场自助领取 → `/mine` / 下载 → 通知；管理员查看用户 / 作者 / 模型列表与通知记录）。
 - 该轮全量回归（当时）：**83 passed, 19 warnings in 约 39.5s**（78 项原回归 + 4 项种子账号 + 1 项 CSS 布局回归）；最新结果 **94 passed** 见上方。
 
+> 历史提示：下方第 0–7 节保留阶段一各轮开发过程记录，部分早期描述（如“公开市场未实现”“管理员仅 CLI 创建”“本地密码登录”“旧导航”）已被顶部 2026-12-29 最新更新及 README.md / SPEC.md 取代；当前最终状态以上述最新文档为准。
+
 ## 0. 阶段一增量交接快照（本次完成，见 SPEC.md 最新版本）
 
 ### 0.1 本次完成范围
@@ -162,7 +164,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 
 ### 0.5 提交
 
-本轮改动只做本地 `git commit`，不 push、不改写历史、不删 `.gitignore`。未创建 `client-mod` / `server-plugin` / `ysm-adapter`。
+阶段一各轮改动先本地 `git commit`，最终收尾后已统一推送到 `main`，未改写历史、未删除 `.gitignore`。阶段一未创建 `client-mod` / `server-plugin` / `ysm-adapter`。
 
 ## 1. 总体状态
 
@@ -176,15 +178,15 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 | 阶段二：Forge 客户端模组 | ⛔ 未开始 | 没有 `client-mod`、登录/下载/校验代码 |
 | 阶段三：单人/局域网 YSM 广播适配 | ⛔ 未开始 | 没有 `ysm-adapter`、没有写死或实现任何 YSM 频道/payload |
 | 阶段四：Spigot/Paper 插件 | ⛔ 未开始 | 没有 `server-plugin` |
-| 公开市场 | ⛔ 当前不存在 | 无市场路由、页面或数据表；`covers/`、`tmp/` 仅为存储预留目录 |
+| 公开市场 | ✅ 已完成 | 公开列表 / 详情 / 搜索 / 分页 / 排序 / 自助领取；作者资料页、领取状态、作者名链接见顶部最新更新与 `SPEC.md` |
 
 ## 2. 已完成功能
 
 ### 2.1 基础后端与账号
 
 - FastAPI 应用工厂与生命周期；`/admin/` 提供无外部 CDN 的原生 HTML/CSS/JS 控制台；`/docs` Swagger；`/api/health` 健康检查。
-- 用户角色 `player` / `author` / `admin`，状态 `active` / `pending`；管理员仅由 CLI 创建，不开放自助注册。
-- 本地密码登录保留给管理员与历史账号：bcrypt 哈希、HS256 JWT 7 天有效期、`GET /api/auth/me` 每次校验账号状态。
+- 用户角色 `player` / `author` / `admin`，状态 `active` / `pending` / `disabled` / `deleted`；管理员可由 CLI、`BOOTSTRAP_ADMIN_MINECRAFT_UUID` 的首次 Microsoft OAuth 或后台角色管理产生，不开放手填 UUID 自助注册。
+- **默认 / 生产只允许 Microsoft OAuth**；本地密码登录接口在默认模式 403，仅 `DEV_TEST_LOGIN_ENABLED=true` 的本地测试模式保留给旧自动化 / 种子账号接口（前端无密码表单）；bcrypt 哈希、HS256 JWT 7 天有效期、`GET /api/auth/me` 每次校验账号状态。历史 `password_hash` 数据保留。
 - 旧的手填 UUID 注册 `POST /api/auth/register` 已停用，返回 `410 Gone`（不出现在 OpenAPI）。
 - API Key：`ysm_` 前缀 + 256 bit 随机值，明文只在创建响应出现一次；数据库仅存 SHA-256 哈希与前缀；可管理员禁用/启用。
 
@@ -218,19 +220,19 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 - OAuth 配置仅管理员可读写，存数据库 `system_settings`：`microsoft_oauth_enabled`、`microsoft_client_id`、`microsoft_tenant_id`、`microsoft_redirect_uri`、加密的 client secret。代码、`.env`、`.env.example` 不含任何真实 Client ID / Tenant ID / Redirect URI / Secret。
 - 校验：Client ID 为 GUID；Tenant 支持 `consumers` / `organizations` / `common` / 租户 GUID；Redirect URI 必须是绝对地址且路径严格为 `/api/auth/microsoft/callback`，仅本机 loopback 可用 http，正式地址必须 https，禁止查询参数/`#`/用户信息。
 - 配置每次请求从数据库读取，保存立即生效无需重启。公开 `GET /api/auth/microsoft/status` 只返回 `{enabled: bool}`。
-- 未启用或配置不完整：登录/注册页隐藏 Microsoft 按钮并提示；直接访问发起地址 503；后台显示缺失项。
+- 未启用或配置不完整：生产登录页只显示“Microsoft 登录暂未启用”的配置提示（不回退本地密码表单）；直接访问发起地址 503；后台显示缺失项。启用且 Client ID / Tenant / Redirect URI 完整时 `GET /api/auth/microsoft/status` 返回 `{"enabled":true}`，登录页显示可点击 Microsoft 登录按钮。
 - 成功：按已验证 `minecraft_uuid` 查找或创建账号，写入 `minecraft_name`、`minecraft_verified_at`；新账号 `username` 为玩家名小写（冲突时追加 UUID 短后缀，不接管旧账号），`password_hash` 为不可用于登录的 `!oauth!...` 占位。
 - 新玩家 `active`；新作者遵循 `auto_approve_authors`（默认 `false` → `pending`，管理员审批后同一微软账号可登录）。已有账号角色不被后续 `role` 参数改变。
 - 回调成功不把 JWT 放 URL：写一次性短期登录兑换码的 HttpOnly Cookie（数据库只存哈希，120 秒），302 `/admin/?oauth=success`，前端 `POST /api/auth/microsoft/exchange` 换取应用自己的 JWT。
 - 失败：302 `/admin/?oauth_error=<稳定错误码>`，前端中文提示；覆盖 `oauth_not_configured`、`oauth_config_error`、`oauth_state_invalid`、`oauth_denied`、`oauth_token_exchange_failed`、`oauth_service_unavailable`、Xbox 封禁/无档案/地区/家长/未成年错误、`xsts_auth_failed`、`minecraft_app_not_approved`、`minecraft_no_profile`、`minecraft_auth_failed`、`minecraft_service_unavailable`、`author_pending`、`oauth_internal_error` 等。
 - 下游 Microsoft / Xbox / XSTS / Minecraft token 只在单次回调内存使用，不写库、不写日志、不返回浏览器；不保存 refresh token。
-- **历史手填 UUID 账号不自动升级为已验证**；仍可按原密码登录控制台，但不能作为玩家使用 `/models/mine` 或受控下载。`GET /api/auth/me` 返回 `minecraft_name`、`minecraft_verified`。
+- **历史手填 UUID 账号不自动升级为已验证**；默认密码登录已停用，仅本地测试模式可旧密码登录（前端不提供表单），且不能作为玩家使用 `/models/mine` 或受控下载。`GET /api/auth/me` 返回 `minecraft_name`、`minecraft_verified`、`display_name`、`bio`、`verified_badge`、`avatar_url` 等字段。
 
 ### 2.4 存储设置与迁移
 
 - 管理员后台“系统设置 → 存储设置”与 OAuth 配置并列；仅 `role=admin` 可读写，数据库文件位置仍只由 `DATABASE_URL` 控制，后台无修改入口。
 - `system_settings.storage_root` 默认 `./storage`，相对路径锚定 `backend/`；保存为规范化绝对路径；实际默认位置 `backend/storage/`。
-- 固定子目录自动创建：`models/`（.ysm 模型本体）、`covers/`（封面图片预留，当前无封面业务）、`tmp/`（临时下载/迁移）。
+- 固定子目录自动创建：`models/`（.ysm 模型本体）、`covers/`（封面图片，已实现封面业务）、`tmp/`（临时下载/迁移）。
 - 保存校验：去空白；拒绝控制字符/NUL、`~`、任何 `..`；拒绝磁盘/文件系统根、Windows/Program Files/ProgramData 等系统关键目录、用户主目录本身、`.ssh`/`.gnupg`、`backend/` 本身、`backend/app`（含公开静态目录）、`.venv`；自动创建；拒绝普通文件/冲突固定子目录/符号链接重定向；根目录与每个固定子目录实际写探针并清理；非法保存 422 且不改配置。
 - `GET /api/admin/settings` 额外返回 `storage_root`、`storage_root_effective`、`storage_available_bytes`、`storage_used_bytes`、`storage_legacy_file_count`。
 - 新上传 `local_path` 为相对 `storage_root` 的 POSIX 风格路径 `models/<32hex><安全扩展名>`，不保存绝对路径；外链模型 `local_path=NULL`。旧版裸文件名（位于历史 `UPLOAD_DIR`）在迁移前仍兼容读取，迁移后更新为相对路径。
@@ -250,10 +252,9 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 ### 2.5 Web 管理后台
 
 - 地址：`http://127.0.0.1:8000/admin/`（或部署域名 `/admin/`）。
-- 登录页：管理员/历史本地账号用用户名密码；配置启用时显示白色 **使用 Microsoft 账号登录**。注册页不再有用户名/UUID/密码手填框，只有角色选择（player/author）与 Microsoft 按钮；未配置时隐藏按钮并提示。
-- 管理员导航：模型管理、作者审批、API Key、系统设置。
-- 作者导航：我的模型（只能管理自己的）。
-- 玩家导航：我的授权（只读列表；要求已验证账号）。
+- 登录页：生产 / 默认只显示 Microsoft OAuth 登录单入口（首次登录身份选择 + 可点击 Microsoft 按钮；OAuth 未配置时只显示配置提示，不回退本地密码表单）；仅 `DEV_TEST_LOGIN_ENABLED=true` 显示 TestAdmin / TestAuthor / TestUser 快捷按钮与“仅本地 / 自动化测试”说明，无登录 / 注册 tab、无用户名 / 密码 / 登录后台表单。
+- 管理员导航：模型管理、公开市场、作者管理、用户管理、删除 / 撤销队列、通知记录、API Key、系统设置、账号管理。
+- 作者导航：玩家中心（模型市场 / 我的授权 / 消息通知）+ 作者工作台（我的模型 / 账号管理）；玩家导航：模型市场 / 我的授权 / 消息通知 / 账号管理。
 - 模型管理：登记模型弹窗（外链 / 上传文件切换、自动 SHA-256）、卡片展示大小/摘要/来源、授权管理弹窗（授予/撤销）、删除二次确认。
 - 作者审批：待审批列表通过/拒绝、全部作者状态、侧栏待审批徽标。
 - API Key：生成（黄色一次性明文提示，可复制，关闭后只显示前缀）、禁用/重新启用。
@@ -261,9 +262,9 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 
 ## 3. 数据模型现状
 
-- `users`：`id, username, password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, role, status, created_at`；部分唯一索引 `uq_users_verified_minecraft_uuid (minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL`。
+- `users`：`id, username, password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, display_name, bio, role, status, created_at, deleted_at`；部分唯一索引 `uq_users_verified_minecraft_uuid` 与 `uq_users_display_name_active`；`display_name` 非空、`bio` 可空。
 - `models`：`id, author_id, name, source_type, download_url, local_path, sha256_hash, file_size, created_at`；上传模型 `local_path` 当前为相对 `storage_root`，旧记录迁移前为裸文件名。
-- `authorizations`：`id, model_id, player_uuid, user_id, created_at`；`(model_id, player_uuid)` 唯一。
+- `authorizations`：`id, model_id, player_uuid, user_id, source(manual_uuid/self_claim), status(active/pending_revoke/revoked), revoke_after, revoked_at, purge_after, purged_at, revoked_by_id, created_at`；`(model_id, player_uuid)` 唯一；`player_uuid` 不要求对应已注册 users 行。
 - `system_settings`：`key, value`；默认含 `auto_approve_authors=false`、`microsoft_oauth_enabled=false`、`microsoft_client_id=""`、`microsoft_tenant_id=""`、`microsoft_redirect_uri=""`、`microsoft_client_secret_encrypted=""`、`storage_root="./storage"`。
 - `api_keys`：`id, name, key_hash, prefix, enabled, created_at`。
 - `oauth_states`：`state_hash, code_verifier, role, client_id, tenant_id, redirect_uri, created_at, expires_at`。
@@ -306,7 +307,7 @@ cd backend
 .\.venv\Scripts\python.exe -m app.cli reset-password --username admin
 ```
 
-登录：启动后浏览器打开 `http://127.0.0.1:8000/admin/`，在“登录”Tab 输入 `admin` 与创建/重置时设置的密码。管理员用账号密码登录；只有配置并启用 Microsoft OAuth 后，玩家/作者才可走微软登录。当前数据库已有本地管理员 `admin`，但**密码不在文档或仓库中**；遗忘请直接运行 `reset-password`。
+登录：启动后浏览器打开 `http://127.0.0.1:8000/admin/`。**默认 / 生产只显示 Microsoft OAuth 登录入口**（首次登录身份选择 + 按钮）；配置并启用 OAuth 后，可通过 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 的 UUID 首次 OAuth 登录成为管理员。本地测试可在 `backend/.env` 设置 `DEV_TEST_LOGIN_ENABLED=true` 后重启，登录页只显示 **TestAdmin / TestAuthor / TestUser** 三个快捷按钮（分别对应 `admin` / `test_author` / `test_player` 测试账号）；默认不显示用户名 / 密码表单，`/api/auth/login` 仅测试模式可用。真实 OAuth 在 Minecraft API 审批未完成前最后一步 403 属正常。
 
 ### 4.3 常用地址
 
@@ -332,6 +333,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 - `tests/test_models_access.py`：上传/外链/哈希、路径安全、授权、`/mine`、lookup、下载、权限边界。
 - `tests/test_platform_meta.py`：表结构、OpenAPI、静态后台、旧库迁移。
 - `tests/test_storage_settings.py`：存储默认值/目录/空间、路径校验、409、迁移成功/幂等、目标冲突、源损坏、DB 回滚、空间不足、旧版收养、迁移脚本子进程。
+- `tests/test_increment_uploads_versions.py`、`test_increment_market.py`、`test_increment_lifecycle_admin.py`、`test_increment_migration.py`、`test_seed_test_accounts.py`、`test_delete_confirmation.py`、`test_security_audit.py`、`test_identity_profile_oauth.py`、`test_public_author_page.py`、`test_manual_uuid_author_avatar.py`：阶段一增量与最终收尾功能回归（最新总结果 111 passed）。
 
 历史人工 / 真实进程验收记录见 README 与 `docs/ACCEPTANCE.md`：真实 Uvicorn OAuth 20 项、真实 Uvicorn 存储 34 项（复制旧库，2 个旧模型 2,501,187 字节）、无头 Chrome OAuth 22 项 + 存储 17 项。真实微软 / Xbox / Minecraft 线上登录仍需要部署者自己的 Azure 应用与 Minecraft API 审批。
 
@@ -341,9 +343,9 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 2. **Minecraft Java 实际为个人微软账号**：Tenant 推荐 `consumers`；后台允许租户 GUID / `organizations` / `common`，但是否能完成 Xbox/Minecraft 链由微软决定。
 3. **历史未验证账号**：不会自动升级；旧玩家需微软登录/注册为新已验证账号。旧库两个上传模型仍为旧 `local_path` 裸文件名时，后台会显示旧版待迁移提示，可用按钮或脚本迁移；旧文件保留作备份。
 4. **PostgreSQL 未实机集成测试**：全部自动化与真实进程验收均在 SQLite；生产切换前在预发 PG 复跑。
-5. **存储迁移同步执行**：大文件/慢盘可能耗时长，必要时用脚本在维护窗口运行；只迁移 `source_type=upload` 的模型记录，未登记的孤立旧文件不自动搬运也不删除；`covers/`、`tmp/` 预留，当前无封面上传业务。
-6. **阶段二～四未开始**：客户端模组、YSM 协议适配/广播、服务端插件均未实现。YSM 协议适配必须先调研真实验证，禁止编造频道名/payload。
-7. **公开市场未实现**：无相关路由/页面/表。
+5. **存储迁移同步执行**：大文件/慢盘可能耗时长，必要时用脚本在维护窗口运行；只迁移 `source_type=upload` 的模型记录，未登记的孤立旧文件不自动搬运也不删除；`covers/` 已用于封面业务，`tmp/` 预留。
+6. **阶段二～四未开始（阶段二从此开始）**：阶段二**只做 Forge 1.20.1 客户端基础**：登录、进服同步 + 冷却、下载校验、玩家独立目录、临时下载成功再替换、本地只留当前生效版、完成提示；**先不做广播、暂不碰 YSM 协议**。阶段三 YSM 协议适配/广播必须先调研真实验证，禁止编造频道名/payload；阶段四服务端插件未实现。阶段二增量提醒：客户端平台地址必须可配置（不要写死 localhost）；旧模型更新替换规则需在客户端实现时定义并验证（先下载临时文件 → 校验 → 成功再替换 → 失败保留旧模型 → 本地只留当前生效版）。
+7. **外部等待项**：Minecraft API 访问审批（<https://aka.ms/mce-reviewappid>）尚未完成；通过前真实 OAuth 最后一步 403 属正常，本地 / 自动化用 MockTransport 与开发测试登录验证。
 8. 其它：外链自动哈希有 SSRF 面（可关闭 `REMOTE_HASH_ENABLED`）；外链不代理内容；上传没有 MIME/扩展名白名单；Web JWT 存 localStorage，生产应上 HTTPS/CSP；不保存 refresh token，无服务端 JWT 吊销列表。
 
 ## 7. 关键文档与入口

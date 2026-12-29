@@ -20,6 +20,7 @@ from .security import make_dummy_hash
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import StorageConfigError, ensure_storage_layout, get_storage_config
 from .services.lifecycle import run_cleanup
+from .services.test_accounts import seed_test_accounts
 
 logger = logging.getLogger("app")
 
@@ -62,6 +63,13 @@ async def lifespan(app: FastAPI):
     storage_display = "<unavailable>"
     with app.state.session_factory() as db:
         ensure_default_settings(db)
+        if settings.seed_test_accounts:
+            seeded = seed_test_accounts(db, settings)
+            logger.warning(
+                "SEED_TEST_ACCOUNTS is enabled: test accounts seeded (created=%s). "
+                "Do not enable this in production; change those passwords or remove the accounts.",
+                ",".join(seeded["created"]) or "none",
+            )
         try:
             storage_config = get_storage_config(db, settings)
             ensure_storage_layout(storage_config.effective_root)

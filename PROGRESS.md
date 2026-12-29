@@ -2,6 +2,29 @@
 
 > 交接快照：2026-12-28。当前分支 `main`，GitHub 公开仓库 <https://github.com/Inaba-Am/ysm-model-platform> 上一次已推送提交为 `11847a1`（`stage1 backend with oauth and admin base`）；阶段一增量已完成并本地提交为 `6463bb7`（`feat: stage one increment — public market, versions, soft delete, notifications, admin management`），未 push、未改写历史。
 
+## 最新更新：卡片按钮布局修复 + 本地测试账号（2026-12-29）
+
+### 布局修复（全部模型卡片底部按钮溢出 / 重叠）
+
+- `.card-actions` 改为 `display:flex; flex-wrap:wrap; gap:8px; padding:4px 2px 2px; min-width:0; max-width:100%; flex:1 1 100%; justify-content:flex-end`，按钮 `flex:0 0 auto`，在卡片宽度内自动多行、不溢出卡片、不重叠；底部“删除”继续使用 `btn-ghost-danger` 危险样式。
+- 模型网格改为 `minmax(min(330px, 100%), 1fr)`，窄屏（≤640px）由媒体查询降为单列；市场网格同理 `minmax(min(250px, 100%), 1fr)`。长简介 / 长 SHA / 长名称增加 `overflow-wrap:anywhere`，避免撑破卡片。
+- 同类容器一并检查修复：表格操作列 `.table-actions`、作者申请 `.request-actions`、玩家“我的授权” `.my-card-actions`（`.my-card` 允许换行）、版本记录 `.version-row` / `.version-actions`、通知 `.notification-row`；390px 下 `.detail-meta` 单列、`.my-card-actions` / `.version-actions` 占满整行。表格保持 `.table-wrap` 内部横向滚动，页面本身不再出现横向溢出。
+- 验证：项目无独立前端构建流水线（`app/static/app.js` / `styles.css` 由 FastAPI 直接提供，无 package.json），以 `node --check app/static/app.js` 作为前端语法构建检查；headless Chrome + CDP 在 **1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px** 实测模型卡片、用户 / 作者列表、市场详情、版本 / 更新弹窗、我的授权、通知页：**55/55 通过**，`.card-actions` 计算样式为 `flex-wrap: wrap`，按钮不重叠且均在卡片与视口内，480px 以下实际多行排列，无页面级横向滚动、无 JS 异常 / console.error / Log error。新增 CSS 回归断言在 `backend/tests/test_platform_meta.py`。
+
+### 本地 / 测试种子账号（三个均可用户名密码直接登录）
+
+| 用户名 | 密码 | 角色 | 测试 Minecraft UUID | 状态 / 说明 |
+| --- | --- | --- | --- | --- |
+| `admin` | `YesAdmin#2026` | `admin` | 无 | **保留现有默认测试管理员账号**；种子脚本默认不会覆盖已存在的 admin 密码 |
+| `test_author` | `YesAuthor#2026` | `author` | `22222222-2222-4222-8222-222222222222` | `active`（正常 / 已通过），`minecraft_verified=true`，`minecraft_name=TestAuthor` |
+| `test_player` | `YesPlayer#2026` | `player` | `11111111-1111-4111-8111-111111111111` | `active`（正常），`minecraft_verified=true`，`minecraft_name=TestPlayer` |
+
+- 已在本地 `backend/data/yes.db` 执行种子脚本：新建 `test_author`、`test_player`，`admin` 已存在被跳过（原密码 / 账号未改动）；现有 `demo_*` / 其他账号数据均保留。
+- 脚本：`backend/scripts/seed_test_accounts.py`（支持 `--database-url`、`--reset-passwords`）；CLI：`python -m app.cli seed-test-accounts [--reset-passwords]`；服务 `app/services/test_accounts.py::seed_test_accounts` 幂等，默认只创建缺失账号，`--reset-passwords` 只恢复 `test_author` / `test_player` 的测试密码 / 角色 / 已验证测试 UUID，**不会改动现有 admin**。
+- 启动开关：`SEED_TEST_ACCOUNTS=true` 时应用 lifespan 启动执行同一幂等种子；默认 **false**（`.env.example` 已注明）。生产部署**必须保持 false**，并修改密码或删除这三个测试账号；固定测试密码仅用于本地 / 测试环境。
+- 自动化测试：`tests/test_seed_test_accounts.py` 4 项（三账号创建与幂等、保留现有 admin 且重置只作用于 test_* 账号、启动开关、三账号端到端流程：作者上传公开模型 → 更新元数据 → 重新上传文件新增版本 → 上传私有模型并按测试玩家 UUID 授权；玩家市场自助领取 → `/mine` / 下载 → 通知；管理员查看用户 / 作者 / 模型列表与通知记录）。
+- 本次全量回归：**83 passed, 19 warnings in 约 39.5s**（78 项原回归 + 4 项种子账号 + 1 项 CSS 布局回归）。
+
 ## 0. 阶段一增量交接快照（本次完成，见 SPEC.md 最新版本）
 
 ### 0.1 本次完成范围
@@ -19,7 +42,7 @@
 | 管理员补充 | ✅ | 用户列表（UUID 验证状态 / 已授权模型 / 取消授权 / 禁用 / 重置密码 / 软删除 / 修改）；作者管理（审批 / 禁用 / 修改 / 删除 / 已上传模型）；模型列表详情编辑 / 下架 / 恢复 / 删除 / 转移作者 / 授权数量；删除撤销队列、通知记录、手动清理；最后管理员保护；删除作者前必须处理模型 |
 | 前端控制台 | ✅ | 市场、通知、用户管理、作者管理、队列、通知记录页面；模型更新 / 版本 / 封面 / 删除与撤销方式选择；设置页上传限制与版本保留；私有封面走 Bearer blob 加载 |
 | 数据库迁移 | ✅ | `init_database()` 幂等增量升级 + 回填当前版本快照；独立脚本 `backend/scripts/migrate_phase2.py`（`--database-url` / `--cleanup`），旧数据不删，旧 OAuth / 存储配置不动 |
-| 自动化测试 | ✅ | 78 passed（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留并通过；新增 15 项增量测试） |
+| 自动化测试 | ✅ | **83 passed**（原 63 项按新上传 / 软删除语义适配，OAuth 测试全部保留并通过；15 项增量测试 + 4 项测试账号 + 1 项 CSS 布局回归；最新见顶部） |
 | 浏览器冒烟 | ✅ | headless Chrome 137 + CDP：25/25，通过管理员 / 玩家登录、市场领取、各新页面与弹窗；无 JS 异常 / console.error / Log error |
 
 ### 0.2 增量 API 速查
@@ -45,7 +68,7 @@
 cd backend
 $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
-# 78 passed, 18 warnings in 37.5s（约）
+# 83 passed, 19 warnings in 39.5s（约）
 ```
 
 新增测试：`tests/test_increment_uploads_versions.py`、`tests/test_increment_market.py`、`tests/test_increment_lifecycle_admin.py`、`tests/test_increment_migration.py`。既有 `test_microsoft_oauth.py` 完整保留（MockTransport，不依赖真实 Minecraft API 审批），仅将其中的上传样本包装成合法 YSGP 容器、下载断言按实际入库字节调整。
@@ -224,7 +247,7 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 .\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings
 ```
 
-最近一次执行结果：**78 passed, 18 warnings in 约 37.5s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节。
+最近一次执行结果：**83 passed, 19 warnings in 约 39.5s**（警告来自 FastAPI / Starlette / PyJWT 测试依赖的弃用或测试伪造短密钥提示，不是失败）。外部微软认证链由 `tests/test_microsoft_oauth.py` 的 `httpx.MockTransport` 完整模拟，无需真实微软账号、Token 或网络。本次新增测试文件见第 0.4 节与顶部“最新更新”。
 
 测试文件：
 

@@ -1,9 +1,10 @@
-"""运维命令行：创建管理员、重置密码、初始化数据库。
+"""运维命令行：创建管理员、重置密码、初始化数据库、种子测试账号（仅本地）。
 
 用法（在 backend 目录下）：
     .venv\\Scripts\\python.exe -m app.cli create-admin --username admin
     .venv\\Scripts\\python.exe -m app.cli reset-password --username admin
     .venv\\Scripts\\python.exe -m app.cli init-db
+    .venv\\Scripts\\python.exe -m app.cli seed-test-accounts
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ from .models import User
 from .security import hash_password
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import get_storage_config, validate_and_prepare_storage_root
+from .services.test_accounts import public_test_account_rows, seed_test_accounts
 from .utils import normalize_minecraft_uuid, normalize_username
 
 
@@ -108,6 +110,31 @@ def cmd_reset_password(args: argparse.Namespace, settings: Settings) -> int:
         engine.dispose()
 
 
+def cmd_seed_test_accounts(args: argparse.Namespace, settings: Settings) -> int:
+    """仅本地 / 测试环境：创建固定密码的 admin / test_author / test_player。"""
+
+    engine, session_factory = _prepare(settings)
+    try:
+        with session_factory() as db:
+            result = seed_test_accounts(db, settings, reset_passwords=args.reset_passwords)
+        print("测试账号种子已处理（本地 / 测试环境专用，生产必须修改密码或关闭）。")
+        print(f"  新建：{', '.join(result['created']) or '无'}")
+        print(f"  重置为测试值：{', '.join(result['updated']) or '无'}")
+        print(f"  已存在跳过：{', '.join(result['skipped']) or '无'}")
+        for row in public_test_account_rows():
+            print(
+                "  {username} / {password} / role={role} / uuid={uuid}".format(
+                    username=row["username"],
+                    password=row["password"],
+                    role=row["role"],
+                    uuid=row["minecraft_uuid"] or "（无）",
+                )
+            )
+        return 0
+    finally:
+        engine.dispose()
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m app.cli", description="YES 平台运维命令行（阶段一）")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -125,6 +152,17 @@ def build_parser() -> argparse.ArgumentParser:
     p_reset.add_argument("--username", required=True)
     p_reset.add_argument("--password", help="新密码；省略则交互式不回显输入（推荐）")
     p_reset.set_defaults(func=cmd_reset_password)
+
+    p_seed = sub.add_parser(
+        "seed-test-accounts",
+        help="本地/测试：创建 admin / test_author / test_player 固定密码测试账号（生产勿用）",
+    )
+    p_seed.add_argument(
+        "--reset-passwords",
+        action="store_true",
+        help="把已存在的 test_author / test_player 重置为文档测试密码（不会改动现有 admin）",
+    )
+    p_seed.set_defaults(func=cmd_seed_test_accounts)
     return parser
 
 

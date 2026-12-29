@@ -46,6 +46,15 @@
 - 已删除 / 禁用账号的 Microsoft 登录返回 `oauth_error=account_disabled`（前端有中文提示），不会绕过禁用状态。
 - 错误码、XSTS XErr 映射、Secret Fernet 加密 / 掩码 / 不回显 / 不写日志、`GET /api/auth/microsoft/status` 只返回 `{enabled}` 等均保持上一轮实现不变。
 
+### 3.4 本地 / 测试种子账号（仅本地 / 测试环境）
+
+- 默认不自动创建（`SEED_TEST_ACCOUNTS=false`）；可用 `scripts/seed_test_accounts.py`、`python -m app.cli seed-test-accounts`，或设置 `SEED_TEST_ACCOUNTS=true` 在启动时幂等创建：
+  - `admin` / `YesAdmin#2026` / `role=admin` / 无 Minecraft UUID（保留现有默认测试管理员；seed 不覆盖已存在的 `admin`）
+  - `test_author` / `YesAuthor#2026` / `role=author` / 已验证测试 UUID `22222222-2222-4222-8222-222222222222`（active、minecraft_name=TestAuthor）
+  - `test_player` / `YesPlayer#2026` / `role=player` / 已验证测试 UUID `11111111-1111-4111-8111-111111111111`（active、minecraft_name=TestPlayer）
+- `--reset-passwords` 只恢复 `test_author` / `test_player` 的固定测试密码、角色、active 状态与测试 UUID，不会改动现有 admin。`backend/data/yes.db` 已种子 `test_author` 与 `test_player`，原有 `admin` / 其他账号保留。
+- **仅用于本地 / 测试环境；固定测试密码是公开的。生产部署必须修改密码或删除这些账号，并保持 `SEED_TEST_ACCOUNTS=false`。**
+
 ## 4. 系统设置（仅管理员）
 
 - `GET /api/admin/settings`、`PUT/PATCH /api/admin/settings`：管理员 JWT；部分更新，未提交字段保持不变；未知字段（如 `database_url`）422。
@@ -206,6 +215,7 @@
 - 管理员通知记录：时间、接收用户 / UUID、类型、标题与内容、已读 / 未读。
 - 系统设置：保留作者审批、Microsoft OAuth 配置组、存储设置；新增“上传限制与版本保留”组（模型最大 MB、封面最大 MB、保留策略 count/days、旧版本数量、旧版本天数，保存后立即生效）。
 - 玩家我的授权：卡片保留认证字段；可下载当前版本（上传走 Bearer blob 下载，外链打开原始 URL）。
+- 模型卡片底部 `.card-actions` 使用 `flex-wrap:wrap` + gap / padding，管理员多按钮（更新 / 版本 / 授权 / 下架或恢复 / 转移 / 删除）在卡片宽度内自动多行、不溢出、不重叠；删除保持危险样式。`model-grid` / `market-grid` 使用 `minmax(min(..., 100%), 1fr)`，≤640px 单列；表格操作列、作者申请、我的授权、版本行、通知行同样允许换行；长文本 `overflow-wrap:anywhere`，页面在 1440→360px 宽度无横向溢出（表格仅 `.table-wrap` 内部滚动）。
 
 ## 8. 非功能与已知限制
 
@@ -229,7 +239,8 @@
 
 ## 10. 验收基线
 
-- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **78 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 新增 15 项增量测试；警告为依赖 / 测试短密钥提示，不是失败）。
-- 新增测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）。
+- 自动化：在 `backend/` 运行 `.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`，当前 **83 passed**（原阶段一 63 项已适配新语义并保留全部 OAuth 测试 + 15 项增量测试 + 4 项种子账号 + 1 项 CSS 布局回归；警告为依赖 / 测试短密钥提示，不是失败）。
+- 测试文件：`tests/test_increment_uploads_versions.py`（`.ysm` 扩展名 / 文件头 / 大小上限 / 封面 / 字段 / 更新 / 版本保留）、`tests/test_increment_market.py`（市场列表 / 详情 / 搜索分页 / 自助领取 / 取消公开选择）、`tests/test_increment_lifecycle_admin.py`（缓冲 / 立即 / 取消 / 清理 / 通知 / 管理员用户、作者、模型、队列与保护规则）、`tests/test_increment_migration.py`（旧库迁移 / 脚本幂等 / 设置校验 / OpenAPI 契约）、`tests/test_seed_test_accounts.py`（三个测试账号、保留现有 admin、启动开关、作者上传 / 更新 / 授权 + 玩家领取 / 下载 / 通知 + 管理员列表端到端）、`tests/test_platform_meta.py`（含新增 card-actions 换行 / 网格 / 窄屏 CSS 守卫）。
 - 本次浏览器冒烟（headless Chrome 137 + CDP，临时数据）：管理员登录 → 模型卡片 / 编辑 / 版本 / 授权弹窗 → 市场列表与详情 → 用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面 → 退出 → 玩家登录 → 市场自助领取确认 → 我的授权下载按钮 → 通知页面；**25/25 通过，无 JS 异常 / console.error / Log error**。临时服务器与 Chrome 已关闭并清理临时数据。
+- 本次卡片布局回归（headless Chrome + CDP，临时数据）：在 1440/1100/900/768/640/480/390/360px 检查模型卡片按钮容器（计算样式 `flex-wrap: wrap`、gap/padding、按钮不重叠且在卡片/视口内、480px 以下实际多行）、用户/作者表格操作列、市场详情、版本/更新弹窗、我的授权、通知页；**55/55 通过**，无页面横向滚动 / JS 异常 / console.error / Log error；`node --check app/static/app.js` 语法检查通过（项目无独立前端构建流水线，静态资源由 FastAPI 直接提供）。
 - 上一轮真实进程历史验收（OAuth 20 项、存储 34 项、无头 Chrome OAuth 22 项 + 存储 17 项）仍作为历史记录见 `PROGRESS.md` 与 `README.md`，本轮未重跑真实 Microsoft 线上认证（仍缺 Azure 凭据 / Minecraft API 审批）；OAuth 回归全部由 MockTransport 覆盖。

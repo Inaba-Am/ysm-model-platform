@@ -167,3 +167,15 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 9. **管理员用户 / 作者 / 模型**：用户管理显示 UUID 验证徽标、已授权模型与逐条取消授权；可禁用（旧令牌立即 403 / 登录 403）、重新启用、重置密码（弹窗显示一次临时密码，旧密码失效）、修改玩家名 / 角色 / 状态、软删除（默认列表隐藏，`status=deleted` 可查）。作者管理显示已上传模型数，可审批 / 禁用 / 修改 / 删除；作者有未处理模型时删除返回 409 `author_has_models`，需先在模型管理转移作者或下架 / 删除。管理员模型可下架（可选保留 / 立即 / 缓冲撤销授权）、恢复下架、转移作者、删除。最后管理员不可删除 / 禁用 / 降级（409 `last_admin`）。
 10. **队列与清理**：“删除 / 撤销队列”列出待执行模型删除、待执行授权撤销（可取消）、等待清理的已删除模型 / 已撤销授权、历史；点“立即执行到期清理”返回撤销 / 删除 / 清理 / 旧版本文件清理数量，之后列表与文件状态更新。
 11. **回归**：原 Microsoft OAuth 配置 / 登录按钮 / Mock 测试、存储设置与迁移、API Key、lookup `{uuid,models:[{id,name}]}`、`/api/models/mine` 精确字段均保持；真实 Minecraft API 未审批时 `login_with_xbox` 403 为预期，不影响 Mock 回归。
+
+## 9. 本地测试账号（仅本地 / 测试环境，生产勿用）
+
+在 `backend` 下运行 `.\.venv\Scripts\python.exe scripts\seed_test_accounts.py`（或 `python -m app.cli seed-test-accounts`；`--reset-passwords` 可恢复被改过的 test_* 账号，不会改现有 admin）。也可设置 `SEED_TEST_ACCOUNTS=true` 启动自动幂等种子（默认 false；生产必须保持 false 并修改密码 / 删除账号）。
+
+| 用户名 | 密码 | 角色 | 测试 UUID |
+| --- | --- | --- | --- |
+| `admin` | `YesAdmin#2026` | admin | 无（保留现有默认测试管理员，seed 不覆盖） |
+| `test_author` | `YesAuthor#2026` | author（active / 已通过） | `22222222-2222-4222-8222-222222222222`（已验证） |
+| `test_player` | `YesPlayer#2026` | player（active） | `11111111-1111-4111-8111-111111111111`（已验证） |
+
+用 `test_author` 上传公开模型 → 更新模型 / 重新上传文件 → 上传私有模型并按 `test_player` UUID 授权；用 `test_player` 在模型市场领取公开模型、查看我的授权 / 下载 / 通知；用 `admin` 查看用户 / 作者 / 模型列表、授权关系与通知记录。模型卡片底部按钮（更新 / 版本 / 授权 / 下架 / 转移 / 删除）在窄屏应为多行排列且不重叠、不溢出。完整自动化见 `tests/test_seed_test_accounts.py` 与 `tests/test_platform_meta.py`。

@@ -45,6 +45,9 @@ class Settings(BaseSettings):
     # 到期软删除 / 旧版本清理的后台任务间隔；测试可关闭或改小
     cleanup_interval_seconds: float = 300.0
     cleanup_background_enabled: bool = True
+    # 仅本地 / 测试：启动时创建固定密码的测试账号（admin / test_author / test_player）。
+    # 默认关闭；生产部署必须保持 false，或自行修改密码 / 删除这些账号。
+    seed_test_accounts: bool = False
 
     @property
     def is_sqlite(self) -> bool:

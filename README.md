@@ -28,7 +28,8 @@
 
 **本次自动化结果（实际运行）**
 
-- `pytest`：**78 passed**（本轮增量后；原阶段一 63 项已适配新上传 / 软删除语义并保留全部 OAuth 测试，新增 15 项增量测试）。包括完整微软认证链 Mock、PKCE/state/一次性兑换码、XSTS 错误码映射、角色审批、Secret 加密、旧 SQLite 表自动迁移、原有模型 / 授权 / 下载 / API Key 回归、存储设置 / 迁移 / 回滚 / 旧版兼容，以及市场、上传限制、封面、版本保留、软删除 / 7 天缓冲、通知、管理员操作、队列与旧库迁移用例。
+- `pytest`：**83 passed**（在 78 项增量回归基础上新增 5 项：测试种子账号创建 / 保留现有管理员 / 启动开关 / 三账号端到端流程，以及卡片按钮容器换行与窄屏 CSS 守卫）。包括完整微软认证链 Mock、PKCE/state/一次性兑换码、XSTS 错误码映射、角色审批、Secret 加密、旧 SQLite 表自动迁移、原有模型 / 授权 / 下载 / API Key 回归、存储设置 / 迁移 / 回滚 / 旧版兼容，以及市场、上传限制、封面、版本保留、软删除 / 7 天缓冲、通知、管理员操作、队列与旧库迁移用例。
+- 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
 - 本轮无头 Chrome（137 + CDP，临时 SQLite / 临时 storage）：**25/25 通过，零 JS 异常 / console.error / Log error**。覆盖管理员登录、模型卡片新字段、编辑 / 版本 / 授权弹窗、公开市场列表与详情、用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面，以及玩家登录、自助领取、我的授权下载按钮、消息通知页面。
 - 真实 Uvicorn 进程 · OAuth（复制旧本地库到临时目录，端口 8012）：**20 项通过**。验证旧库自动迁移、管理员密码登录仍可用、默认关闭、保存配置立即生效、真实生成 PKCE 授权跳转、state Cookie、错误回调映射、密文落库等。
 - 真实 Uvicorn 进程 · 存储（复制含旧上传的本地库到临时目录，端口 8013）：**34 项通过**。验证旧版裸文件名仍可下载、默认 `./storage` 与固定目录、409 迁移提示、2 个真实旧模型（共 2,501,187 字节）复制校验后切到相对 `models/...`、幂等重试、外链不迁移、迁移后新上传/删除、独立脚本对运行中服务即时切换。
@@ -71,7 +72,8 @@
 │   │   │   ├── lifecycle.py            # 软删除 / 7 天缓冲 / 到期清理 / 下架 / 通知生命周期
 │   │   │   ├── model_versions.py       # 版本快照与旧版本文件保留策略清理
 │   │   │   ├── notifications.py        # 站内通知写入 / 查询 / 已读
-│   │   │   └── platform_policy.py      # 上传上限与版本保留策略读取
+│   │   │   ├── platform_policy.py      # 上传上限与版本保留策略读取
+│   │   │   └── test_accounts.py        # 本地/测试种子账号（固定密码，默认不启用）
 │   │   ├── routers/
 │   │   │   ├── auth.py                 # 管理员/历史账号密码登录、/me；旧 register 返回 410
 │   │   │   ├── microsoft_oauth.py      # status / login / callback / exchange
@@ -83,6 +85,7 @@
 │   │   └── static/                     # 原生 HTML/CSS/JS 后台
 │   ├── scripts/migrate_storage.py      # 存储目录迁移脚本
 │   ├── scripts/migrate_phase2.py       # 阶段一增量数据库迁移脚本（幂等）
+│   ├── scripts/seed_test_accounts.py   # 本地/测试固定密码账号种子脚本（生产勿用）
 │   ├── tests/                          # pytest（每个用例独立临时库与独立 storage）
 │   ├── requirements.txt / requirements-dev.txt
 │   └── .env.example                    # 只有占位与说明
@@ -117,7 +120,31 @@ Copy-Item .env.example .env   # 已有可跳过；不要覆盖你的真实密钥
 
 首次启动或升级后会执行 `init_database()`：创建新表，给旧 `users` 表补 `minecraft_name`、`minecraft_verified_at`、`deleted_at` 与部分唯一索引；给旧 `models` 补 `description / version / is_public / cover_image_path / updated_at / status / delete_after / deleted_at / purge_after / purged_at / deleted_by_id / delete_reason` 并回填安全默认（旧模型 `is_public=false`、`version="未标注"`、`status=active`）；给旧 `authorizations` 补 `status / revoke_after / revoked_at / purge_after / purged_at / revoked_by_id`；创建 `model_versions`、`notifications` 并给已有模型补当前版本快照。**不会删除既有账号、模型、授权、版本记录或 OAuth / 存储配置。** 也可先手动执行 `python scripts/migrate_phase2.py`（可重复）。
 
-**系统不预置任何管理员或 Microsoft OAuth 值。** 默认 `microsoft_oauth_enabled=false`，所有 OAuth 字段为空，因此未配置时前台不显示 Microsoft 按钮。
+**系统默认不预置任何管理员或 Microsoft OAuth 值。** 默认 `microsoft_oauth_enabled=false`，所有 OAuth 字段为空，因此未配置时前台不显示 Microsoft 按钮。本地 / 测试环境可显式创建固定密码的测试种子账号（见下一节）；生产部署必须保持 `SEED_TEST_ACCOUNTS=false`（默认）并修改 / 删除这些测试账号。
+
+### 本地 / 测试种子账号（仅本地 / 测试环境使用）
+
+`backend/data/yes.db` 已创建以下三个测试账号；也可运行种子脚本创建 / 修复。它们可以直接用用户名密码登录，用于在 Minecraft API 审批完成前测试作者、玩家与管理员完整流程：
+
+| 用户名 | 密码 | 角色 | 测试 Minecraft UUID | 状态 / 说明 |
+| --- | --- | --- | --- | --- |
+| `admin` | `YesAdmin#2026` | `admin` | 无 | 保留现有默认测试管理员账号；种子脚本不会覆盖已存在的 `admin` 密码 |
+| `test_author` | `YesAuthor#2026` | `author` | `22222222-2222-4222-8222-222222222222` | `active`（正常 / 已通过），`minecraft_verified=true`，测试玩家名 `TestAuthor` |
+| `test_player` | `YesPlayer#2026` | `player` | `11111111-1111-4111-8111-111111111111` | `active`（正常），`minecraft_verified=true`，测试玩家名 `TestPlayer` |
+
+创建 / 查看（在 `backend` 目录）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\seed_test_accounts.py
+# 或
+.\.venv\Scripts\python.exe -m app.cli seed-test-accounts
+# 需要把已存在的 test_author / test_player 恢复为文档测试密码与测试 UUID 时（不会改动已有 admin）
+.\.venv\Scripts\python.exe scripts\seed_test_accounts.py --reset-passwords
+```
+
+- 种子脚本幂等：已存在的账号默认跳过，**保留现有 `admin` 账号与密码**；`test_author` / `test_player` 只有在缺失时创建，`--reset-passwords` 才恢复它们的测试密码 / 角色 / 已验证测试 UUID。
+- 也可设置环境变量 `SEED_TEST_ACCOUNTS=true` 让应用启动时自动执行同一幂等种子（默认 `false`）。关闭方式：保持 / 设置 `SEED_TEST_ACCOUNTS=false`，或不要运行种子脚本。
+- **⚠️ 这些账号使用公开固定密码，仅限本地 / 测试环境。生产部署必须修改密码或删除这些测试账号，并保持 `SEED_TEST_ACCOUNTS=false`；不要在生产启用启动种子。** OAuth 未审批时真实微软登录仍会在 Minecraft 步骤 403，但上述测试账号可用本地密码 + 已验证测试 UUID 走完作者上传 / 更新 / 授权、玩家市场领取 / 下载 / 通知与管理员查看流程。
 
 ## 4. 环境配置（不含 OAuth 与 storage_root 配置）
 
@@ -134,6 +161,7 @@ Copy-Item .env.example .env   # 已有可跳过；不要覆盖你的真实密钥
 | `MAX_UPLOAD_BYTES` | 20971520（20 MiB） | 模型上传与外链自动哈希默认上限；管理员保存 `max_model_upload_bytes` 后以后台值为准 |
 | `MAX_COVER_UPLOAD_BYTES` | 5242880（5 MiB） | 封面默认上限；管理员保存 `max_cover_upload_bytes` 后以后台值为准 |
 | `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 后台定时清理（到期缓冲、文件、旧版本）的间隔 / 是否启动任务 |
+| `SEED_TEST_ACCOUNTS` | false | **仅本地 / 测试**：true 时启动自动创建 `admin / test_author / test_player` 固定测试账号；生产必须保持 false |
 | `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | true / 30 | 外链自动计算哈希 |
 | `LOG_LEVEL` | INFO | 日志级别 |
 
@@ -412,7 +440,7 @@ cd backend
 .\.venv\Scripts\python.exe -m pytest -q
 ```
 
-当前结果：**78 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试；OAuth 测试完整保留）。
+当前结果：**83 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归；OAuth 测试完整保留）。
 
 真实运行服务的非 OAuth 手工检查（健康检查、管理员密码登录、旧接口 410、模型 API 等）见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。真实 Microsoft 登录需要按第 10 节配置自己的 Azure 应用后用浏览器验证。
 

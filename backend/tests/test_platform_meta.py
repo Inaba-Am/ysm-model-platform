@@ -111,6 +111,32 @@ def test_admin_web_assets_are_served_without_external_dependencies(client):
     assert ".storage-current" in css.text and "white-space: pre-line" in css.text
 
 
+def test_card_action_groups_wrap_within_cards_and_are_narrow_screen_safe(client):
+    css = client.get("/admin/styles.css").text
+
+    def rule(selector: str) -> str:
+        start = css.index(f"{selector} {{")
+        end = css.index("}", start)
+        return css[start:end]
+
+    card_actions = rule(".card-actions")
+    assert "flex-wrap: wrap" in card_actions
+    assert "gap:" in card_actions and "padding:" in card_actions
+    assert "min-width: 0" in card_actions and "max-width: 100%" in card_actions
+    table_actions = rule(".table-actions")
+    assert "flex-wrap: wrap" in table_actions and "gap:" in table_actions
+    request_actions = rule(".request-actions")
+    assert "flex-wrap: wrap" in request_actions and "gap:" in request_actions
+    assert "flex-wrap: wrap" in rule(".my-card")
+    assert "flex-wrap: wrap" in rule(".version-row")
+    assert "min(330px, 100%)" in rule(".model-grid")
+    assert "min(250px, 100%)" in rule(".market-grid")
+    assert "overflow-wrap: anywhere" in rule(".mono-text")
+    # 窄屏媒体查询中按钮区域归位到左侧，不依赖 nowrap / 溢出隐藏
+    assert ".card-actions { justify-content: flex-start; margin-left: 0; }" in css
+    assert ".my-card-actions { width: 100%; justify-content: flex-start; margin-left: 0; }" in css
+
+
 def test_init_database_upgrades_legacy_phase1_sqlite_without_losing_data(workdir):
     from app.database import init_database
 

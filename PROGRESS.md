@@ -4,6 +4,8 @@
 
 ## 最新更新（续）：所有删除类操作统一二次确认（2026-12-29）
 
+> 本次修改本地提交：`9463468`（`feat: require confirmed destructive actions with unified dialog`），未 push。
+
 ### 前端（统一 `confirmDestructive` 弹窗）
 
 - 所有删除 / 撤销 / 物理清理统一使用 `confirmDestructive`（`backend/app/static/app.js`）动态弹窗，展示：对象名称、对象 ID、**授权数量**、对象信息与**影响范围**；明确写出软删除还是立即执行、是否撤销授权、是否通知用户、文件何时物理清理。模型 / 授权撤销提供“立即执行 / 7 天缓冲”单选，缓冲提示“**进入 7 天待删除，期间可取消**”（授权为“进入 7 天待撤销，期间可取消”）。

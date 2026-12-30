@@ -11,6 +11,7 @@ import com.yesmodel.platform.client.core.PlayerStateStore;
 import com.yesmodel.platform.client.core.RemoteModel;
 import com.yesmodel.platform.client.core.Session;
 import com.yesmodel.platform.client.core.SessionStore;
+import com.yesmodel.platform.client.core.SyncMessages;
 import com.yesmodel.platform.client.core.Uuids;
 import com.yesmodel.platform.client.core.YsmDirectoryLocator;
 import com.yesmodel.platform.client.core.YsmDirectoryLocator.YsmTarget;
@@ -484,7 +485,7 @@ public final class ClientSyncService {
         sendInfo("/ysmplatform status — 查看平台地址、当前游戏玩家名与正版 UUID、令牌绑定、YSM 目录与本地模型数量");
         sendInfo("/ysmplatform browser — 打开平台网页后台（登录后到「账号管理 → 客户端令牌」生成并复制令牌）");
         sendInfo("/ysmplatform logout — 解绑当前正版账号的本地客户端令牌");
-        sendInfo("进入世界时会按当前游戏 UUID 自动冷却同步；只下载当前 UUID 有效授权的模型到 ysm-platform/<UUID>/，不会自动切换模型，也不做任何广播。");
+        sendInfo("进入世界时会按当前游戏 UUID 自动冷却同步；只下载当前 UUID 有效授权的模型到 ysm-platform/<UUID>/。客户端只负责下载、校验、落盘和提示：不会自动执行任何 YSM 指令（不会自动 /ysm model reload、/ysm auth），不会自动重载 YSM、不自动切换模型、不做任何广播。");
     }
 
     private void startSyncAfterLogin(Session session, String baseUrl, String gameUuid) {
@@ -630,41 +631,27 @@ public final class ClientSyncService {
     }
 
     private void deliverOutcome(ModelSynchronizer.SyncOutcome outcome, boolean manual) {
-        List<Component> lines = new ArrayList<>();
-        if (!outcome.installed.isEmpty()) {
-            lines.add(colored(ChatFormatting.GREEN, "模型已下载，可自行切换：" + joinNames(outcome.installed)));
-        }
-        if (!outcome.updated.isEmpty()) {
-            lines.add(colored(ChatFormatting.GOLD, "模型已更新，重启游戏后生效：" + joinNames(outcome.updated)));
-        }
-        if (!outcome.removed.isEmpty()) {
-            List<String> names = new ArrayList<>();
-            for (ModelSynchronizer.Removed removed : outcome.removed) {
-                names.add(removed.name);
-            }
-            lines.add(colored(ChatFormatting.GRAY, "授权已撤销或模型已删除，已清理平台管理目录中的模型：" + String.join("、", names)));
-        }
-        for (ModelSynchronizer.Failure failure : outcome.failed) {
-            boolean mentionKept = failure.oldVersionKept && !failure.reason.contains("已保留");
-            lines.add(colored(ChatFormatting.RED, "模型 " + failure.name + " 同步失败：" + failure.reason
-                    + (mentionKept ? "（旧版本已保留）" : "")));
-        }
-        if (manual && !outcome.changed() && outcome.failed.isEmpty()) {
-            lines.add(colored(ChatFormatting.GREEN, "同步完成：已是最新（" + outcome.unchanged.size() + " 个授权模型）"));
-        }
-        if (lines.isEmpty()) {
+        // 仅生成聊天栏提示文本；不执行任何 /ysm 指令，不自动重载 YSM，不自动切换玩家模型
+        List<SyncMessages.Line> hintLines = SyncMessages.build(outcome, manual);
+        if (hintLines.isEmpty()) {
             LOGGER.debug("同步完成且无变化（unchanged={}），不打扰玩家", outcome.unchanged.size());
             return;
         }
-        deliver(lines);
+        List<Component> components = new ArrayList<>();
+        for (SyncMessages.Line line : hintLines) {
+            components.add(colored(colorFor(line.level()), line.text()));
+        }
+        deliver(components);
     }
 
-    private static String joinNames(List<RemoteModel> models) {
-        List<String> names = new ArrayList<>();
-        for (RemoteModel model : models) {
-            names.add(model.displayName());
-        }
-        return String.join("、", names);
+    private static ChatFormatting colorFor(SyncMessages.Level level) {
+        return switch (level) {
+            case SUCCESS -> ChatFormatting.GREEN;
+            case UPDATE -> ChatFormatting.GOLD;
+            case CLEANUP -> ChatFormatting.GRAY;
+            case ERROR -> ChatFormatting.RED;
+            case INFO -> ChatFormatting.GREEN;
+        };
     }
 
     private static String megabytes(long bytes) {

@@ -111,13 +111,26 @@ def test_client_mod_uses_independent_client_token_and_keeps_stage2_scope():
         "clientMe(",
         "clientMine(",
         "clientDownload(",
-        "模型已下载，可自行切换",
-        "重启游戏后生效",
-        "已清理平台管理目录中的模型",
+        "SyncMessages.build(",
+        "不执行任何 /ysm 指令",
         "该令牌属于其他正版账号，未保存令牌",
         "保留",
     ):
         assert needle in service, f"missing client sync marker: {needle}"
+
+    # 完成提示统一由纯文本构造器 SyncMessages 生成：只给明确提示，不执行任何 YSM 指令 / 不自动重载 / 不自动切模
+    messages = sources["core/SyncMessages.java"]
+    for needle in (
+        "模型「\" + modelName + \"」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换",
+        "模型「\" + modelName + \"」已更新，请重载/重启游戏后生效",
+        "模型「\" + modelName + \"」授权已撤销/已清理，重载后生效",
+        "模型「\" + failure.name + \"」同步失败：",
+        "（旧版本已保留）",
+        "只生成聊天栏提示文本",
+        "不执行任何命令",
+    ):
+        assert needle in messages, f"missing sync message marker: {needle}"
+    assert "performCommand" not in messages and "sendCommand" not in messages
 
     commands = sources["client/ClientCommands.java"]
     for needle in ('"set-url"', '"login"', '"sync"', '"status"', '"ysmplatform"', '"model-platform"'):
@@ -140,8 +153,23 @@ def test_client_mod_uses_independent_client_token_and_keeps_stage2_scope():
         "geckolib",
         "yesstevemodel",
         "com.elfmcys",
+        # 不自动执行任何 YSM / 服务端 / 客户端命令
+        "performCommand",
+        "sendCommand",
+        "runCommand(",
+        "ClientCommandHandler",
+        "executeCommand",
+        # 不自动重载 YSM，也不存在自动重载配置项
+        "autoReload",
+        "auto_reload",
+        "AUTO_RELOAD",
     ):
         assert forbidden not in all_source
+
+    # 配置中没有任何 auto_reload / reload 相关键
+    config_source = sources["config/ClientConfig.java"]
+    assert "reload" not in config_source.lower()
+    assert "performCommand" not in config_source and "sendCommand" not in config_source
 
     # 既有阶段二逻辑保留：进世界事件、YSM 目录探测、文件校验、逐玩家隔离目录、提示
     for needle in (

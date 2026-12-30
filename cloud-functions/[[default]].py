@@ -13,15 +13,18 @@ includeFiles 显式包含 backend/app/**、cloud-functions/backend/app/** 与 ve
 from __future__ import annotations
 
 import atexit
+import base64
 import importlib
 import importlib.util
 import shutil
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 _DOCS_STAGING_ROOT: Path | None = None
+_STATIC_STAGING_ROOT: Path | None = None
 
 
 def _candidate_roots() -> list[Path]:
@@ -162,9 +165,74 @@ _backend_main = _load_backend_main()
 _bootstrap_log(f"backend_loaded=true static_dir={getattr(_backend_main, 'STATIC_DIR', '')}")
 
 
+def _has_static_assets(directory: Path) -> bool:
+    return all(
+        (directory / name).is_file()
+        for name in ("index.html", "app.js", "styles.css", "cover-placeholder.svg")
+    )
+
+
+def _find_static_bundle() -> Path | None:
+    for root in _candidate_roots():
+        for rel in (("vendor", "edgeone_static_bundle.py"), ("cloud-functions", "vendor", "edgeone_static_bundle.py")):
+            candidate = root.joinpath(*rel)
+            if candidate.is_file():
+                return candidate
+    return None
+
+
+def _materialize_static_assets() -> Path | None:
+    """从纯 Python 辅助模块还原 /admin 静态文件到临时目录。
+
+    EdgeOne Python 打包只可靠复制 cloud-functions 内 .py 辅助模块；即使构建产物中没有
+    任何非 .py 静态文件（或 static 目录为空），也能通过 vendor/edgeone_static_bundle.py
+    在冷启动时把 index.html / app.js / styles.css / cover-placeholder.svg 写入 /tmp 并挂载。
+    """
+
+    global _STATIC_STAGING_ROOT
+    bundle_path = _find_static_bundle()
+    if bundle_path is None:
+        _bootstrap_log("static_bundle_found=false materialized=false")
+        return None
+    try:
+        if _STATIC_STAGING_ROOT is None:
+            _STATIC_STAGING_ROOT = Path(tempfile.mkdtemp(prefix="yes-edgeone-static-"))
+            atexit.register(shutil.rmtree, str(_STATIC_STAGING_ROOT), ignore_errors=True)
+        if _has_static_assets(_STATIC_STAGING_ROOT):
+            _bootstrap_log(f"static_bundle_found=true materialized=true static_dir={_STATIC_STAGING_ROOT} mode=reused")
+            return _STATIC_STAGING_ROOT
+        spec = importlib.util.spec_from_file_location("edgeone_static_bundle", bundle_path)
+        if spec is None or spec.loader is None:
+            raise ImportError("static bundle loader missing")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        assets = getattr(module, "ASSETS", None)
+        if not isinstance(assets, dict) or not assets:
+            raise ValueError("static bundle ASSETS empty")
+        for relative_name, payload in assets.items():
+            relative = Path(str(relative_name))
+            if relative.is_absolute() or any(part in ("", ".", "..") for part in relative.parts):
+                continue
+            destination = _STATIC_STAGING_ROOT / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(zlib.decompress(base64.b64decode(str(payload))))
+        if _has_static_assets(_STATIC_STAGING_ROOT):
+            _bootstrap_log(
+                f"static_bundle_found=true bundle_path={bundle_path} materialized=true "
+                f"static_dir={_STATIC_STAGING_ROOT} files={len(assets)}"
+            )
+            return _STATIC_STAGING_ROOT
+        _bootstrap_log(f"static_bundle_found=true bundle_path={bundle_path} materialized=false")
+        return None
+    except Exception as exc:
+        _bootstrap_log(f"static_bundle_found=true materialize_failed={type(exc).__name__}: {exc}")
+        return None
+
+
 def _ensure_static_dir() -> None:
     default = Path(getattr(_backend_main, "STATIC_DIR", ""))
-    if default.is_dir():
+    if _has_static_assets(default):
+        _bootstrap_log(f"static_dir_source=package_default static_dir={default}")
         return
     for root in _candidate_roots():
         for rel in (
@@ -173,10 +241,16 @@ def _ensure_static_dir() -> None:
             ("app", "static"),
         ):
             candidate = root.joinpath(*rel)
-            if candidate.is_dir():
+            if _has_static_assets(candidate):
                 _backend_main.STATIC_DIR = candidate
-                _bootstrap_log(f"static_dir_fallback={candidate}")
+                _bootstrap_log(f"static_dir_source=package_fallback static_dir={candidate}")
                 return
+    materialized = _materialize_static_assets()
+    if materialized is not None:
+        _backend_main.STATIC_DIR = materialized
+        _bootstrap_log(f"static_dir_source=python_bundle static_dir={materialized}")
+        return
+    _bootstrap_log(f"static_dir_source=missing default={default}")
 
 
 _ensure_static_dir()

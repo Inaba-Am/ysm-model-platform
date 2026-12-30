@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -711,3 +712,66 @@ def test_backend_app_imports_without_boto3_or_botocore_for_lazy_r2_loading():
         encoding="utf-8"
     )
     assert mirror_source == storage_source
+
+
+def test_edgeone_static_bundle_fallback_serves_admin_when_non_py_static_files_are_missing(workdir: Path):
+    package_root = workdir / "edgeone_static_missing"
+    shutil.copytree(
+        REPO_ROOT / "cloud-functions",
+        package_root,
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+    )
+    static_dir = package_root / "backend" / "app" / "static"
+    removed = []
+    for path in list(static_dir.rglob("*")):
+        if path.is_file() and path.suffix != ".py":
+            removed.append(path.name)
+            path.unlink()
+    assert set(removed) == {"index.html", "app.js", "styles.css", "cover-placeholder.svg"}
+    assert not any(path.is_file() for path in static_dir.rglob("*"))
+    assert (package_root / "vendor" / "edgeone_static_bundle.py").is_file()
+
+    env = dict(os.environ)
+    env.update(
+        {
+            "DATABASE_URL": f"sqlite:///{(workdir / 'static-fallback.db').as_posix()}",
+            "STORAGE_BASE_DIR": str(workdir),
+            "UPLOAD_DIR": str(workdir / "legacy-uploads"),
+            "CLEANUP_BACKGROUND_ENABLED": "false",
+            "DEV_TEST_LOGIN_ENABLED": "false",
+            "SEED_TEST_ACCOUNTS": "false",
+        }
+    )
+    script = (
+        "import importlib.util, pathlib\n"
+        "from fastapi.testclient import TestClient\n"
+        "p = pathlib.Path('[[default]].py')\n"
+        "spec = importlib.util.spec_from_file_location('edgeone_static_missing_entry', p)\n"
+        "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
+        "with TestClient(m.app) as c:\n"
+        "    assert c.get('/api/health').status_code == 200\n"
+        "    redirect = c.get('/admin', follow_redirects=False)\n"
+        "    assert redirect.status_code == 307 and redirect.headers['location'].endswith('/admin/')\n"
+        "    for path, size in [('/admin/', 28542), ('/admin/index.html', 28542), ('/admin/app.js', 204341), ('/admin/styles.css', 74135), ('/admin/cover-placeholder.svg', 1153)]:\n"
+        "        r = c.get(path, follow_redirects=False)\n"
+        "        assert r.status_code == 200, (path, r.status_code, r.text[:100])\n"
+        "        assert len(r.content) == size, (path, len(r.content))\n"
+        "    assert '<title>YES' in c.get('/admin/').text\n"
+        "    print('ADMIN_STATIC_FALLBACK_OK', m._backend_main.STATIC_DIR)\n"
+    )
+    probe = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=package_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+    )
+    assert probe.returncode == 0, probe.stdout + "\n" + probe.stderr
+    assert "ADMIN_STATIC_FALLBACK_OK" in probe.stdout
+    assert "static_bundle_found=true" in probe.stdout and "materialized=true" in probe.stdout
+    assert "static_dir_source=python_bundle" in probe.stdout
+    # 正常本地 /admin 挂载行为（含无尾斜杠重定向）在仓库源目录下同样可用
+    assert (REPO_ROOT / "backend" / "app" / "main.py").read_text(encoding="utf-8").find('RedirectResponse(url="/admin/")') >= 0

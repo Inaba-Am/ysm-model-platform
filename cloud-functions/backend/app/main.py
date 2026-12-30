@@ -213,6 +213,12 @@ def configure_app(application: FastAPI, settings: Settings | None = None) -> Fas
 
         return FileResponse(STATIC_DIR / "index.html")
 
+    @application.get("/admin", include_in_schema=False)
+    def admin_trailing_slash() -> RedirectResponse:
+        """显式用相对地址补尾斜杠，避免反向代理 / 云函数环境下 StaticFiles 生成错误的绝对跳转。"""
+
+        return RedirectResponse(url="/admin/")
+
     application.mount("/admin", StaticFiles(directory=STATIC_DIR, html=True), name="admin")
     return application
 

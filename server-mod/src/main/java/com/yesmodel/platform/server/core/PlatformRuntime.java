@@ -6,6 +6,7 @@ import com.yesmodel.platform.server.config.SettingsStore;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -36,6 +37,7 @@ public final class PlatformRuntime implements AutoCloseable {
     private volatile LookupGateway gateway;
     private volatile boolean serverOnlineMode;
     private volatile boolean onlineModeAccepted;
+    private volatile ModelSyncHandler modelSyncHandler;
 
     public PlatformRuntime(SettingsStore store, PlatformLog log, ServerHost host) {
         this(store, log, host, LookupService::new);
@@ -64,6 +66,14 @@ public final class PlatformRuntime implements AutoCloseable {
         }
         applySettings(loaded);
         active.set(true);
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler != null) {
+            try {
+                handler.initialize();
+            } catch (RuntimeException ex) {
+                log.error("初始化模型同步服务失败（" + ex.getClass().getSimpleName() + "），已保留 Phase 3A 查询能力。");
+            }
+        }
     }
 
     private void applySettings(ServerSettings loaded) {
@@ -102,7 +112,11 @@ public final class PlatformRuntime implements AutoCloseable {
                 + "，并发=" + settings.maxConcurrentRequests()
                 + "，队列=" + settings.maxQueuedRequests()
                 + "，notify_ops=" + settings.notifyOps()
-                + "，正版在线检查=" + (settings.requireOnlineMode() ? "开启" : "关闭（不推荐）");
+                + "，正版在线检查=" + (settings.requireOnlineMode() ? "开启" : "关闭（不推荐）")
+                + "，自动下载模型=" + settings.autoDownloadModels()
+                + "，自动YSM授权=" + settings.autoAuthEnabled()
+                + "，自动YSM刷新=" + settings.autoReloadEnabled()
+                + "，保留无引用模型=" + settings.keepUnreferencedModels();
     }
 
     /**
@@ -146,6 +160,14 @@ public final class PlatformRuntime implements AutoCloseable {
         lastThrottledLogAt.remove(uuid);
         String safeName = TextSanitizer.clean(playerName == null ? "" : playerName, 32);
         log.debug("玩家进服授权查询成功 player=" + safeName + " uuid=" + uuid + " 模型数=" + result.models().size());
+        ModelSyncHandler synchronizer = modelSyncHandler;
+        if (synchronizer != null) {
+            try {
+                synchronizer.syncPlayer(uuid, playerName, result.models());
+            } catch (RuntimeException ex) {
+                logThrottled(uuid, "模型同步调度异常（类型 " + ex.getClass().getSimpleName() + "）");
+            }
+        }
         try {
             host.executeOnServerThread(() -> {
                 if (!active.get() || !onlineModeAccepted) {
@@ -259,10 +281,59 @@ public final class PlatformRuntime implements AutoCloseable {
         return host;
     }
 
+    public void setModelSyncHandler(ModelSyncHandler handler) {
+        this.modelSyncHandler = handler;
+    }
+
+    /** Phase 3B: request query-complete models to be provisioned, authorized and refreshed. */
+    public CompletableFuture<SyncReport> requestModelSync(UUID uuid, String playerName, List<AuthorizedModel> models) {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null) {
+            return CompletableFuture.completedFuture(SyncReport.failure("模型同步服务未启用"));
+        }
+        try {
+            return handler.syncPlayer(uuid, playerName, models);
+        } catch (RuntimeException ex) {
+            return CompletableFuture.completedFuture(SyncReport.failure("模型同步调度异常（" + ex.getClass().getSimpleName() + "）"));
+        }
+    }
+
+    public CompletableFuture<SyncReport> requestModelRescan() {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null) {
+            return CompletableFuture.completedFuture(SyncReport.failure("模型同步服务未启用"));
+        }
+        try {
+            return handler.rescanManaged();
+        } catch (RuntimeException ex) {
+            return CompletableFuture.completedFuture(SyncReport.failure("模型重扫调度异常（" + ex.getClass().getSimpleName() + "）"));
+        }
+    }
+
+    public ModelSyncStatus modelSyncStatus() {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null) {
+            return null;
+        }
+        try {
+            return handler.statusSnapshot();
+        } catch (RuntimeException ex) {
+            return null;
+        }
+    }
+
     @Override
     public synchronized void close() {
         if (!active.compareAndSet(true, false)) {
             return;
+        }
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler != null) {
+            try {
+                handler.close();
+            } catch (RuntimeException ex) {
+                log.warn("关闭模型同步服务异常（" + ex.getClass().getSimpleName() + "）。");
+            }
         }
         LookupGateway current = gateway;
         if (current != null) {

@@ -1,6 +1,6 @@
 # 阶段三调研：Forge 1.20.1 服务端模组 / 兼容层（路线纠正后）
 
-> 调研日期：2026-12-30；**Phase 3A 实施后更新**：原「Paper/Spigot 1.20.1 服务端插件（`server-plugin/`）」路线**已取消并物理删除**（独立清理提交 `28b2a66`；仅由它使用的后端 `include=version` 增量与测试已回退）；阶段三现为 **Forge 1.20.1 服务端 + YSM 2.6.5 模组 + 本平台 Forge 服务端模组 `server-mod/`（modId `ysm_platform_server` 0.1.0，Forge 47.3.0 基线）**，**Phase 3A MVP 已实现**（仅进服查询 / 缓存 / 安全日志 / 可选仅提示在线 OP / `/ysmplatform lookup|status|reload`；不下载 / 不放置服务端模型、不执行 `/ysm`、不改 `client-mod/`、不开自定义通道、不伪造 YSM 协议、不做 DRM）。下文第 1–2 节为调研结论，第 3 / 5 节标注实际实现与后续可选，第 6 节为用户已确认答复与仍待手动验收项，第 8 节为 Phase 3A 实现与验证记录。
+> 调研日期：2026-12-30；**Phase 3B 实施后更新（当前生效）**：用户纠正 Phase 3A 只查询在独立服务器没有实际意义，Phase 3B 已实现**服务端模组自动下载 / 校验 / 原子放置授权模型到 YSM `auth/ysm-platform/`，并以服务端控制台权限自动调用 YSM 2.6.5 原生 `ysm auth` / `ysm model reload`**（`server-mod/` 0.2.0，后端新增仅 API Key 的 `/api/server/lookup` 与受控下载；`client-mod/` 保持只下载自己授权模型并提示、不自动执行 YSM 指令；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道）。原「Paper/Spigot 1.20.1 服务端插件（`server-plugin/`）」路线已取消并物理删除（独立清理提交 `28b2a66`；仅由它使用的后端 `include=version` 增量与测试已回退）。**本文第 3 / 5 / 6 / 8 节中“Phase 3A 不做服务端下载 / 不执行 YSM / 后续可选未实现”等表述为 Phase 3A 历史；Phase 3B 实际调研、实现、边界与验收以第 9 节为准**（Phase 3A 验证记录保留在第 8 节作历史）。
 >
 > 安全模型：**防小人不防君子，不做 DRM / 不做强控**。平台负责按正版 UUID 查询授权、客户端凭独立客户端令牌下载授权模型并落到本地 YSM 目录提示；模型一旦到服务端或客户端本地，服主 / 玩家如何复制、分发、修改，平台不做 DRM。平台自身 API 权限（lookup 必须 `X-API-Key`、非公开模型不通过公开接口泄露、客户端令牌 UUID 校验）继续保留。
 >
@@ -238,3 +238,91 @@
 ### 本阶段合规声明
 
 - 已创建 `server-mod/` 并实现 Phase 3A；已按确认删除 `server-plugin/` 并回退后端 `include=version`；未修改 `client-mod/`；未修改阶段一 / 二既有业务功能（仅按清理要求回退 Paper 增量）；未下载 / 放置服务端模型、未执行任何 `/ysm` 指令、未注册任何自定义网络通道 / payload、未研究或记录 YSM 网络数据包 / 频道 / payload 格式、未伪造 YSM 协议、未做 DRM、未做支付 / 订单 / 抽成；未 push。
+
+## 9. Phase 3B 调研、实现与验收记录（2026-12-30，当前生效）
+
+### 9.1 方向与目标（用户修正）
+
+- Phase 3A 仅查询 / 缓存 / 管理员命令，在独立服务器没有实际意义；Phase 3B 改为：玩家进服 / 手动 sync 查询授权后，服务端模组**自动把该玩家被授权的平台模型下载、校验、放到服务端 YSM 模型目录**；模型就绪后**自动以服务端控制台级权限调用 YSM 原生授权与刷新命令**，让模型在服务端 YSM `auth` 机制下对该玩家可用并同步给客户端。
+- `client-mod/` 保持现有逻辑不变（只下载自己授权模型到本地并提示，不自动执行 YSM 指令）。
+- 保留“防小人不防君子、不做 DRM”：模型到服务端 / 客户端后服主 / 玩家如何复制不管；仍保留 API Key、客户端令牌 UUID 校验、非公开模型不通过公开接口泄露。
+- 不伪造 YSM 网络数据包 / 协议；只使用 YSM 服务端原生命令 / 文件机制；先调研实际命令语法和模型目录，不猜。
+
+### 9.2 实际 YSM 2.6.5 服务端调研（证据与结论）
+
+**证据来源**：
+- 官方 Modrinth `2.6.5-forge+mc1.20.1` 文件 `ysm-2.6.5-forge+mc1.20.1-release.jar`（63,269,843 bytes，SHA-1 `151ac7b24da8beeca1a20864565743cfd77af286`；`META-INF/mods.toml` modId `yes_steve_model`、forge `[46,)`、minecraft `[1.20,1.20.2)`）；jar 内 en_us / zh_cn 语言文件确认命令反馈键（`commands.yes_steve_model.auth_model.add/remove/all/clear.info`、`export.not_exist`、`model.reload.in_progress`、`model.reload.complete`、`reload_failed` 等）。
+- **实际生产 Forge 1.20.1-47.3.0 专用服务器 + 实际 YSM jar** RCON 运行验证（本机临时 ignored 目录，java 17 正式 Installer 安装；`eula=true`、`online-mode=true`、RCON 临时开启）。官方 YSM jar 含 Mixin refmap（SRG 目标），ForgeGradle dev `runServer` 是 official mappings，直接加载会在 `AbstractArrowEntityMixin @Shadow f_36703_` 处失败，因此必须用正式生产 Forge 专服验证真实 YSM。
+- 官方 YSM Wiki（安装 / 模型格式 / 配置 / 指令）与官方 issue tracker `YesSteveModel/YSM-Wiki-Issues#444`（open）。
+- 第三方源码镜像 `OpenYSM-D` 只读核对 `AuthCommand.java` / `ModelCommand.java` / `ServerModelManager.java` / `ServerConfig.java` / `ServerStartupEvent.java`（自述包含 YSM 2.6.5 源码；非官方，作为逻辑辅助证据，与真实 jar 运行行为交叉验证）；**未分析 / 未记录任何网络包格式，也不在实现中调用其类 / 内部 API**。
+
+**目录与扫描**：
+- 实际专服首次启动生成 `config/yes_steve_model/{builtin,custom,auth,export,blacklist.txt,...}` 与 `cache/`；服务端 Forge 配置 `world/serverconfig/yes_steve_model-server.toml`（`DefaultModelId`、`DefaultModelTexture`、`CanSwitchModel`、`ClientNotDisplayModels`、`server_scheduler.{ThreadCount,BandwidthLimit,PlayerSyncTimeout,LowBandwidthUsage,AcceptSoundFX}`；未出现 `RestrictedAuth` 等 3.0 字段）。
+- `ServerModelManager.nativeLoadModels` 重新加载时清空已加载集合并依次扫描 `BUILT` / `CUSTOM` / `AUTH`；`scanDirectoryModels` 用 `Files.walk(baseDir)` **递归**扫描；`auth/` 下扫描 `isAuth=true`，`custom/`、`builtin/` 为 false。因此平台模型放 `config/yes_steve_model/auth/ysm-platform/` 才会进入 YSM auth 模型集合（`AUTH_MODELS`）并受 `/ysm auth` 控制；放 `custom/` 不会需要授权。
+- 实际运行时验证：把平台测试模型（真实 2,495,016 字节 `.ysm`）放到 `config/yes_steve_model/auth/ysm-platform/platform-3.ysm` 启动，YSM `cache/server` 为 **27** 个文件；删除该文件并触发一次重载后回到 **26** 个内置模型缓存文件，且无加载错误日志。说明 YSM 实际识别并缓存了该平台子目录 `.ysm` 文件，并在删除 + 重载后清理其缓存。
+
+**服务端模型 ID 如何确定（关键，必须与 auth 命令一致）**：
+- `.ysm` 文件：`baseDir.relativize(path).toString().replace('\\','/')`，**包含 `.ysm` 扩展名**，即相对扫描根目录（`auth/`）的路径。平台文件 `auth/ysm-platform/platform-3.ysm` → 模型 ID **`ysm-platform/platform-3.ysm`**。不要用绝对路径、不要省略扩展名、不要加 `auth/` 前缀。
+- 文件夹格式：`ysm.json` 所在目录相对 `baseDir` 的路径（`/` 分隔）；本模组只写 `.ysm` 文件，不写文件夹格式。
+
+**原生授权命令真实语法（源码镜像 `AuthCommand.java` + 实际 jar `help` / RCON）**：
+- 命令树：`/ysm auth`（字面量）→ `<targets>`（`EntityArgument.players()`）→ `add <model_id>` | `remove <model_id>` | `all` | `clear`；`auth` 整体要求 `YSMMessageFormatter.hasCommandPermission(source, 2)`，权限等级 ≥2（服务端控制台 `createCommandSourceStack()` 权限 4 可用）。
+- `<targets>` 是**在线玩家名 / 玩家选择器**，不是离线 UUID；`EntityArgument.getPlayers` 对不在线目标报 `No player was found`（中文对应）；服务端模组在玩家进服 / 手动 sync（已校验在线）时用服务端可信 profile name，并在下发前确认该玩家 UUID 仍在线；不使用客户端自报 UUID / 名字。
+- `<model_id>` 参数类型 `StringArgumentType.string()`，建议提供者来自 `ServerModelManager.getServerModelInfo().keySet()`；`add` 先检查 `containsKey(string)`，不存在时向 source 发送 `commands.yes_steve_model.export.not_exist`（`'<id>' is not exist` / `'<id>' 不存在`）并返回单个成功结果（所以不能只看 Brigadier 返回码，必须检查反馈文本）。
+- **引号必须**：实际 RCON `ysm auth Steve add ysm-platform/platform-3.ysm` 未加引号返回 `Expected whitespace to end one argument, but found trailing data ...platform-3.ysm<--[HERE]`；加引号 `ysm auth Steve add "ysm-platform/platform-3.ysm"` 语法通过（无在线玩家时返回 `No player was found`）。本模组总是用双引号包裹并转义反斜杠 / 双引号。
+- `remove` 只从玩家 auth capability 移除对应模型并发送 auth 同步包，若玩家当前正在使用 auth 模型且被移除会重置默认模型；不检查 `serverModelInfo.containsKey`（模型不在注册表也可移除字符串）。`all` 会把当时所有服务端模型加入该玩家 auth；`clear` 清空该玩家全部 YSM auth（包括服主手动授的其它模型）。本模组**绝不使用 all / clear**，只对清单记录的自身 add 成功模型执行 remove。
+- `add` / `remove` 成功后立即通过 `S2CSyncAuthModelsPacket` 把该玩家 auth 列表变化发给客户端；模型存在性要求 YSM 服务端注册表已有该 ID——这是重载顺序的关键。
+
+**模型重载 / 刷新命令真实行为（实际生产专服 RCON 验证 + `ModelCommand.java`）**：
+- `/ysm model reload`：`Commands.literal("model")` 要求权限 ≥2，`reload` 无额外参数；服务端控制台可用。
+- 实际 RCON 返回 `§6§l【§aYSM§6§l】§eStarting to reload...`；约 **1 秒后**服务端日志出现 `[Server thread/INFO] [minecraft/MinecraftServer]: 【YSM】All models have been reloaded, use time: 981.735ms`（不同次 1000–1013ms）。**异步**：不能假设 reload 命令返回时新模型已经进入 `serverModelInfo`。
+- 实际 YSM 在完成 / 失败时通过服务端广播 / 日志通道输出（`minecraft/MinecraftServer` 日志），**不会回到发起命令的 CommandSource**；因此 Phase 3B 的 `ForgeYsmCommandBridge` 在一个 reload 派发期间临时向 Log4j root logger 安装 appender 观察真实完成 / 失败消息（如 `All models have been reloaded` / `重载模型失败` / `Reloading task failed`），把日志行并入命令反馈列表供协调器轮询；appender 匹配后 50ms 异步移除 / 下一次 reload 前移除 / 桥关闭时移除，不记录任何网络包。
+- 忙碌：`ModelCommand` / 实际反馈有 `已有其它重载任务正在进行`（en: `There is one another reloading task in progress.`）→ 本模组将其视为“稍后合并重试直到超时”，不作为成功。
+- **顺序结论**：新文件 / 作者更新替换 / 删除文件后，先让 YSM 完成一次重载扫描（更新 `serverModelInfo` 与 `AUTH_MODELS`、分发模型变更），再执行该玩家 `auth add/remove`；对于纯授权变化（文件未变、模型已在注册表）`auth` 自身即时同步 auth 列表，但仍按需求合并触发一次 `model reload` 做批量刷新（若本批已先因文件变化重载过，不重复第二次）。多玩家 / 多模型 / 短时间批次通过 `reload_debounce_ms`（默认 1000ms）合并为一次 `ysm model reload`；所有等待者收到同一完成结果。
+- **重载影响与频率**：reload 在 YSM 线程池 / 主线程重扫全部 builtin/custom/auth、处理缓存并给连接的客户端同步模型变更，开销随模型数量 / 缓存大小增长（实际 27 个缓存文件约 1s；大型专服更慢）；因此不应对每个模型 / 每个玩家各调用一次，必须批合并 + 去重 + 忙碌重试；在非服务器主线程回调中不直接调用命令，统一切回主线程派发。`auto_reload_enabled=false` 时本模组不调用 reload，需服主手动执行或重启，日志 / 报告提示降级。
+
+**YSM 其他命令（仅调研，平台不调用）**：`/ysm model set`（OP≥2，可带 `ignore_auth`）会强制切模，平台明确不自动切模；`/ysm model disable`、`/ysm export`、`/ysm play`、`/ysm molang`、`/ysm ping` 等与本阶段无关，均不调用。
+
+**风险**：官方 issue #444（2026-10-03，open）报告 YSM 2.6.5 专服（Forge 47.4.23、`online-mode=false` 环境）原生同步只发索引 / 模型数据 0 字节 / 卡同步中；根因未公布。本模组把文件放到真实服务端 auth 目录、调用真实原生 auth / reload，不修改上游同步逻辑；issue #444 与多客户端可见性仍标记“待真实环境手动验收”。稳定版 2.6.5 的旧 auth 同步可能允许未授权客户端拿到 auth 模型缓存资源（只是选择 / 使用授权，不是 DRM）；3.0 快照新增 RestrictedAuth 与目录 / 配置变化，本阶段不混用 3.0。
+
+### 9.3 后端增量实际实现
+
+- `backend/app/routers/server.py`：
+  - `GET /api/server/lookup/{minecraft_uuid}`（`X-API-Key`）：校验 UUID（非法 422）；SQL 与旧 lookup 一致只取该 UUID 有效授权 + 模型可用；返回 `ServerLookupOut{uuid, models: ServerLookupModelOut[]}`；字段 `id,name,version,source_type,file_size,sha256_hash,download_url,requires_api_key`；`version` 缺省用 `DEFAULT_MODEL_VERSION`；上传 → 相对地址 `/api/server/models/{id}/download?player_uuid=<canonical>` + `requires_api_key=true`；外链 → 原始 `model.download_url` + `requires_api_key=false`（空 URL 则空字符串，服务端模组元数据校验会拒绝）；`Cache-Control: no-store`；不返回 local_path / 作者 / 其他玩家授权；debug 日志只记录 uuid / 数量。
+  - `GET /api/server/models/{model_id}/download`（参数 `player_uuid`，`X-API-Key`）：验证 canonical UUID、模型存在且 `model_is_downloadable`、该 UUID 对模型存在 `authorization_is_effective`；任一失败（不存在 / 未授权 / 已删除 / 过期）统一 404 `模型不存在或未授权`，日志不记录 Key；`source_type != upload` → 409 说明外链用 lookup 返回 URL；解析本地文件（storage 安全路径）缺失 404；`FileResponse` `application/octet-stream`、`platform-<id>.ysm`、`Cache-Control: no-store`、`X-Content-SHA256`。
+  - 旧 `/api/users/lookup/{uuid}` 完全未改（精确 id/name）；客户端令牌 / 网页 JWT 逻辑未改。
+- `backend/tests/test_stage3b_server_download.py` 4 项覆盖：旧契约不变 + 私有模型只对已授权 UUID 返回完整元数据 + Key 缺失 / 错误 / 禁用 401 + 不在旧接口泄露下载地址 / 哈希 / version；外链只在受保护 lookup 对已授权玩家返回、未授权 UUID / 公开市场 / 旧接口不可见、下载端点 409；受控下载 200 字节 / SHA 头 / 无路径泄露、错误 Key 401、未授权 / 撤销到期 / 删除 / 不存在 404、缓冲期内仍可用、下架 taken_down 仍可用、外链 409；本地文件缺失 404 不回显路径。
+
+### 9.4 服务端模组 0.2.0 实际实现
+
+- 配置（`ServerSettings` / `SettingsStore` / `config/ysm_platform_server.toml`）：新增 `auto_download_models=true`、`auto_auth_enabled=true`、`auto_reload_enabled=true`（三个独立服务器核心功能默认开启，允许服主关闭）、`keep_unreferenced_models=false`（true 保留无引用平台文件 / 清单）、`download_timeout_seconds=60`（5..600）、`max_model_size_mb=100`（1..1024）、`reload_debounce_ms=1000`（0..30000）、`reload_timeout_seconds=30`（5..300）；保留 Phase 3A `api_base_url=""`、`api_key=""`、`lookup_timeout_seconds=3`、`cache_seconds=300`、`failure_cache_seconds=15`、`max_concurrent_requests=2`、`max_queued_requests=32`、`notify_ops=true`、`require_online_mode=true`。旧 TOML 缺新键时追加带中文注释默认值；非法值回退默认并输出不含 Key 的提示；`toString` Key 固定 `***`。
+- `AuthorizedModel`：`id,name,version,sourceType,fileSize,sha256Hash,downloadUrl,requiresApiKey`；保留 2 参构造给旧测试 / 最小显示；`hasValidArtifactMetadata(maxBytes)` 校验 id/name/sourceType∈{upload,url}/fileSize∈(0,max]/sha256 64 hex/downloadUrl 非空/upload 必须 requiresApiKey；`ysmModelId()` = `ysm-platform/platform-<id>.ysm`。
+- `LookupService`：请求 `/api/server/lookup/{uuid}`；Gson 严格解析可选元数据字段（present 时类型必须正确，否则 INVALID_RESPONSE）；旧最小 JSON 仍解析为 id/name（Phase 3A 显示测试兼容，但制品流程会用元数据校验拒绝）；其余缓存 / 去重 / 限流 / 超时 / 重定向禁止 / 日志脱敏沿用。
+- `ModelDownloadService`：守护线程池 2；平台 `requiresApiKey=true` 用 `Redirect.NEVER` 的 HttpClient，绝对 URL 必须与 `api_base_url` 同源才带 `X-API-Key`（防 Key 泄露到其它源）；外链 `requiresApiKey=false` 用 `Redirect.NORMAL`、不带 Key；写同目录唯一 `.part` 临时文件；校验目标扩展名 `.ysm`、元数据大小 / 上限、响应 Content-Length 与声明一致、实际字节等于声明且不超过上限、SHA-256 等于后端 `sha256_hash`、`YsmFileValidator` YSGP v1/v2/v3 文件头；任何失败删除临时文件、不触碰最终目标、日志只含 modelId 与安全原因不含 Key / 原始响应体 / 完整 URL；成功后只留临时文件，由协调器主线程再校验并原子替换。
+- `ModelSyncService`：所有状态转换 / 清单 / 文件替换 / 命令均在服务端线程（`ServerScheduler`）；下载 / 哈希 / HTTP 在工作线程。
+  - `syncPlayer(uuid, name, models)`：校验 UUID / 玩家名 `[A-Za-z0-9_]{1,16}`；调度到主线程；检查 `ysm.isAvailable()`（缺失 → 明确错误，不下载不授权不刷新）、在线模式守卫（`requireOnlineMode && !host.isOnlineMode` 拒绝）、元数据；对每个模型 `ensureModelReady`：清单存在且路径 / YSM ID 合法时，若实际文件存在 / 大小 / 清单 hash==期望 / 实际 SHA-256==期望 → 复用（同 hash 的 name/version 更新会更新清单）；否则（或清单无记录且目标存在 → 服主文件冲突，拒绝覆盖并记错，不下载不授权）在 `auto_download_models=true` 时用 `inFlightDownloads` key `id:sha:size` 合并同模型同版本并发，异步下载完成后主线程再次校验临时文件存在 / 大小 / hash / YSGP 头 + 目标所有权 + 原子移动 + 清单保存；下载 / 校验失败保旧文件旧清单；`auto_download_models=false` 仅复用已有正确文件，缺失 / 不一致明确失败不下载。
+  - `finishProvisioning`：汇总 ready/downloaded/reused/errors；玩家已离线（host 按 profile 名找到且 UUID 一致才在线）→ 跳过授权 / 撤销并报告错误（文件已放置，下次进服复用）；`auto_auth_enabled=false` → 跳过全部 auth 命令、不清理未引用文件（避免删掉刚下载等待手动授权的文件），文件变化且 autoReload 开启时仍合并重载；否则先计算期望 YSM ID 集合（包含全部请求模型 id，即使某模型本次临时准备失败也保留旧授权，不因瞬时失败误撤销）→ 对清单中该玩家不再期望的平台旧 YSM ID 执行 `remove`（失败 / 玩家离线则保留清单授权下次重试）；有文件变化且自动刷新开启 → 请求一次合并 reload，等待结果回调；刷新成功 → 对每个 ready 模型执行 `add`（每次都执行以保证 YSM auth capability 与清单一致，带引号模型 ID）；刷新失败 / 超时 → 记录错误、跳过新模型 add（不把未授权成功写清单）；`auto_reload_enabled=false` 且有文件变化 → 明确 warning 记入报告仍尝试 auth（真实 YSM 未加载新模型会 not exist 失败并记错，服主需手动 reload + 再 sync）；add 成功把 YSM ID 加入玩家清单授权（即使已存在也计数本次成功命令）；最后清理无引用平台文件（`protectedPlatformIds` = 本次请求且元数据有效的模型 id，避免瞬时失败 / 未授权的新文件被删；`keep_unreferenced_models=true` 不删；仅清理清单记录、路径匹配 `ysm-platform/platform-\d+\.ysm` 且无任何玩家清单引用；缺失文件移除清单项；绝不扫描 / 删除其它文件），移除空玩家授权记录、保存清单；若未在授权前重载且（撤销授权成功或清理文件或 add 成功）则请求一次合并 reload 并等结果后完成报告；否则直接完成。
+  - `rescanManaged()`：遍历清单记录模型，校验路径 / 存在 / 大小 / SHA-256；缺失移除清单项并报错误，大小 / hash 不一致报错误但保留清单让后续 sync 重下；有效且无引用 / 非保留模式 → 删除平台文件 / 移除清单；保存清单；删除文件且 autoReload + YSM 可用 → 合并 reload 后完成；不触碰清单外文件。
+  - 清单 `PlatformManifest` / `ManifestStore`：`config/ysm_platform_server_manifest.json`；`ManagedModel` 字段 platformId/name/version/sourceType/fileSize/sha256/relativePath/ysmModelId/updatedAt；`PlayerGrant` playerName + Set ysmModelIds；原子写同目录 `.tmp` → `ATOMIC_MOVE`（不支持则 REPLACE）；坏 JSON / IO → 备份 `.corrupt-<timestamp>.bak` + 空清单启动 + WARN，不删除已有文件；null 字段 normalize。
+  - 重载批处理 `ReloadCoordinator`：`pendingCallbacks` / `currentCallbacks`，`reload_debounce_ms` 合并；派发 `ysm model reload` 到服务端线程；观察命令反馈 + Log4j appender 日志（Forge 层）或测试假桥反馈；`isReloadBusy` → 回队前移合并、250–1000ms 后重试直到批次 deadline；成功 / 失败 / 超时完成所有等待回调；失败调记住最近错误并记录 WARN；新请求在 inProgress 期间加入 pending 下一批（debounce）。
+- `ForgeYsmCommandBridge`：使用 `ModList.get().isLoaded("yes_steve_model")` 与 ModList 版本显示；`MinecraftServer#createCommandSourceStack()` 控制台级 source 4，`withSource(CapturingCommandSource)`（acceptsSuccess/Failure/alwaysAccepts true，shouldInformAdmins false，不向 OP 广播），`server.getCommands().performPrefixedCommand(capturing, commandWithoutSlash)`；派发 `ysm model reload` 前临时安装 Log4j root appender 监听真实完成 / 失败日志（`AbstractAppender` 只读 LogEvent 消息、不依赖 YSM 内部类）；模型 ID 参数引号由核心 `quoteArgument` 完成。
+- `ForgeServerScheduler`：单守护定时线程 `runLaterOnServerThread` → `host.executeOnServerThread`；关闭取消；`ForgeServerHost` 暴露 server 引用。
+- 管理员命令 / 状态：`AdminCommandHandler.sync` / `rescan` 及 `status` 扩展；`BrigadierCommands` 注册 `/ysmplatform sync <player>` 与 `rescan`。`lookup` 仍仅查询展示；`reload` 仅配置重载不调用 YSM。
+- 隐私 / 安全：日志 / 状态 / 报告包含模型 id / 名称 / 版本 / 安全原因 / 清单计数，不含 API Key、含 Key 请求头、原始后端响应体、本机绝对路径（清单 / 错误只使用相对 ysm-platform 路径）；模型名称经 `TextSanitizer` 清理控制字符；所有远端元数据 / 名称不直接作为文件路径（路径只由数字平台 id 生成）；下载 URL 校验 / 同源 Key 保护；外部 URL 不带 Key。
+- 边界：`server-mod/src/main` 无 `net.minecraft.client.*` 引用、无 YSM 类 / 包引用、无 SimpleChannel / NetworkRegistry / 插件消息、无 `/ysm` 指令外部脚本 / 内部调用、无自动切模、无客户端修改、无 DRM / 支付；只通过原生命令桥 + 文件目录机制工作。
+
+### 9.5 Phase 3B 验证结果
+
+- 后端全量 `pytest` **139 passed, 46 warnings**（59.13s；原 135 + 新 4 项）。
+- `server-mod` `mc_gradle clean` + `build` **BUILD SUCCESSFUL**；JUnit **64 passed**（0 failed / 0 errors / 0 skipped）：`ServerSettingsTest` 7、`LookupServiceTest` 14、`ModelDownloadServiceTest` 4、`ManifestStoreTest` 3、`ModelSyncServiceTest` 14、`AdminCommandHandlerTest` 11、`PlatformRuntimeTest` 11。产物 `server-mod/build/libs/ysm-platform-server-mod-0.2.0.jar`（约 126 KB，mods.toml 0.2.0）。
+- `client-mod` 强制重跑 **51 passed + 1 skipped**、BUILD SUCCESSFUL（未改）；`node --check backend/app/static/app.js` 通过。
+- 真实 **Forge 1.20.1-47.3.0 正式 Installer 专服 + 实际 YSM 2.6.5 jar**（ignored 临时运行目录，验证后清理）：YSM 与 Phase 3B 0.2.0 成功加载；实际 `.ysm` 放 `auth/ysm-platform/platform-3.ysm` → YSM `cache/server` 26→27；RCON 实测 `/ysm model reload` 控制台可用、约 1s 完成、`ysm auth` 未引号报错 / 加引号解析通过（无玩家返回 `No player was found`）；Phase 3B `/ysmplatform status` 显示版本 0.2.0 / YSM 已加载 2.6.5-forge+mc1.20.1 / 平台管理模型=1 / 三开关 true；`/ysmplatform rescan` 识别无引用平台模型 → 删除文件 / 清单清空 → 派发一次真实 YSM reload → Log4j 捕获真实完成日志 → rescan `success=true desired=1 ready=1 removedFiles=1 errors=0 reloadRequested=true message=YSM 模型已刷新`；随后 status `平台管理模型=0 / 待刷新等待=0 / 重载中=false`，YSM 缓存回到 26；`/ysmplatform reload` 重读并给旧 TOML 追加新键；`/ysmplatform sync Steve` 在无在线玩家时明确提示；全程日志无 API Key。
+- 真实玩家在线自动下载 / auth add/remove / 游戏内 YSM 模型选择可见性 / 多客户端原生同步 / issue #444 仍为手动验收（本机无正版图形客户端在线会话）；详细步骤见 `server-mod/README.md` 第 8 节与 `README.md` 第 25.6 节。
+
+### 9.6 仍需真实专服手动验收的步骤（摘要）
+
+1. 正式 Forge 1.20.1 + YSM 2.6.5 + 本模组 0.2.0 + 真实后端 + 已授权正版测试账号进服；确认控制台 `平台管理模型已就绪` → `已请求 YSM 原生重载` → `YSM 重载完成` → `已自动授予...`，`auth/ysm-platform/platform-<id>.ysm` 校验匹配、清单记录模型与玩家授权、YSM 游戏内该玩家可选 / 使用模型、在线 OP 收摘要。
+2. 另一真实客户端验证 YSM 原生同步 / 同服可见性与未授权玩家不可选用 auth 模型，观察 issue #444。
+3. `/ysmplatform sync <在线玩家>`、`rescan`、`status`、`reload` 游戏内反馈（OP / 非 OP / 控制台）。
+4. 作者更新模型新版本 → sync 或缓存过期后重进 → 服务端替换 / 重载 / 客户端得到新版本；撤销 / 删除 → 只 remove 平台记录授权、无引用文件清理、玩家不可选；确认服主手动放的 `custom/`、`auth/` 文件与手动 YSM 授权未被删。
+5. 临时断后端 / 错误 Key / 损坏下载 / 缺 YSM / 关闭三个开关的降级与日志脱敏；Forge 47.4.x 可选验证。

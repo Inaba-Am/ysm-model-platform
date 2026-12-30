@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -315,5 +316,99 @@ class PlatformRuntimeTest {
         assertTrue(PlatformRuntime.formatOpsNotice("Steve", PLAYER, List.of()).contains("当前没有已授权的模型"));
         assertTrue(PlatformRuntime.formatOpsNotice("Bad\nName", PLAYER, List.of(new AuthorizedModel(1, "")))
                 .contains("Bad Name"));
+    }
+
+    @Test
+    void joinSuccessDelegatesToModelSyncHandlerEvenWhenOpsNoticeDisabledAndOfflineGuardPreventsBoth() throws Exception {
+        Path path = writeConfig(remoteConfig("notify_ops = false\n"));
+        FakeHost host = new FakeHost();
+        CapturingLog log = new CapturingLog();
+        RecordingFactory factory = new RecordingFactory();
+        PlatformRuntime runtime = runtime(path, host, log, factory);
+        final List<AuthorizedModel> received = new ArrayList<>();
+        final java.util.concurrent.atomic.AtomicBoolean initialized = new java.util.concurrent.atomic.AtomicBoolean();
+        final java.util.concurrent.atomic.AtomicBoolean closed = new java.util.concurrent.atomic.AtomicBoolean();
+        runtime.setModelSyncHandler(new ModelSyncHandler() {
+            @Override
+            public void initialize() {
+                initialized.set(true);
+            }
+
+            @Override
+            public CompletableFuture<SyncReport> syncPlayer(UUID uuid, String playerName, List<AuthorizedModel> models) {
+                received.addAll(models);
+                return CompletableFuture.completedFuture(new SyncReport(
+                        true, models.size(), models.size(), 0, models.size(), 0, 0, 0, 0, false, "ok", List.of()));
+            }
+
+            @Override
+            public CompletableFuture<SyncReport> rescanManaged() {
+                return CompletableFuture.completedFuture(new SyncReport(true, 0, 0, 0, 0, 0, 0, 0, 0, false, "", List.of()));
+            }
+
+            @Override
+            public ModelSyncStatus statusSnapshot() {
+                return new ModelSyncStatus(true, "2.6.5", 1, 2, 0, false, 0, List.of());
+            }
+
+            @Override
+            public void close() {
+                closed.set(true);
+            }
+        });
+        runtime.initialize();
+        assertTrue(initialized.get());
+        AuthorizedModel model = new AuthorizedModel(5L, "A");
+        factory.gateways.get(0).lookupHandler = uuid -> CompletableFuture.completedFuture(
+                LookupResult.success(List.of(model), 1L));
+        runtime.onPlayerJoin(PLAYER, "Steve");
+        assertEquals(1, received.size());
+        assertEquals(5L, received.get(0).id());
+        assertEquals(0, host.notifyOpsCalls, "notify_ops=false suppresses chat but not model sync");
+        assertTrue(runtime.requestModelSync(PLAYER, "Steve", List.of(model)).get(1, TimeUnit.SECONDS).success());
+        assertTrue(runtime.requestModelRescan().get(1, TimeUnit.SECONDS).success());
+        assertNotNull(runtime.modelSyncStatus());
+        assertEquals(1, runtime.modelSyncStatus().managedModels());
+        runtime.close();
+        assertTrue(closed.get());
+
+        // Offline server guard must prevent both lookup and sync handler invocation.
+        Path offlinePath = writeConfig(remoteConfig("require_online_mode = true\n"));
+        FakeHost offlineHost = new FakeHost();
+        offlineHost.onlineMode = false;
+        RecordingFactory offlineFactory = new RecordingFactory();
+        PlatformRuntime offlineRuntime = runtime(offlinePath, offlineHost, new CapturingLog(), offlineFactory);
+        final java.util.concurrent.atomic.AtomicInteger syncCalls = new java.util.concurrent.atomic.AtomicInteger();
+        offlineRuntime.setModelSyncHandler(new ModelSyncHandler() {
+            @Override
+            public void initialize() {}
+
+            @Override
+            public CompletableFuture<SyncReport> syncPlayer(UUID uuid, String playerName, List<AuthorizedModel> models) {
+                syncCalls.incrementAndGet();
+                return CompletableFuture.completedFuture(SyncReport.failure("unexpected"));
+            }
+
+            @Override
+            public CompletableFuture<SyncReport> rescanManaged() {
+                return CompletableFuture.completedFuture(SyncReport.failure("unexpected"));
+            }
+
+            @Override
+            public ModelSyncStatus statusSnapshot() {
+                return new ModelSyncStatus(false, "", 0, 0, 0, false, 0, List.of());
+            }
+
+            @Override
+            public void close() {}
+        });
+        offlineRuntime.initialize();
+        offlineFactory.gateways.get(0).lookupHandler = uuid -> CompletableFuture.completedFuture(
+                LookupResult.success(List.of(model), 1L));
+        offlineRuntime.onPlayerJoin(PLAYER, "Steve");
+        assertEquals(0, offlineFactory.gateways.get(0).lookupCalls.size(), "offline guard prevents lookup");
+        assertEquals(0, syncCalls.get(), "offline guard prevents model sync handler");
+        assertFalse(offlineRuntime.isOnlineModeAccepted());
+        offlineRuntime.close();
     }
 }

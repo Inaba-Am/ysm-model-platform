@@ -20,6 +20,14 @@ public final class ServerSettings {
     public static final String KEY_MAX_QUEUED_REQUESTS = "max_queued_requests";
     public static final String KEY_NOTIFY_OPS = "notify_ops";
     public static final String KEY_REQUIRE_ONLINE_MODE = "require_online_mode";
+    public static final String KEY_AUTO_DOWNLOAD_MODELS = "auto_download_models";
+    public static final String KEY_AUTO_AUTH_ENABLED = "auto_auth_enabled";
+    public static final String KEY_AUTO_RELOAD_ENABLED = "auto_reload_enabled";
+    public static final String KEY_KEEP_UNREFERENCED_MODELS = "keep_unreferenced_models";
+    public static final String KEY_DOWNLOAD_TIMEOUT_SECONDS = "download_timeout_seconds";
+    public static final String KEY_MAX_MODEL_SIZE_MB = "max_model_size_mb";
+    public static final String KEY_RELOAD_DEBOUNCE_MS = "reload_debounce_ms";
+    public static final String KEY_RELOAD_TIMEOUT_SECONDS = "reload_timeout_seconds";
 
     public static final String DEFAULT_API_BASE_URL = "";
     public static final String DEFAULT_API_KEY = "";
@@ -30,6 +38,14 @@ public final class ServerSettings {
     public static final int DEFAULT_MAX_QUEUED_REQUESTS = 32;
     public static final boolean DEFAULT_NOTIFY_OPS = true;
     public static final boolean DEFAULT_REQUIRE_ONLINE_MODE = true;
+    public static final boolean DEFAULT_AUTO_DOWNLOAD_MODELS = true;
+    public static final boolean DEFAULT_AUTO_AUTH_ENABLED = true;
+    public static final boolean DEFAULT_AUTO_RELOAD_ENABLED = true;
+    public static final boolean DEFAULT_KEEP_UNREFERENCED_MODELS = false;
+    public static final int DEFAULT_DOWNLOAD_TIMEOUT_SECONDS = 60;
+    public static final int DEFAULT_MAX_MODEL_SIZE_MB = 100;
+    public static final int DEFAULT_RELOAD_DEBOUNCE_MS = 1000;
+    public static final int DEFAULT_RELOAD_TIMEOUT_SECONDS = 30;
 
     private final String apiBaseUrl;
     private final String apiKey;
@@ -40,6 +56,14 @@ public final class ServerSettings {
     private final int maxQueuedRequests;
     private final boolean notifyOps;
     private final boolean requireOnlineMode;
+    private final boolean autoDownloadModels;
+    private final boolean autoAuthEnabled;
+    private final boolean autoReloadEnabled;
+    private final boolean keepUnreferencedModels;
+    private final int downloadTimeoutSeconds;
+    private final int maxModelSizeMb;
+    private final int reloadDebounceMs;
+    private final int reloadTimeoutSeconds;
     private final List<String> problems;
 
     private ServerSettings(
@@ -52,6 +76,14 @@ public final class ServerSettings {
             int maxQueuedRequests,
             boolean notifyOps,
             boolean requireOnlineMode,
+            boolean autoDownloadModels,
+            boolean autoAuthEnabled,
+            boolean autoReloadEnabled,
+            boolean keepUnreferencedModels,
+            int downloadTimeoutSeconds,
+            int maxModelSizeMb,
+            int reloadDebounceMs,
+            int reloadTimeoutSeconds,
             List<String> problems) {
         this.apiBaseUrl = apiBaseUrl;
         this.apiKey = apiKey;
@@ -62,6 +94,14 @@ public final class ServerSettings {
         this.maxQueuedRequests = maxQueuedRequests;
         this.notifyOps = notifyOps;
         this.requireOnlineMode = requireOnlineMode;
+        this.autoDownloadModels = autoDownloadModels;
+        this.autoAuthEnabled = autoAuthEnabled;
+        this.autoReloadEnabled = autoReloadEnabled;
+        this.keepUnreferencedModels = keepUnreferencedModels;
+        this.downloadTimeoutSeconds = downloadTimeoutSeconds;
+        this.maxModelSizeMb = maxModelSizeMb;
+        this.reloadDebounceMs = reloadDebounceMs;
+        this.reloadTimeoutSeconds = reloadTimeoutSeconds;
         this.problems = List.copyOf(problems);
     }
 
@@ -77,6 +117,14 @@ public final class ServerSettings {
                 DEFAULT_MAX_QUEUED_REQUESTS,
                 DEFAULT_NOTIFY_OPS,
                 DEFAULT_REQUIRE_ONLINE_MODE,
+                DEFAULT_AUTO_DOWNLOAD_MODELS,
+                DEFAULT_AUTO_AUTH_ENABLED,
+                DEFAULT_AUTO_RELOAD_ENABLED,
+                DEFAULT_KEEP_UNREFERENCED_MODELS,
+                DEFAULT_DOWNLOAD_TIMEOUT_SECONDS,
+                DEFAULT_MAX_MODEL_SIZE_MB,
+                DEFAULT_RELOAD_DEBOUNCE_MS,
+                DEFAULT_RELOAD_TIMEOUT_SECONDS,
                 extraProblems == null ? List.of() : extraProblems);
     }
 
@@ -92,6 +140,17 @@ public final class ServerSettings {
         int maxQueued = readInt(config, KEY_MAX_QUEUED_REQUESTS, DEFAULT_MAX_QUEUED_REQUESTS, 0, 1024, problems);
         boolean notifyOps = readBoolean(config, KEY_NOTIFY_OPS, DEFAULT_NOTIFY_OPS, problems);
         boolean requireOnline = readBoolean(config, KEY_REQUIRE_ONLINE_MODE, DEFAULT_REQUIRE_ONLINE_MODE, problems);
+        boolean autoDownload = readBoolean(config, KEY_AUTO_DOWNLOAD_MODELS, DEFAULT_AUTO_DOWNLOAD_MODELS, problems);
+        boolean autoAuth = readBoolean(config, KEY_AUTO_AUTH_ENABLED, DEFAULT_AUTO_AUTH_ENABLED, problems);
+        boolean autoReload = readBoolean(config, KEY_AUTO_RELOAD_ENABLED, DEFAULT_AUTO_RELOAD_ENABLED, problems);
+        boolean keepUnreferenced = readBoolean(
+                config, KEY_KEEP_UNREFERENCED_MODELS, DEFAULT_KEEP_UNREFERENCED_MODELS, problems);
+        int downloadTimeout = readInt(
+                config, KEY_DOWNLOAD_TIMEOUT_SECONDS, DEFAULT_DOWNLOAD_TIMEOUT_SECONDS, 5, 600, problems);
+        int maxModelSize = readInt(config, KEY_MAX_MODEL_SIZE_MB, DEFAULT_MAX_MODEL_SIZE_MB, 1, 1024, problems);
+        int reloadDebounce = readInt(config, KEY_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_DEBOUNCE_MS, 0, 30000, problems);
+        int reloadTimeout = readInt(
+                config, KEY_RELOAD_TIMEOUT_SECONDS, DEFAULT_RELOAD_TIMEOUT_SECONDS, 5, 300, problems);
         return new ServerSettings(
                 apiBaseUrl,
                 apiKey,
@@ -102,6 +161,14 @@ public final class ServerSettings {
                 maxQueued,
                 notifyOps,
                 requireOnline,
+                autoDownload,
+                autoAuth,
+                autoReload,
+                keepUnreferenced,
+                downloadTimeout,
+                maxModelSize,
+                reloadDebounce,
+                reloadTimeout,
                 problems);
     }
 
@@ -272,6 +339,42 @@ public final class ServerSettings {
         return requireOnlineMode;
     }
 
+    public boolean autoDownloadModels() {
+        return autoDownloadModels;
+    }
+
+    public boolean autoAuthEnabled() {
+        return autoAuthEnabled;
+    }
+
+    public boolean autoReloadEnabled() {
+        return autoReloadEnabled;
+    }
+
+    public boolean keepUnreferencedModels() {
+        return keepUnreferencedModels;
+    }
+
+    public int downloadTimeoutSeconds() {
+        return downloadTimeoutSeconds;
+    }
+
+    public int maxModelSizeMb() {
+        return maxModelSizeMb;
+    }
+
+    public long maxModelSizeBytes() {
+        return maxModelSizeMb * 1024L * 1024L;
+    }
+
+    public int reloadDebounceMs() {
+        return reloadDebounceMs;
+    }
+
+    public int reloadTimeoutSeconds() {
+        return reloadTimeoutSeconds;
+    }
+
     public List<String> problems() {
         return problems;
     }
@@ -288,6 +391,14 @@ public final class ServerSettings {
                 + ", maxQueuedRequests=" + maxQueuedRequests
                 + ", notifyOps=" + notifyOps
                 + ", requireOnlineMode=" + requireOnlineMode
+                + ", autoDownloadModels=" + autoDownloadModels
+                + ", autoAuthEnabled=" + autoAuthEnabled
+                + ", autoReloadEnabled=" + autoReloadEnabled
+                + ", keepUnreferencedModels=" + keepUnreferencedModels
+                + ", downloadTimeoutSeconds=" + downloadTimeoutSeconds
+                + ", maxModelSizeMb=" + maxModelSizeMb
+                + ", reloadDebounceMs=" + reloadDebounceMs
+                + ", reloadTimeoutSeconds=" + reloadTimeoutSeconds
                 + ", problems=" + problems.size()
                 + '}';
     }

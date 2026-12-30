@@ -116,7 +116,7 @@ public final class AdminCommandHandler {
         ServerSettings settings = runtime.settings();
         LookupGateway gateway = runtime.gateway();
         boolean remoteEnabled = gateway != null && gateway.isRemoteEnabled();
-        sender.reply(PREFIX + "ysm_platform_server 0.1.0 状态（Forge 1.20.1 专用服务器 Phase 3A）");
+        sender.reply(PREFIX + "ysm_platform_server 0.2.0 状态（Forge 1.20.1 专用服务器 Phase 3B）");
         sender.reply("正版在线校验：" + onlineModeLine(settings));
         sender.reply("后端查询：" + (remoteEnabled ? "已启用" : "未启用（" + settings.remoteDisabledReason() + "）"));
         sender.reply("API 地址：" + (settings.apiBaseUrl().isEmpty() ? "（未配置）" : settings.apiBaseUrl()));
@@ -124,12 +124,33 @@ public final class AdminCommandHandler {
         sender.reply("超时：" + settings.lookupTimeoutSeconds() + " 秒 | 成功缓存：" + settings.cacheSeconds()
                 + " 秒 | 失败短缓存：" + settings.failureCacheSeconds() + " 秒 | 并发：" + settings.maxConcurrentRequests()
                 + " | 队列：" + settings.maxQueuedRequests() + " | 通知 OP：" + (settings.notifyOps() ? "开启" : "关闭"));
+        sender.reply("Phase 3B 开关：auto_download_models=" + settings.autoDownloadModels()
+                + " | auto_auth_enabled=" + settings.autoAuthEnabled()
+                + " | auto_reload_enabled=" + settings.autoReloadEnabled()
+                + " | keep_unreferenced_models=" + settings.keepUnreferencedModels());
         if (gateway != null) {
             LookupStats stats = gateway.stats();
             sender.reply("缓存条目：" + gateway.cachedEntries()
                     + " | 统计：请求 " + stats.requests() + " / 成功 " + stats.successes() + " / 失败 " + stats.failures()
                     + " / 缓存命中 " + stats.cacheHits() + " / 并发去重 " + stats.deduplicated()
                     + " / 限流丢弃 " + stats.rejected());
+        }
+        ModelSyncStatus syncStatus = runtime.modelSyncStatus();
+        if (syncStatus != null) {
+            sender.reply("YSM 模型同步：YSM 模组="
+                    + (syncStatus.ysmAvailable() ? "已加载（" + TextSanitizer.clean(syncStatus.ysmVersion(), 40) + "）" : "未检测到")
+                    + " | 平台管理模型=" + syncStatus.managedModels()
+                    + " | 授权记录=" + syncStatus.totalGrants()
+                    + " | 待/刷新中等待=" + syncStatus.pendingReloadWaiters()
+                    + " | 重载进行中=" + syncStatus.reloadInProgress()
+                    + " | 活动中同步=" + syncStatus.activeSyncSessions());
+            int shown = 0;
+            for (String error : syncStatus.recentErrors()) {
+                if (shown++ >= 5) {
+                    break;
+                }
+                sender.reply(PREFIX + "最近错误：" + error);
+            }
         }
         for (String problem : settings.problems()) {
             sender.reply(PREFIX + "配置提示：" + problem);
@@ -197,6 +218,103 @@ public final class AdminCommandHandler {
         }
         for (String message : report.messages()) {
             sender.reply(message);
+        }
+    }
+
+    /** Phase 3B manual full sync: realtime lookup -> download/verify/place -> YSM auth -> coalesced reload. */
+    public void sync(CommandResponder sender, String playerName) {
+        if (!ensurePermission(sender)) {
+            return;
+        }
+        if (!runtime.isActive()) {
+            sender.reply(PREFIX + "模组尚未初始化。");
+            return;
+        }
+        if (!runtime.isOnlineModeAccepted()) {
+            sender.reply(PREFIX + "已拒绝同步：服务端 online-mode=false，不支持离线 UUID，仅正版在线（不会伪造玩家 UUID）。");
+            return;
+        }
+        if (playerName == null || playerName.isBlank()) {
+            sender.reply(PREFIX + "用法：/ysmplatform sync <在线玩家名>");
+            return;
+        }
+        OnlinePlayer target = runtime.host().findOnlinePlayer(playerName.trim());
+        if (target == null) {
+            sender.reply(PREFIX + "该玩家当前不在线，无法同步模型。");
+            return;
+        }
+        LookupGateway gateway = runtime.gateway();
+        if (gateway == null || !gateway.isRemoteEnabled()) {
+            ServerSettings settings = runtime.settings();
+            String reason = settings == null ? "查询服务未初始化" : settings.remoteDisabledReason();
+            sender.reply(PREFIX + "后端查询未启用：" + reason + "（请检查 config/ysm_platform_server.toml）。");
+            return;
+        }
+        String safeName = TextSanitizer.clean(target.name(), 32);
+        sender.reply(PREFIX + "正在同步玩家 " + safeName + " 的授权模型（实时查询 → 下载校验 → YSM 授权 → 合并刷新）...");
+        long startedNanos = System.nanoTime();
+        try {
+            gateway.lookup(target.uuid(), true).whenComplete((result, error) -> {
+                if (error != null || result == null) {
+                    replyOnServer(sender, PREFIX + "同步失败：内部错误（" + (error == null ? "无结果" : error.getClass().getSimpleName()) + "）。");
+                    return;
+                }
+                if (!result.isSuccess()) {
+                    replyOnServer(sender, PREFIX + "同步失败：" + result.message() + "。");
+                    return;
+                }
+                runtime.requestModelSync(target.uuid(), target.name(), result.models()).whenComplete((report, syncError) -> {
+                    long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+                    replyOnServer(sender, formatSyncReport(target.name(), "同步", elapsedMs, report, syncError));
+                });
+            });
+        } catch (RuntimeException ex) {
+            sender.reply(PREFIX + "同步失败：" + ex.getClass().getSimpleName());
+        }
+    }
+
+    /** Phase 3B rescan/cleanup of platform-owned files only. */
+    public void rescan(CommandResponder sender) {
+        if (!ensurePermission(sender)) {
+            return;
+        }
+        if (!runtime.isActive()) {
+            sender.reply(PREFIX + "模组尚未初始化。");
+            return;
+        }
+        sender.reply(PREFIX + "正在重扫平台管理的模型清单与文件（只操作平台管理文件，不触碰服主文件）...");
+        long startedNanos = System.nanoTime();
+        try {
+            runtime.requestModelRescan().whenComplete((report, error) -> {
+                long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos);
+                replyOnServer(sender, formatSyncReport(null, "重扫", elapsedMs, report, error));
+            });
+        } catch (RuntimeException ex) {
+            sender.reply(PREFIX + "重扫失败：" + ex.getClass().getSimpleName());
+        }
+    }
+
+    private String formatSyncReport(String playerName, String action, long elapsedMs, SyncReport report, Throwable error) {
+        if (error != null || report == null) {
+            return PREFIX + action + "失败：" + (error == null ? "无结果" : error.getClass().getSimpleName());
+        }
+        StringBuilder out = new StringBuilder(PREFIX);
+        if (playerName != null) {
+            out.append("玩家 ").append(TextSanitizer.clean(playerName, 32)).append(" ");
+        }
+        out.append("模型").append(action).append(report.success() ? "完成" : "完成但有错误").append("（耗时 ")
+                .append(elapsedMs).append(" ms）：").append(report.summary());
+        for (String errorMessage : report.errorMessages()) {
+            out.append("；错误：").append(TextSanitizer.clean(errorMessage, 180));
+        }
+        return out.toString();
+    }
+
+    private void replyOnServer(CommandResponder sender, String message) {
+        try {
+            runtime.host().executeOnServerThread(() -> sender.reply(message));
+        } catch (RuntimeException ignored) {
+            // Server stopping or scheduler unavailable.
         }
     }
 }

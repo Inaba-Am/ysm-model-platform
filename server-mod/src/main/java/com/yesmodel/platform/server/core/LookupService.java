@@ -46,7 +46,7 @@ public final class LookupService implements LookupGateway {
     private static final int MAX_BODY_BYTES = 1024 * 1024;
     private static final int MAX_MODEL_COUNT = 10_000;
     private static final UUID PROBE_UUID = new UUID(0L, 0L);
-    private static final String USER_AGENT = "ysm-platform-server-mod/0.1.0 (Forge 1.20.1)";
+    private static final String USER_AGENT = "ysm-platform-server-mod/0.2.0 (Forge 1.20.1)";
 
     private record CacheEntry(LookupResult result, long expiresAtMillis) {}
 
@@ -197,7 +197,8 @@ public final class LookupService implements LookupGateway {
         requests.increment();
         HttpRequest request;
         try {
-            URI uri = URI.create(settings.apiBaseUrl() + "/api/users/lookup/" + uuid);
+            // Phase 3B Forge-server endpoint: full authorized artifact metadata for this trusted UUID only.
+            URI uri = URI.create(settings.apiBaseUrl() + "/api/server/lookup/" + uuid);
             request = HttpRequest.newBuilder(uri)
                     .timeout(Duration.ofSeconds(settings.lookupTimeoutSeconds()))
                     .header("Accept", "application/json")
@@ -284,7 +285,14 @@ public final class LookupService implements LookupGateway {
                 if (id <= 0 || name == null || name.isBlank()) {
                     return invalidResponse();
                 }
-                models.add(new AuthorizedModel(id, name));
+                String version = optionalString(modelObject, "version");
+                String sourceType = optionalString(modelObject, "source_type");
+                long fileSize = optionalLong(modelObject, "file_size");
+                String sha256Hash = optionalString(modelObject, "sha256_hash");
+                String downloadUrl = optionalString(modelObject, "download_url");
+                boolean requiresApiKey = optionalBoolean(modelObject, "requires_api_key");
+                models.add(new AuthorizedModel(
+                        id, name, version, sourceType, fileSize, sha256Hash, downloadUrl, requiresApiKey));
             }
             return LookupResult.success(models, clock.millis());
         } catch (RuntimeException ex) {
@@ -299,6 +307,39 @@ public final class LookupService implements LookupGateway {
 
     private static String requiredString(JsonElement element) {
         return isStringPrimitive(element) ? element.getAsString() : null;
+    }
+
+    private static String optionalString(JsonObject object, String key) {
+        if (!object.has(key)) {
+            return "";
+        }
+        JsonElement element = object.get(key);
+        if (!isStringPrimitive(element)) {
+            throw new IllegalArgumentException("invalid string field " + key);
+        }
+        return element.getAsString();
+    }
+
+    private static long optionalLong(JsonObject object, String key) {
+        if (!object.has(key)) {
+            return 0L;
+        }
+        long value = parseModelId(object.get(key));
+        if (value < 0) {
+            throw new IllegalArgumentException("invalid numeric field " + key);
+        }
+        return value;
+    }
+
+    private static boolean optionalBoolean(JsonObject object, String key) {
+        if (!object.has(key)) {
+            return false;
+        }
+        JsonElement element = object.get(key);
+        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isBoolean()) {
+            throw new IllegalArgumentException("invalid boolean field " + key);
+        }
+        return element.getAsBoolean();
     }
 
     private static long parseModelId(JsonElement element) {

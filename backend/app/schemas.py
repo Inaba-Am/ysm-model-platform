@@ -429,6 +429,24 @@ class LookupOut(BaseModel):
     models: list[LookupModelOut]
 
 
+class ServerLookupModelOut(BaseModel):
+    """服务端模组专用 lookup 的完整受控描述（仅 API Key 可访问；下载地址不进入公开 / 普通 lookup）。"""
+
+    id: int
+    name: str
+    version: str
+    source_type: str
+    file_size: int
+    sha256_hash: str
+    download_url: str
+    requires_api_key: bool
+
+
+class ServerLookupOut(BaseModel):
+    uuid: str
+    models: list[ServerLookupModelOut]
+
+
 # ----------------------------- 管理后台 -----------------------------
 
 

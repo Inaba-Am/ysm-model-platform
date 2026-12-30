@@ -266,12 +266,185 @@ final class TestSupport {
 
     static String requestedUuid(HttpExchange exchange) {
         String path = exchange.getRequestURI().getPath();
-        String prefix = "/api/users/lookup/";
-        int index = path.indexOf(prefix);
-        return index < 0 ? "" : path.substring(index + prefix.length());
+        int index = path.indexOf("/lookup/");
+        return index < 0 ? "" : path.substring(index + "/lookup/".length());
     }
 
     static String jsonFor(String uuid, String... models) {
         return "{\"uuid\":\"" + uuid + "\",\"models\":[" + String.join(",", models) + "]}";
+    }
+
+    static byte[] validYsmBytes(byte[] payload) {
+        byte[] out = new byte[24 + payload.length];
+        out[0] = 'Y';
+        out[1] = 'S';
+        out[2] = 'G';
+        out[3] = 'P';
+        out[7] = 1; // version 1, big-endian
+        System.arraycopy(payload, 0, out, 24, payload.length);
+        return out;
+    }
+
+    static String sha256(byte[] bytes) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException ex) {
+            throw new AssertionError(ex);
+        }
+    }
+
+    static AuthorizedModel uploadArtifact(long id, String name, String version, byte[] content) {
+        return new AuthorizedModel(
+                id,
+                name,
+                version,
+                "upload",
+                content.length,
+                sha256(content),
+                "/api/server/models/" + id + "/download?player_uuid=" + PLAYER,
+                true);
+    }
+
+    static String artifactJson(AuthorizedModel model) {
+        return "{\"id\":" + model.id()
+                + ",\"name\":\"" + model.name().replace("\"", "\\\"") + "\""
+                + ",\"version\":\"" + model.version().replace("\"", "\\\"") + "\""
+                + ",\"source_type\":\"" + model.sourceType() + "\""
+                + ",\"file_size\":" + model.fileSize()
+                + ",\"sha256_hash\":\"" + model.sha256Hash() + "\""
+                + ",\"download_url\":\"" + model.downloadUrl().replace("\"", "\\\"") + "\""
+                + ",\"requires_api_key\":" + model.requiresApiKey() + "}";
+    }
+
+    /** Deterministic manual scheduler for async provisioning/reload state-machine tests. */
+    static final class ManualScheduler implements ServerScheduler {
+        private static final class Task {
+            final long dueMillis;
+            final long sequence;
+            final Runnable runnable;
+
+            Task(long dueMillis, long sequence, Runnable runnable) {
+                this.dueMillis = dueMillis;
+                this.sequence = sequence;
+                this.runnable = runnable;
+            }
+        }
+
+        private final java.util.PriorityQueue<Task> queue = new java.util.PriorityQueue<>(
+                java.util.Comparator.comparingLong((Task task) -> task.dueMillis).thenComparingLong(task -> task.sequence));
+        private long now;
+        private long sequence;
+        private boolean closed;
+        int executed;
+
+        @Override
+        public void runOnServerThread(Runnable task) {
+            if (!closed) {
+                queue.add(new Task(now, sequence++, task));
+            }
+        }
+
+        @Override
+        public void runLaterOnServerThread(Runnable task, long delayMillis) {
+            if (!closed) {
+                queue.add(new Task(now + Math.max(0L, delayMillis), sequence++, task));
+            }
+        }
+
+        void advance(long millis) {
+            now += Math.max(0L, millis);
+            runDue();
+        }
+
+        void runDue() {
+            while (true) {
+                Task task = queue.peek();
+                if (task == null || task.dueMillis > now) {
+                    return;
+                }
+                queue.poll();
+                executed++;
+                task.runnable.run();
+            }
+        }
+
+        int pendingTasks() {
+            return queue.size();
+        }
+
+        @Override
+        public void close() {
+            closed = true;
+            queue.clear();
+        }
+    }
+
+    /** Fake YSM native command bridge: records exact command strings and can simulate async reload / failures. */
+    static final class FakeYsmBridge implements YsmCommandBridge {
+        boolean available = true;
+        String version = "2.6.5-forge+mc1.20.1";
+        boolean autoCompleteReload = true;
+        boolean busyFirstReload = false;
+        boolean failAuthCommands = false;
+        final List<String> commands = new java.util.ArrayList<>();
+        List<String> pendingReloadFeedback;
+        int reloadDispatches;
+        int busyCount;
+
+        @Override
+        public boolean isAvailable() {
+            return available;
+        }
+
+        @Override
+        public String version() {
+            return version;
+        }
+
+        @Override
+        public int dispatch(String command, List<String> feedback) {
+            commands.add(command);
+            if ("ysm model reload".equals(command)) {
+                reloadDispatches++;
+                if (busyFirstReload && busyCount == 0) {
+                    busyCount++;
+                    feedback.add("§6§l[§aYSM§6§l] §eThere is one another reloading task in progress.");
+                    return 1;
+                }
+                feedback.add("§6§l【§aYSM§6§l】§eStarting to reload...");
+                if (autoCompleteReload) {
+                    feedback.add("§6§l【§aYSM§6§l】§eAll models have been reloaded, use time: 1.00ms");
+                } else {
+                    pendingReloadFeedback = feedback;
+                }
+                return 1;
+            }
+            if (command.startsWith("ysm auth ")) {
+                if (failAuthCommands) {
+                    feedback.add("§6§l[§aYSM§6§l] §r'" + command + "' is not exist");
+                    return 1;
+                }
+                if (command.contains(" add ")) {
+                    feedback.add("Add model for player");
+                } else {
+                    feedback.add("Remove model for player");
+                }
+                return 1;
+            }
+            feedback.add("Unknown or incomplete command");
+            return 0;
+        }
+
+        void completePendingReload() {
+            if (pendingReloadFeedback != null) {
+                pendingReloadFeedback.add("§6§l【§aYSM§6§l】§eAll models have been reloaded, use time: 12.34ms");
+            }
+        }
+
+        void failPendingReload() {
+            if (pendingReloadFeedback != null) {
+                pendingReloadFeedback.add("§6§l【§aYSM§6§l】§c重载模型失败");
+            }
+        }
     }
 }

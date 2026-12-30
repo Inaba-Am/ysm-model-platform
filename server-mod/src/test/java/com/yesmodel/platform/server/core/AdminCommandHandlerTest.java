@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -234,7 +235,7 @@ class AdminCommandHandlerTest {
         Sender sender = new Sender(true);
         fixture.handler.status(sender);
         String before = sender.joined();
-        assertTrue(before.contains("ysm_platform_server 0.1.0"));
+        assertTrue(before.contains("ysm_platform_server 0.2.0"));
         assertTrue(before.contains("正版在线校验：通过"));
         assertTrue(before.contains("后端查询：已启用"));
         assertTrue(before.contains("API 地址：http://127.0.0.1:8765"));
@@ -315,5 +316,117 @@ class AdminCommandHandlerTest {
         assertFalse(failed.joined().contains(SECRET));
         assertSame(second, fixture.runtime.gateway());
         assertEquals(4, fixture.runtime.settings().lookupTimeoutSeconds());
+    }
+
+    private static final class RecordingSyncHandler implements ModelSyncHandler {
+        final List<UUID> syncCalls = new ArrayList<>();
+        final List<List<AuthorizedModel>> syncedModels = new ArrayList<>();
+        CompletableFuture<SyncReport> nextSync = CompletableFuture.completedFuture(
+                new SyncReport(true, 1, 1, 1, 0, 0, 1, 0, 0, true, "YSM 模型已刷新", List.of()));
+        CompletableFuture<SyncReport> nextRescan = CompletableFuture.completedFuture(
+                new SyncReport(true, 1, 1, 0, 1, 0, 0, 0, 0, false, "", List.of()));
+        int rescanCalls;
+        ModelSyncStatus status = new ModelSyncStatus(true, "2.6.5-forge+mc1.20.1", 2, 3, 1, false, 1, List.of("模型 #3 下载失败：模拟"));
+
+        @Override
+        public void initialize() {}
+
+        @Override
+        public CompletableFuture<SyncReport> syncPlayer(UUID uuid, String playerName, List<AuthorizedModel> models) {
+            syncCalls.add(uuid);
+            syncedModels.add(models);
+            return nextSync;
+        }
+
+        @Override
+        public CompletableFuture<SyncReport> rescanManaged() {
+            rescanCalls++;
+            return nextRescan;
+        }
+
+        @Override
+        public ModelSyncStatus statusSnapshot() {
+            return status;
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    @Test
+    void syncCommandTriggersRealtimeLookupThenModelSyncAndReportsSafelyOnServerThread() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        fixture.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        RecordingSyncHandler sync = new RecordingSyncHandler();
+        fixture.runtime.setModelSyncHandler(sync);
+        CompletableFuture<SyncReport> pendingSync = new CompletableFuture<>();
+        sync.nextSync = pendingSync;
+        AuthorizedModel model = new AuthorizedModel(3L, "M");
+        fixture.gateway().lookupHandler = uuid -> CompletableFuture.completedFuture(LookupResult.success(List.of(model), 1L));
+
+        Sender denied = new Sender(false);
+        fixture.handler.sync(denied, "Steve");
+        assertTrue(denied.joined().contains("没有权限"));
+        assertTrue(fixture.gateway().lookupCalls.isEmpty());
+        assertEquals(0, sync.syncCalls.size());
+
+        Sender sender = new Sender(true);
+        fixture.handler.sync(sender, "Steve");
+        assertEquals(List.of(PLAYER), fixture.gateway().lookupCalls);
+        assertEquals(List.of(Boolean.TRUE), fixture.gateway().forceFlags);
+        assertEquals(List.of(PLAYER), sync.syncCalls);
+        assertEquals(List.of(model), sync.syncedModels.get(0));
+        assertTrue(sender.joined().contains("正在同步玩家 Steve"));
+        assertFalse(sender.joined().contains("模型同步完成"));
+        pendingSync.complete(new SyncReport(true, 1, 1, 1, 0, 0, 1, 0, 0, true, "YSM 模型已刷新", List.of()));
+        String output = sender.joined();
+        assertTrue(output.contains("模型同步完成"));
+        assertTrue(output.contains("downloaded=1"));
+        assertTrue(output.contains("addedGrants=1"));
+        assertFalse(output.contains(SECRET));
+
+        // Blank name / offline player validation.
+        Sender blank = new Sender(true);
+        fixture.handler.sync(blank, " ");
+        assertTrue(blank.joined().contains("用法"));
+        Sender missing = new Sender(true);
+        fixture.handler.sync(missing, "Ghost");
+        assertTrue(missing.joined().contains("不在线"));
+        assertEquals(1, sync.syncCalls.size());
+    }
+
+    @Test
+    void rescanCommandAndStatusShowPhase3BSyncStateAndRecentErrorsWithoutKey() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        RecordingSyncHandler sync = new RecordingSyncHandler();
+        fixture.runtime.setModelSyncHandler(sync);
+        Sender statusSender = new Sender(true);
+        fixture.handler.status(statusSender);
+        String status = statusSender.joined();
+        assertTrue(status.contains("ysm_platform_server 0.2.0"));
+        assertTrue(status.contains("auto_download_models=true"));
+        assertTrue(status.contains("auto_auth_enabled=true"));
+        assertTrue(status.contains("auto_reload_enabled=true"));
+        assertTrue(status.contains("YSM 模组=已加载（2.6.5-forge+mc1.20.1）"));
+        assertTrue(status.contains("平台管理模型=2"));
+        assertTrue(status.contains("授权记录=3"));
+        assertTrue(status.contains("最近错误：模型 #3 下载失败：模拟"));
+        assertFalse(status.contains(SECRET));
+
+        Sender denied = new Sender(false);
+        fixture.handler.rescan(denied);
+        assertTrue(denied.joined().contains("没有权限"));
+        assertEquals(0, sync.rescanCalls);
+        CompletableFuture<SyncReport> pendingRescan = new CompletableFuture<>();
+        sync.nextRescan = pendingRescan;
+        Sender sender = new Sender(true);
+        fixture.handler.rescan(sender);
+        assertEquals(1, sync.rescanCalls);
+        assertTrue(sender.joined().contains("正在重扫平台管理的模型清单"));
+        pendingRescan.complete(new SyncReport(true, 1, 1, 0, 1, 1, 0, 0, 0, true, "YSM 模型已刷新", List.of()));
+        String output = sender.joined();
+        assertTrue(output.contains("模型重扫完成"));
+        assertTrue(output.contains("removedFiles=1"));
+        assertFalse(output.contains(SECRET));
     }
 }

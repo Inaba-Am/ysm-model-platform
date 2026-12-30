@@ -31,7 +31,9 @@ class ServerSettingsTest {
         String text = Files.readString(path, StandardCharsets.UTF_8);
         for (String key : new String[] {
             "api_base_url", "api_key", "lookup_timeout_seconds", "cache_seconds", "failure_cache_seconds",
-            "max_concurrent_requests", "max_queued_requests", "notify_ops", "require_online_mode"
+            "max_concurrent_requests", "max_queued_requests", "notify_ops", "require_online_mode",
+            "auto_download_models", "auto_auth_enabled", "auto_reload_enabled", "keep_unreferenced_models",
+            "download_timeout_seconds", "max_model_size_mb", "reload_debounce_ms", "reload_timeout_seconds"
         }) {
             assertTrue(text.contains(key), key);
         }
@@ -48,6 +50,15 @@ class ServerSettingsTest {
         assertEquals(32, settings.maxQueuedRequests());
         assertTrue(settings.notifyOps());
         assertTrue(settings.requireOnlineMode());
+        assertTrue(settings.autoDownloadModels());
+        assertTrue(settings.autoAuthEnabled());
+        assertTrue(settings.autoReloadEnabled());
+        assertFalse(settings.keepUnreferencedModels());
+        assertEquals(60, settings.downloadTimeoutSeconds());
+        assertEquals(100, settings.maxModelSizeMb());
+        assertEquals(100L * 1024L * 1024L, settings.maxModelSizeBytes());
+        assertEquals(1000, settings.reloadDebounceMs());
+        assertEquals(30, settings.reloadTimeoutSeconds());
         assertTrue(settings.problems().isEmpty());
         assertFalse(settings.toString().contains(SECRET));
         assertTrue(settings.toString().contains("apiKey='***'"));

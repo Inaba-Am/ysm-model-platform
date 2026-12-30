@@ -68,10 +68,14 @@ class LookupServiceTest {
             LookupResult result = service.lookup(PLAYER, false).get(5, TimeUnit.SECONDS);
             assertTrue(result.isSuccess());
             assertEquals(200, result.httpStatus());
-            assertEquals(List.of(new AuthorizedModel(7L, "星穹列车"), new AuthorizedModel(8L, "旧后端模型")), result.models());
+            assertEquals(
+                    List.of(
+                            new AuthorizedModel(7L, "星穹列车", "ignored", "", 0L, "", "", false),
+                            new AuthorizedModel(8L, "旧后端模型")),
+                    result.models());
             assertEquals("GET", method.get());
-            assertEquals("/api/users/lookup/" + PLAYER, rawPath.get());
-            assertEquals(null, rawQuery.get(), "Phase 3A calls the plain lookup endpoint without include=version");
+            assertEquals("/api/server/lookup/" + PLAYER, rawPath.get());
+            assertEquals(null, rawQuery.get(), "Phase 3B calls the dedicated server lookup endpoint");
             assertEquals(SECRET, keyHeader.get());
             assertTrue(userAgent.get().startsWith("ysm-platform-server-mod/"));
             assertEquals("application/json", accept.get());
@@ -479,6 +483,51 @@ class LookupServiceTest {
             assertEquals(LookupResult.Status.SHUTDOWN, service.lookup(PLAYER2, false).get(2, TimeUnit.SECONDS).status());
             assertEquals(0, service.cachedEntries());
             release.countDown();
+        }
+    }
+
+    @Test
+    void serverLookupParsesArtifactMetadataStrictlyAndRejectsWrongTypedOrMissingFields() throws Exception {
+        byte[] content = TestSupport.validYsmBytes("metadata-model".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        AuthorizedModel expected = TestSupport.uploadArtifact(42L, "元数据模型", "3.1.4", content);
+        AtomicReference<String> responseBody = new AtomicReference<>();
+        try (CapturingLog log = new CapturingLog();
+                StubServer server = new StubServer(exchange -> TestSupport.respondJson(
+                        exchange, 200, responseBody.get().replace("__UUID__", TestSupport.requestedUuid(exchange))));
+                LookupService service = new LookupService(defaults(server.baseUrl()), log)) {
+            responseBody.set(TestSupport.jsonFor("__UUID__", TestSupport.artifactJson(expected)));
+            LookupResult result = service.lookup(PLAYER, true).get(5, TimeUnit.SECONDS);
+            assertTrue(result.isSuccess(), result.message());
+            assertEquals(List.of(expected), result.models());
+            AuthorizedModel parsed = result.models().get(0);
+            assertEquals("3.1.4", parsed.version());
+            assertEquals("upload", parsed.sourceType());
+            assertEquals(content.length, parsed.fileSize());
+            assertEquals(TestSupport.sha256(content), parsed.sha256Hash());
+            assertEquals("/api/server/models/42/download?player_uuid=" + PLAYER, parsed.downloadUrl());
+            assertTrue(parsed.requiresApiKey());
+            assertTrue(parsed.hasValidArtifactMetadata(10L * 1024 * 1024));
+
+            // Wrong types for optional Phase 3B fields make the whole response invalid (strict; never guessed).
+            String[] malformed = {
+                "{\"id\":42,\"name\":\"M\",\"file_size\":\"123\"}",
+                "{\"id\":42,\"name\":\"M\",\"requires_api_key\":\"yes\"}",
+                "{\"id\":42,\"name\":\"M\",\"source_type\":123}",
+                "{\"id\":42,\"name\":\"M\",\"sha256_hash\":null}",
+                "{\"id\":42,\"name\":\"M\",\"download_url\":false}"
+            };
+            for (String json : malformed) {
+                responseBody.set(TestSupport.jsonFor("__UUID__", json));
+                LookupResult invalid = service.lookup(UUID.randomUUID(), true).get(5, TimeUnit.SECONDS);
+                assertEquals(LookupResult.Status.INVALID_RESPONSE, invalid.status(), json);
+            }
+            // Minimal Phase 3A-shaped model parses for display but cannot be used for artifact provisioning.
+            assertFalse(new AuthorizedModel(1L, "legacy-only").hasValidArtifactMetadata(10L * 1024 * 1024));
+            assertFalse(new AuthorizedModel(
+                    1L, "M", "1", "upload", 10, "not-a-sha", "/download", true).hasValidArtifactMetadata(1024));
+            assertFalse(new AuthorizedModel(
+                    1L, "M", "1", "upload", 10, "a".repeat(64), "/download", false).hasValidArtifactMetadata(1024));
+            assertFalse(log.allText().contains(SECRET));
         }
     }
 }

@@ -28,6 +28,7 @@ from .routers import (
     notifications,
     profile,
     public_authors,
+    server,
     users,
 )
 from .security import make_dummy_hash
@@ -145,6 +146,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(profile.router)
     app.include_router(public_authors.router)
     app.include_router(models.router)
+    app.include_router(server.router)
     app.include_router(market.router)
     app.include_router(notifications.router)
     app.include_router(users.router)

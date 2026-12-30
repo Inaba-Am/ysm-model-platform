@@ -15,6 +15,10 @@ public final class ForgeServerHost implements ServerHost {
         this.server = server;
     }
 
+    MinecraftServer server() {
+        return server;
+    }
+
     void detach() {
         this.server = null;
     }

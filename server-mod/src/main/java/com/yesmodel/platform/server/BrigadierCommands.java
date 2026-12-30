@@ -28,6 +28,18 @@ public final class BrigadierCommands {
             handler.status(new SourceResponder(context.getSource()));
             return 1;
         }));
+        root.then(Commands.literal("sync")
+                .then(Commands.argument("player", StringArgumentType.word())
+                        .executes(context -> {
+                            handler.sync(
+                                    new SourceResponder(context.getSource()),
+                                    StringArgumentType.getString(context, "player"));
+                            return 1;
+                        })));
+        root.then(Commands.literal("rescan").executes(context -> {
+            handler.rescan(new SourceResponder(context.getSource()));
+            return 1;
+        }));
         root.then(Commands.literal("reload").executes(context -> {
             handler.reload(new SourceResponder(context.getSource()));
             return 1;

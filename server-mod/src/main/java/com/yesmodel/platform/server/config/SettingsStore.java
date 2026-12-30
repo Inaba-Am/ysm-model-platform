@@ -42,6 +42,30 @@ public final class SettingsStore {
         COMMENTS.put(
                 ServerSettings.KEY_REQUIRE_ONLINE_MODE,
                 "正版在线检查开关（默认 true = 安全）。true 且服务端 online-mode=false 时：明确警告并拒绝全部自动查询/管理员查询（不会伪造 UUID）。仅测试环境可显式设为 false（不推荐）。");
+        DEFAULTS.put(ServerSettings.KEY_AUTO_DOWNLOAD_MODELS, ServerSettings.DEFAULT_AUTO_DOWNLOAD_MODELS);
+        COMMENTS.put(
+                ServerSettings.KEY_AUTO_DOWNLOAD_MODELS,
+                "Phase 3B 核心开关（独立服务器建议开启；可关闭降级为只查询/同步已有模型）：进服或手动 sync 后自动把该玩家被授权且平台管理的模型下载、校验（.ysm/YSGP 头/大小/SHA-256）、原子写入服务端 YSM auth/ysm-platform/ 目录。不会覆盖或删除服主自己放的文件。");
+        DEFAULTS.put(ServerSettings.KEY_AUTO_AUTH_ENABLED, ServerSettings.DEFAULT_AUTO_AUTH_ENABLED);
+        COMMENTS.put(
+                ServerSettings.KEY_AUTO_AUTH_ENABLED,
+                "Phase 3B 核心开关（独立服务器建议开启；可关闭）：模型就绪后以服务端控制台权限调用 YSM 原生命令 /ysm auth <玩家名> add|remove \"<YSM模型ID>\" 绑定或撤销平台管理的模型；只操作平台记录的授权，不执行 all/clear，不碰服主手动授权。");
+        DEFAULTS.put(ServerSettings.KEY_AUTO_RELOAD_ENABLED, ServerSettings.DEFAULT_AUTO_RELOAD_ENABLED);
+        COMMENTS.put(
+                ServerSettings.KEY_AUTO_RELOAD_ENABLED,
+                "Phase 3B 核心开关（独立服务器建议开启；可关闭）：平台管理的模型文件新增/替换/删除后按批合并触发 YSM 原生 /ysm model reload（服务端控制台源，OP 级权限）；新模型就绪并刷新后再自动授权。关闭后需服主自行重载 YSM。");
+        DEFAULTS.put(ServerSettings.KEY_KEEP_UNREFERENCED_MODELS, ServerSettings.DEFAULT_KEEP_UNREFERENCED_MODELS);
+        COMMENTS.put(
+                ServerSettings.KEY_KEEP_UNREFERENCED_MODELS,
+                "无任何平台授权玩家引用平台管理的模型文件时：false（默认）= 删除清单内且位于 auth/ysm-platform/ 的平台管理文件；true = 保留文件与清单供以后复用/手动处理。任何情况下都不会删除服主自己放的文件。");
+        DEFAULTS.put(ServerSettings.KEY_DOWNLOAD_TIMEOUT_SECONDS, ServerSettings.DEFAULT_DOWNLOAD_TIMEOUT_SECONDS);
+        COMMENTS.put(ServerSettings.KEY_DOWNLOAD_TIMEOUT_SECONDS, "模型下载单次 HTTP 超时（秒），允许 5..600；下载在异步守护线程执行，不阻塞服务器主线程。");
+        DEFAULTS.put(ServerSettings.KEY_MAX_MODEL_SIZE_MB, ServerSettings.DEFAULT_MAX_MODEL_SIZE_MB);
+        COMMENTS.put(ServerSettings.KEY_MAX_MODEL_SIZE_MB, "允许下载/准备的最大模型文件大小（MB），允许 1..1024；超过后端声明或实际字节数即拒绝并删除临时文件。");
+        DEFAULTS.put(ServerSettings.KEY_RELOAD_DEBOUNCE_MS, ServerSettings.DEFAULT_RELOAD_DEBOUNCE_MS);
+        COMMENTS.put(ServerSettings.KEY_RELOAD_DEBOUNCE_MS, "YSM 重载批合并等待（毫秒），允许 0..30000；同批多个玩家/模型及短时间连续批次合并为一次 /ysm model reload。");
+        DEFAULTS.put(ServerSettings.KEY_RELOAD_TIMEOUT_SECONDS, ServerSettings.DEFAULT_RELOAD_TIMEOUT_SECONDS);
+        COMMENTS.put(ServerSettings.KEY_RELOAD_TIMEOUT_SECONDS, "等待 YSM 重载完成反馈的超时（秒），允许 5..300；超时或失败仅记录错误并降级，不崩服、不误记授权。");
     }
 
     private final Path path;

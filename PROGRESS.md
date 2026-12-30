@@ -1,6 +1,30 @@
 # PROGRESS — 项目进度与交接
 
-> 最终收尾快照：2026-12-30。当前分支 `main`，GitHub 仓库 <https://github.com/Inaba-Am/ysm-model-platform>；阶段一全部增量已提交并推送到 `main`。**阶段二已完成并最终收尾（不开始阶段三）**：最新修订“客户端下载 / 更新 / 清理后不自动执行任何 `/ysm` 指令，只给明确提示”已提交（以本文件顶部“阶段二最终收尾”为准；已本地 `git commit`，**未 push**，提交号见 `git log -1 --oneline`）：后端回归 **125 passed**；`client-mod` 0.2.0 构建 **BUILD SUCCESSFUL**、JUnit **51 passed + 1 skipped**（含 `SyncMessagesTest` 7 项；真实后端端到端默认跳过，单独执行 1 passed）；`mc_gradle` 构建产物 `client-mod/build/libs/ysm-client-0.2.0.jar`；`node --check app/static/app.js` 通过；`gradle.properties` 无本机 JDK 路径；`.gitignore` 已核对排除数据库 / storage / 上传模型 / `.env` / Gradle 缓存与 run / 密钥；**剩余仅真实图形 Minecraft 客户端 + YSM 手动验收**（见 `client-mod/MANUAL_ACCEPTANCE.md` 第 10 节与 `README.md` 第 19.4 节）。
+> 最终收尾快照：2026-12-30。当前分支 `main`，GitHub 仓库 <https://github.com/Inaba-Am/ysm-model-platform>；阶段一、二已完成并已推送到 `main`（阶段二最终提交 `07ad10e`）。**顶部状态：阶段一、二完成；原阶段三客户端广播取消 / 降级；新阶段三 Paper/Spigot 服务端插件待开始（先调研）**。本次路线调整**仅更新文档**（`SPEC.md` / `PROGRESS.md` / `README.md` / `client-mod/MANUAL_ACCEPTANCE.md` / `client-mod/README.md`），不开始阶段三代码、不创建 `server-plugin/` 目录、不改业务代码、**不 push**。阶段二回归状态：后端 **125 passed**（46 warnings）；`client-mod` 0.2.0 构建 **BUILD SUCCESSFUL**、JUnit **51 passed + 1 skipped**（含 `SyncMessagesTest` 7 项；真实后端端到端默认跳过，单独执行 1 passed）；`mc_gradle` 产物 `client-mod/build/libs/ysm-client-0.2.0.jar`；`node --check app/static/app.js` 通过；`gradle.properties` 无本机 JDK 路径；`.gitignore` 已核对；**剩余仅真实图形 Minecraft 客户端 + YSM 手动验收**（见 `client-mod/MANUAL_ACCEPTANCE.md` 第 10 节与 `README.md` 第 19.4 节）。
+
+## 最新更新：路线调整 — 取消客户端广播，阶段三改为 Spigot/Paper 服务端插件（2026-12-30，仅文档，不开始代码）
+
+- **方向调整**：
+  - **原阶段三「单人 / 局域网客户端广播 + YSM 网络协议适配」：❌ 取消 / 降级为远期可选，不再作为主线。** 明确不再研究、不实现、不发送 YSM 网络数据包 / 频道；禁止臆造 YSM 协议、频道名或 payload；不创建 `ysm-adapter`。**原因**：模型文件一旦下载到本地，客户端侧无法做可靠 DRM；单人 / 局域网强制广播属于**假安全**；风险高、收益低；本地文件控制权在玩家手里，局域网只能靠自觉。
+  - **新阶段三主线（⏳ 待开始，先调研；本次仅规划，不实现）**：**Spigot/Paper 1.20.1 服务端插件**，面向正版在线独立服务器（`online-mode=true`，服务端 UUID 可信）；不做离线 / 盗版。
+  - **原阶段四（Forge 服务端模组）**：降为**远期可选社区扩展**，不作为主线，不要求本次设计，当前无实现。
+- **新阶段三插件规划（仅规划，不实现）**：
+  - `config.yml`：`api_base_url`、`api_key`、超时 / 缓存等；API Key 安全存储，不暴露到日志。
+  - 监听 `PlayerJoinEvent` → **异步**调用后端 `GET /api/users/lookup/{uuid}`，使用 `X-API-Key` 鉴权（后端既有契约）；获取该玩家授权模型列表；服务端缓存 / 日志 / 可选通知玩家。
+  - 与客户端模组配合：客户端仍只负责下载、校验、落盘、提示，**不自动执行 `/ysm model reload` / `/ysm auth` 或任何 YSM 指令、不自动切模、不实现本地广播**；独立服务器下等待服务端插件 / 服主配置配合。
+  - **不伪造 YSM 网络包**；如需让 YSM 生效 / 刷新，先调研 YSM 1.20.1 服务端已有命令、权限和配置机制，再决定插件可安全调用的服务端命令或提示方式。
+  - 若服主希望限制未授权模型使用，按 YSM 服务端原生权限 / 配置能力处理；**插件只做查询与辅助，不做客户端绕过或假安全**；不直接读平台数据库。
+  - 当前仓库**没有 `server-plugin/` 目录与代码**；本次不创建目录、不改任何业务代码。
+- **客户端模组边界保持不变（阶段二已完成功能不改）**：独立客户端令牌、UUID 校验（不匹配 403“该令牌属于其他正版账号”不保存）、玩家独立目录 `ysm-platform/<UUID>/`、临时下载 → 大小 / SHA-256 / YSGP 验签头校验 → 成功原子替换 → 失败保留旧模型、本地只留当前生效版本、撤销 / 删除只清平台管理目录不碰玩家自有 `.ysm`、完成提示只显示文本（新模型“已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换”，更新“已更新，请重载/重启游戏后生效”，清理“授权已撤销/已清理，重载后生效”，失败保留旧模型并提示原因）；不自动执行任何 `/ysm` 指令、不自动重载、不自动切模。
+- **其他既定边界（写入文档）**：强制正版在线，不做离线 / 盗版；不做平台交易、支付、订单、抽成（授权支持作者手动填 UUID）；开源默认不含个人微软配置；生产必须 `DEV_TEST_LOGIN_ENABLED=false`；Mojang API 审批未完成前真实 OAuth 最后 403 属正常。
+- **阶段三开始前待调研清单（只写入文档，本次不执行代码）**：
+  1. YSM 1.20.1 服务端是否提供可用的命令 / 权限 / 配置用于模型授权、刷新或玩家提示；具体命令、权限等级、在线执行限制。
+  2. Paper/Spigot 1.20.1 插件异步 HTTP 请求、超时、失败重试、缓存策略。
+  3. 玩家进服查询失败 / 后端不可达时的降级提示。
+  4. API Key 安全存储（`config.yml` 不暴露到日志）。
+  5. 是否只做 lookup + 通知，还是根据调研结果安全调用 YSM 服务端命令。
+  6. 明确不调查 / 不实现 YSM 自定义网络数据包伪造。
+- **文档更新**：`SPEC.md`（顶部定位、阶段边界、第 9 节路线图与调研清单重写、第 14 节阶段三注意事项更新）、`README.md`（顶部定位、能力表新增路线状态、限制项、第 19.5 节更新并新增第 20 节路线调整）、`PROGRESS.md`（顶部状态、本节、状态表阶段三 / 四行、后续项第 6 条更新）、`client-mod/MANUAL_ACCEPTANCE.md`（第 10 节边界与阶段三说明同步）、`client-mod/README.md`（范围边界说明同步，不改已完成功能描述）。本次仅文档变更，未运行代码 / 测试（阶段二测试结果保持上一节记录），commit 仅包含文档，**不 push**。
 
 ## 最新更新（续）：阶段二最终收尾与文档确认（2026-12-30，不开始阶段三）
 
@@ -11,7 +35,7 @@
 - **`.gitignore` 核对（`git check-ignore -v` 实际命中）**：`backend/data/yes.db`（`backend/.gitignore` `data/`）、`backend/storage/**`（`storage/`，含上传模型）、`*.ysm`（根规则，所有位置模型上传文件）、`backend/.env`（`.env`）、`client-mod/build/**`（`build/`，含 jar）、`client-mod/.gradle/**`（显式）、`client-mod/run/**`（显式）、`*.pem` / `api_keys*.txt` / `secrets/`（密钥类）；本轮提交不含数据库 / 存储 / 上传 / `.env` / 密钥 / 构建缓存 / 本机路径。
 - **边界路径测试覆盖（已确认）**：① UUID 不匹配拒绝：`PlatformApiClientTest.uuidMismatchIsRejectedWithExactMessage`（me / mine / download 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”）、`RealBackendIntegrationTest`、后端 `test_client_tokens.py` / `test_dev_real_uuid_binding.py`；② 撤销令牌拒绝：`PlatformApiClientTest.revokedOrUnknownClientTokenSurfaces401WithGuidance`、后端 `test_client_tokens.py`、真实后端 E2E（旧令牌 401、撤销后保留本地旧模型、新令牌继续 unchanged）；③ 更新重下替换：`ModelSynchronizerTest.updateReplacesContentAndKeepsOnlyCurrentVersion`（另 `metadataOnlyRenameDoesNotRedownload`、`missingLocalFileIsRedownloaded`）、真实后端 E2E 更新替换且旧版本不保留；④ 校验失败保留旧模型：`ModelSynchronizerTest.hashMismatchKeepsOldModelAndOldManifest` / `sizeMismatchKeepsOldModel` / `invalidYsmTypeIsRejectedEvenWhenHashAndSizeMatch` / `downloadFailureKeepsOldModelAndCleansTempFile` / `invalidMetadataIsReportedWithoutDownloadOrDeletion` / `staleFilesFromPreviousFailedCleanupAreRetried`，`SyncMessagesTest.failedValidationKeepsOldVersionNoticeAndReason`；⑤ 取消授权只清平台目录不碰玩家自有文件：`ModelSynchronizerTest.revokedOrDeletedModelsAreRemovedButPlayerOwnedFilesAreUntouched`、真实后端 E2E（玩家自有 `custom/` `.ysm` 保留）；⑥ 提示不执行命令：`SyncMessagesTest` 7 项 + `test_phase2_client_contract.py`（禁止命令执行 API 与 `auto_reload` 配置，断言精确提示文案）。
 - **已验证 vs 待手动确认**：自动化已验证后端 / 客户端 / E2E / 构建 / 开发模式浏览器 UI（模拟微软验证登录 & 系统设置开发测试账号绑定面板）；**待用户在真实图形 1.20.1 Forge + YSM 客户端手动确认**（本机无正版启动会话 / 无头 OpenGL 环境）：模组真实启动与加载；`/ysmplatform` 及 `/model-platform` 所有命令与聊天栏 / 动作栏显示；`status` 显示当前玩家名与真实 UUID；下载进度与三类完成提示实际显示；确认客户端无自动 `/ysm` 指令 / 无自动重载 / 无自动切模；按提示自行 `/ysm model reload`（OP / 作弊）或重进世界 / 重启游戏后 Alt+Y 可见模型并手动切换生效；文件落盘到 `custom\ysm-platform\<真实UUID>\`、自有 `.ysm` 文件保留；真实正版账号令牌不匹配 / 撤销 / 哈希失败 / 更新 / 授权撤销分支；生产模式 `DEV_TEST_LOGIN_ENABLED=false` 入口隐藏且接口 403；真实 Microsoft OAuth 全链路待 Mojang API 审批后另行验收。完整清单见 `client-mod/MANUAL_ACCEPTANCE.md` 第 10 节与根 `README.md` 第 19 节。
-- **文档同步**：`README.md` 新增第 19 节、`SPEC.md` 新增第 14 节、`client-mod/MANUAL_ACCEPTANCE.md` 新增第 10 节（均写清阶段二最终边界、最终提示文案、已验证项、待手动确认项与阶段三注意事项）。**不开始阶段三**：阶段三涉及广播 / YSM 协议适配前必须以真实 1.20.1 YSM 源码 / 官方文档核实网络频道、payload 字段、触发方式与权限模型，再设计独立 `ysm-adapter`；不得凭记忆猜测频道 / payload / `/ysm` 行为；服务端插件只通过后端公开 API Key 查询接口鉴权，不直读平台数据库；当前无 `server-plugin` / `ysm-adapter`。
+- **文档同步**：`README.md` 新增第 19 节、`SPEC.md` 新增第 14 节、`client-mod/MANUAL_ACCEPTANCE.md` 新增第 10 节（均写清阶段二最终边界、最终提示文案、已验证项、待手动确认项与阶段三注意事项）。**不开始阶段三**（历史记录；旧路线已被本文件顶部 2026-12-30 路线调整取代：原阶段三客户端广播 / YSM 协议适配**已取消 / 降级为远期可选**，不再研究、不实现、不发送 YSM 网络数据包 / 频道，禁止臆造协议 / 频道 / payload；**新阶段三为 Spigot/Paper 1.20.1 服务端插件待开始（先调研）**，只通过后端公开 API Key 查询接口 `GET /api/users/lookup/{uuid}` 查询与辅助，不直读平台数据库，不伪造 YSM 网络包；当前无 `server-plugin/` / `ysm-adapter` 目录与代码）。
 
 ## 最新更新（续）：阶段二修订 — 不自动执行任何 YSM 指令，只给明确提示（2026-12-30，当前生效）
 
@@ -246,9 +270,10 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 | Microsoft OAuth 登录 / 注册 | ✅ 已完成并经 Mock / 真实进程发起段 / 浏览器界面验收 | 授权码 + PKCE S256；未用真实 Azure 凭据直连微软 |
 | 存储设置与安全迁移 | ✅ 已完成并经真实进程与浏览器验收 | `storage_root` 后台配置、固定子目录、路径校验、复制校验迁移、失败回滚、旧版兼容 |
 | 管理员后台 | ✅ 已完成 | 模型、授权、作者审批、系统设置、Microsoft OAuth、存储设置、API Key |
-| 阶段二：Forge 1.20.1 客户端基础模组（`client-mod/` 0.2.0，独立客户端令牌版） | ✅ 已完成（仅客户端基础） | 独立客户端令牌（网页生成 / 列表 / 撤销 / 重新生成，只存哈希、明文只显示一次，绑定已验证正版 UUID；客户端携带 Bearer 令牌 + `X-Minecraft-UUID`，UUID 不匹配 403“该令牌属于其他正版账号”）、`set-url` / `login` / `sync` / `status` + `/model-platform` 别名、进世界按当前游戏 UUID 冷却同步、`/api/client/models/mine`、YSM 目录动态探测、逐玩家隔离目录、下载进度、临时下载 → 大小 / SHA-256 / YSGP 头校验 → 原子替换、失败 / 令牌撤销保留旧模型、本地只留当前生效版、更新提示重启、授权撤销只清平台管理目录、完成提示“模型已下载，可自行切换”（不自动切换）；无广播 / 无 YSM 协议 / 无服务端插件；构建 SUCCESSFUL（含仅 `JAVA_HOME` 环境变量 clean build），JUnit 44 + 真实后端 E2E 1 passed，后端 121 passed |
-| 阶段三：单人/局域网 YSM 广播适配 | ⛔ 未开始 | 没有 `ysm-adapter`、没有写死或实现任何 YSM 频道/payload |
-| 阶段四：Spigot/Paper 插件 | ⛔ 未开始 | 没有 `server-plugin` |
+| 阶段二：Forge 1.20.1 客户端基础模组（`client-mod/` 0.2.0，独立客户端令牌版） | ✅ 已完成（仅客户端基础） | 独立客户端令牌（网页生成 / 列表 / 撤销 / 重新生成，只存哈希、明文只显示一次，绑定已验证正版 UUID；客户端携带 Bearer 令牌 + `X-Minecraft-UUID`，UUID 不匹配 403“该令牌属于其他正版账号”）、`set-url` / `login` / `sync` / `status` + `/model-platform` 别名、进世界按当前游戏 UUID 冷却同步、`/api/client/models/mine`、YSM 目录动态探测、逐玩家隔离目录、下载进度、临时下载 → 大小 / SHA-256 / YSGP 头校验 → 原子替换、失败 / 令牌撤销保留旧模型、本地只留当前生效版、更新提示重启、授权撤销只清平台管理目录、完成提示只显示文本（不自动执行任何 `/ysm` 指令 / 不自动重载 / 不自动切模）；无广播 / 无 YSM 协议 / 无服务端插件；构建 SUCCESSFUL（含可移植构建），JUnit 51 passed + 1 skipped（含 `SyncMessagesTest` 7；真实后端 E2E 单独执行 1 passed），后端 125 passed |
+| 原阶段三：单人/局域网客户端广播 + YSM 协议适配 | ❌ 取消 / 降级为远期可选（不再作为主线） | 不再研究、不实现、不发送 YSM 网络数据包 / 频道；禁止臆造协议 / 频道 / payload；没有 `ysm-adapter`。原因：本地模型无法可靠 DRM，强制广播是假安全，风险高收益低 |
+| 新阶段三：Spigot/Paper 1.20.1 服务端插件 | ⏳ 待开始（先调研；仅规划，不实现） | 面向正版在线独立服务器（`online-mode=true`，服务端 UUID 可信）；规划 `config.yml` `api_base_url / api_key / 超时 / 缓存`、`PlayerJoinEvent` 异步 `X-API-Key` 调 `GET /api/users/lookup/{uuid}`、缓存 / 日志 / 可选通知；不伪造 YSM 网络包；不绕过客户端 / 不做假安全；当前无 `server-plugin/` 目录与代码 |
+| 原阶段四：Forge 服务端模组 | 远期可选社区扩展（非主线） | 不作为主线，不要求本次设计；当前无实现 |
 | 公开市场 | ✅ 已完成 | 公开列表 / 详情 / 搜索 / 分页 / 排序 / 自助领取；作者资料页、领取状态、作者名链接见顶部最新更新与 `SPEC.md` |
 
 ## 2. 已完成功能
@@ -425,7 +450,7 @@ cd client-mod
 3. **历史未验证账号**：不会自动升级；旧玩家需微软登录/注册为新已验证账号。旧库两个上传模型仍为旧 `local_path` 裸文件名时，后台会显示旧版待迁移提示，可用按钮或脚本迁移；旧文件保留作备份。
 4. **PostgreSQL 未实机集成测试**：全部自动化与真实进程验收均在 SQLite；生产切换前在预发 PG 复跑。
 5. **存储迁移同步执行**：大文件/慢盘可能耗时长，必要时用脚本在维护窗口运行；只迁移 `source_type=upload` 的模型记录，未登记的孤立旧文件不自动搬运也不删除；`covers/` 已用于封面业务，`tmp/` 预留。
-6. **阶段二已完成（仅客户端基础），阶段三 / 四未开始**：`client-mod/` 实现登录 / 令牌、进世界按已验证 UUID 冷却同步、`/api/models/mine`、YSM 目录动态探测、逐玩家隔离目录、下载进度、临时下载 → 类型 / 大小 / SHA-256 校验 → 成功再替换、失败保留旧模型、本地只留当前生效版、完成提示“模型已下载，可自行切换”；平台地址完全可配置（无写死本机地址），未做广播、未碰 YSM 协议、未创建 `server-plugin` / `ysm-adapter`。阶段三 YSM 协议适配/广播必须先调研真实验证，禁止编造频道名/payload；阶段四服务端插件未实现。阶段二未在本机跑图形化真实客户端冒烟，自动化与真实后端端到端结果见顶部与 `client-mod/README.md`。
+6. **阶段二已完成（仅客户端基础）；路线已调整：原阶段三客户端广播取消 / 降级，新阶段三 Spigot/Paper 服务端插件待开始（先调研）**：`client-mod/` 实现独立客户端令牌、UUID 校验、进世界按已验证 UUID 冷却同步、`/api/client/models/mine`、YSM 目录动态探测、逐玩家隔离目录、下载进度、临时下载 → 类型 / 大小 / SHA-256 校验 → 成功再替换、失败保留旧模型、本地只留当前生效版、撤销 / 删除只清平台管理目录、只显示完成提示（不自动执行 `/ysm model reload` / `/ysm auth` 或任何 YSM 指令、不自动重载、不自动切模）；平台地址完全可配置（无写死本机地址），未做广播、未碰 YSM 协议、未创建 `server-plugin` / `ysm-adapter`。**原阶段三「单人 / 局域网客户端广播 + YSM 网络协议适配」已取消 / 降级为远期可选**（原因：本地文件无法可靠 DRM、强制广播是假安全、风险高收益低；不再研究、不实现、不发送 YSM 网络数据包 / 频道，禁止臆造协议 / 频道 / payload）。**新阶段三主线为 Spigot/Paper 1.20.1 服务端插件**（仅规划、待开始）：面向正版在线独立服务器（`online-mode=true`，服务端 UUID 可信），规划 `config.yml` `api_base_url / api_key / 超时 / 缓存`、`PlayerJoinEvent` 异步 `X-API-Key` 调 `GET /api/users/lookup/{uuid}`、缓存 / 日志 / 可选通知玩家；不伪造 YSM 网络包，如需 YSM 生效 / 刷新先调研 YSM 1.20.1 服务端已有命令 / 权限 / 配置，再决定安全调用或提示方式；插件只做查询与辅助，服主限制未授权模型使用按 YSM 原生权限 / 配置处理，不做客户端绕过或假安全。原阶段四 Forge 服务端模组为远期可选社区扩展（非主线，不要求本次设计）。其他边界：强制正版在线，不做离线 / 盗版；不做平台交易 / 支付 / 订单 / 抽成；开源默认不含个人微软配置；生产 `DEV_TEST_LOGIN_ENABLED=false`；Mojang API 审批前真实 OAuth 最后 403 属正常。当前无 `server-plugin/` 目录与代码。阶段二未在本机跑图形化真实客户端冒烟，自动化与真实后端端到端结果见顶部与 `client-mod/README.md`。
 7. **外部等待项**：Minecraft API 访问审批（<https://aka.ms/mce-reviewappid>）尚未完成；通过前真实 OAuth 最后一步 403 属正常，本地 / 自动化用 MockTransport 与开发测试登录验证。
 8. 其它：外链自动哈希有 SSRF 面（可关闭 `REMOTE_HASH_ENABLED`）；外链不代理内容；上传没有 MIME/扩展名白名单；Web JWT 存 localStorage，生产应上 HTTPS/CSP；不保存 refresh token，无服务端 JWT 吊销列表。
 

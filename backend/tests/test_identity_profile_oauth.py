@@ -119,7 +119,11 @@ def test_microsoft_oauth_status_reads_saved_settings_and_login_button_contract(c
     js = client.get("/admin/app.js").text
     assert 'id="oauth-login-area"' in html and 'id="microsoft-login-btn"' in html and 'id="oauth-role"' in html
     assert 'id="login-username"' not in html and 'id="login-form"' not in html and 'id="tab-register"' not in html
-    assert "state.microsoftEnabled === true" in js and 'dev || !oauth' in js and 'dev || oauth' in js
+    # 阶段二补丁后：dev 模式不再隐藏已启用的 Microsoft 按钮；dev-login-area 仅由 devTestLoginEnabled 控制显隐
+    assert "state.microsoftEnabled === true" in js
+    assert '$("oauth-login-area").classList.toggle("hidden", !oauth);' in js
+    assert '$("dev-login-area").classList.toggle("hidden", !dev);' in js
+    assert "if (!state.microsoftEnabled) return;" in js
 
 
 def test_oauth_first_login_creates_account_display_name_and_repeat_is_idempotent(app, client, ms, add_user):

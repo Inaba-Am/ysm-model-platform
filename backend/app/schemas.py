@@ -639,6 +639,37 @@ class DevLoginOptionsOut(BaseModel):
     accounts: list[DevLoginAccountOut] = Field(default_factory=list)
 
 
+class DevSimulatedLoginRequest(BaseModel):
+    """仅 DEV_TEST_LOGIN_ENABLED=true：模拟微软验证登录（输入真实正版 UUID + 正版名）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    minecraft_uuid: Annotated[str, Field(min_length=1, max_length=64)]
+    minecraft_name: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class DevTestAccountUpdate(BaseModel):
+    """仅 DEV_TEST_LOGIN_ENABLED=true：管理员把测试账号绑定到真实正版 UUID / 正版名（标记已验证）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    minecraft_uuid: Annotated[str | None, Field(max_length=64)] = None
+    minecraft_name: Annotated[str | None, Field(max_length=64)] = None
+
+
+class DevTestAccountOut(BaseModel):
+    """开发测试账号绑定信息（仅开发测试模式下由管理员接口返回）。"""
+
+    key: str
+    label: str
+    username: str
+    role: str
+    status: str
+    minecraft_uuid: str | None = None
+    minecraft_name: str | None = None
+    minecraft_verified: bool = False
+
+
 class ResetPasswordRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

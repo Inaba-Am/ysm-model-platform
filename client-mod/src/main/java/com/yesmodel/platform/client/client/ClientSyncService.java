@@ -118,6 +118,22 @@ public final class ClientSyncService {
         return profileId == null ? null : Uuids.normalize(profileId.toString());
     }
 
+    /** 当前游戏账号读取到的玩家名（启动器登录档案名，仅用于展示 / 本地联调，不是秘密）。 */
+    private static String currentGameName() {
+        Minecraft minecraft = Minecraft.getInstance();
+        if (minecraft == null || minecraft.getUser() == null) {
+            return null;
+        }
+        return minecraft.getUser().getName();
+    }
+
+    /** 启动 / 进入世界 / 登录相关日志：只输出当前游戏玩家名与 UUID，绝不输出完整客户端令牌。 */
+    private static void logCurrentPlayer(String event) {
+        String name = currentGameName();
+        String uuid = currentGameUuid();
+        LOGGER.info("{}：当前游戏玩家 {} UUID {}", event, name == null ? "未知" : name, uuid == null ? "无法读取" : uuid);
+    }
+
     private static PlatformApiClient newClient(String normalizedBaseUrl) {
         return new PlatformApiClient(normalizedBaseUrl,
                 Duration.ofSeconds(ClientConfig.requestTimeoutSeconds()));
@@ -143,6 +159,7 @@ public final class ClientSyncService {
 
     /** 客户端进入世界（单人 / 多人 / 重生登录）时调用。 */
     public void onWorldJoined() {
+        logCurrentPlayer("客户端进入世界");
         String rawBase = ClientConfig.platformBaseUrl();
         if (rawBase.isEmpty()) {
             LOGGER.debug("platformBaseUrl 未配置，跳过自动同步");
@@ -316,6 +333,7 @@ public final class ClientSyncService {
             sendError("无法读取当前游戏玩家的正版 UUID，无法绑定客户端令牌");
             return;
         }
+        logCurrentPlayer("客户端令牌绑定请求");
         sendInfo("正在校验客户端令牌…");
         executor.submit(() -> {
             try {
@@ -324,6 +342,8 @@ public final class ClientSyncService {
                         identity.tokenLabel(), identity.tokenPrefix(), System.currentTimeMillis());
                 sessionStoreFor(gameUuid).save(session);
                 remindedAccounts.remove(gameUuid + "|" + baseUrl);
+                LOGGER.info("客户端令牌已绑定：user={} uuid={} tokenId={} tokenPrefix={}",
+                        identity.account().username(), gameUuid, identity.tokenId(), identity.tokenPrefix());
                 sendSuccess("客户端令牌已绑定：" + identity.account().displayNameOrUsername()
                         + "（已验证 Minecraft UUID " + identity.account().minecraftUuid()
                         + "；令牌「" + labelOf(identity.tokenLabel()) + "」，前缀 " + nonEmpty(identity.tokenPrefix(), "ysm_client_…") + "…）");
@@ -402,7 +422,8 @@ public final class ClientSyncService {
             }
         }
         String gameUuid = currentGameUuid();
-        lines.add("当前游戏玩家正版 UUID：" + (gameUuid == null ? "无法读取" : gameUuid));
+        String gameName = currentGameName();
+        lines.add("当前游戏玩家：" + nonEmpty(gameName, "未知") + "（Minecraft 正版 UUID：" + (gameUuid == null ? "无法读取" : gameUuid) + "）");
         Session session = null;
         if (gameUuid != null) {
             try {
@@ -460,7 +481,7 @@ public final class ClientSyncService {
         sendInfo("/ysmplatform set-url <平台地址> — 设置并保存平台根地址（也可用别名 /model-platform）");
         sendInfo("/ysmplatform login <客户端令牌> — 绑定当前正版账号；不带参数时读取剪贴板中的客户端令牌");
         sendInfo("/ysmplatform sync — 立即同步授权模型（不受冷却限制）");
-        sendInfo("/ysmplatform status — 查看平台地址、当前游戏 UUID、令牌绑定、YSM 目录与本地模型数量");
+        sendInfo("/ysmplatform status — 查看平台地址、当前游戏玩家名与正版 UUID、令牌绑定、YSM 目录与本地模型数量");
         sendInfo("/ysmplatform browser — 打开平台网页后台（登录后到「账号管理 → 客户端令牌」生成并复制令牌）");
         sendInfo("/ysmplatform logout — 解绑当前正版账号的本地客户端令牌");
         sendInfo("进入世界时会按当前游戏 UUID 自动冷却同步；只下载当前 UUID 有效授权的模型到 ysm-platform/<UUID>/，不会自动切换模型，也不做任何广播。");

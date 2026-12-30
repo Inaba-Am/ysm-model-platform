@@ -123,7 +123,8 @@ def test_oauth_profile_and_unified_form_ui_contract(client):
     js = client.get("/admin/app.js").text
     css = client.get("/admin/styles.css").text
 
-    # 登录页严格条件渲染：旧本地密码表单 / 登录注册 tab 已从 DOM 清除；生产只有 Microsoft，dev 只有 Test* 快捷按钮
+    # 登录页条件渲染：旧本地密码表单 / 登录注册 tab 已从 DOM 清除；生产只有 Microsoft（或未启用提示）；
+    # 阶段二补丁：dev 模式保留 Test* 快捷按钮 + 模拟微软验证登录；若已启用 OAuth 也同时显示 Microsoft 按钮
     assert 'id="dev-login-area" class="dev-login-area hidden"' in html
     assert 'id="login-username"' not in html and 'id="login-password"' not in html and 'id="login-submit"' not in html
     assert 'id="login-form"' not in html and 'id="register-form"' not in html and 'id="tab-login"' not in html
@@ -133,7 +134,10 @@ def test_oauth_profile_and_unified_form_ui_contract(client):
     assert "/api/auth/dev-login/options" in js and "devTestLoginEnabled" in js and "data-dev-login" in js
     assert "<strong>${esc(account.label)}</strong>" in js
     assert '<div id="dev-login-buttons" class="dev-login-grid"></div>' in html  # 测试账号按钮由 options 接口动态注入
-    assert 'dev || !oauth' in js and 'dev || oauth' in js  # 严格二选一渲染：dev 时隐藏 Microsoft，生产 dev=false 时隐藏测试入口
+    assert '$("dev-login-area").classList.toggle("hidden", !dev);' in js
+    assert '$("oauth-login-area").classList.toggle("hidden", !oauth);' in js  # dev 不再隐藏已启用的 Microsoft 按钮
+    assert 'id="dev-sim-login-form"' in html and 'id="dev-sim-uuid"' in html and 'id="dev-sim-name"' in html
+    assert "if (!state.microsoftEnabled) return;" in js
     assert '/api/auth/login' not in js  # 前端不再提交通用用户名 / 密码表单
     assert "仅本地 / 自动化测试" in html
 

@@ -21,6 +21,7 @@ from .routers import (
     avatars,
     client,
     client_tokens,
+    dev_test,
     market,
     microsoft_oauth,
     models,
@@ -137,6 +138,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(auth.router)
     app.include_router(client_tokens.router)
     app.include_router(client.router)
+    app.include_router(dev_test.auth_router)
+    app.include_router(dev_test.admin_router)
     app.include_router(avatars.router)
     app.include_router(microsoft_oauth.router)
     app.include_router(profile.router)

@@ -138,9 +138,11 @@ UUID 不匹配 403 `client_token_uuid_mismatch`（“该令牌属于其他正版
 6. 切换正版账号（启动器切换账号）后进入世界：当前 UUID 没有会话 → 提示尚未绑定，不会复用其他账号的令牌。
 7. `/ysmplatform logout` 只删除当前正版账号的本地令牌文件；平台上的令牌仍有效，可在网页撤销。已下载模型保留。
 
-> 本地测试账号注意：`/ysmplatform login` 校验的是**启动器当前账号 UUID**。用 TestUser 的令牌时，游戏必须以
-> `11111111-1111-4111-8111-111111111111` 作为玩家 UUID 启动（如启动器的离线 / 自定义登录可设置 UUID，或 ForgeGradle `runClient` 传 `--uuid`）；
-> 用官方启动器登录自己的正版账号时，请使用该正版账号在平台生成的令牌。详见 `MANUAL_ACCEPTANCE.md`。
+> 本地联调（`DEV_TEST_LOGIN_ENABLED=true`）：`/ysmplatform status` 会显示客户端读取到的当前游戏玩家名与正版 UUID（不是秘密，可直接复制到网页）。
+> 在网页登录页使用 **“模拟微软验证登录”**（输入真实 UUID + 正版名，查找或创建已验证账号）或由管理员在「系统设置 → 开发测试账号绑定」把 TestUser / TestAuthor 绑定到该真实 UUID，
+> 再用该账号在「账号管理 → 客户端令牌」生成令牌即可；无需把启动器改成离线 / 测试 UUID，也不需要等待 Mojang API 审批。
+> 生产模式（`DEV_TEST_LOGIN_ENABLED=false`）会隐藏并拒绝全部开发测试入口，仍只允许 Microsoft OAuth。详见 `MANUAL_ACCEPTANCE.md`。
+> 客户端在进入世界与绑定令牌时把当前玩家名 / UUID 写入 `logs/latest.log`（`ysm_platform_client`），不会输出完整客户端令牌。
 
 ### 命令（客户端命令，仅本机执行，不发送到服务器；`/model-platform` 为等价别名）
 
@@ -149,7 +151,7 @@ UUID 不匹配 403 `client_token_uuid_mismatch`（“该令牌属于其他正版
 | `/ysmplatform set-url <平台地址>` | 校验并保存平台根地址到客户端配置（`platformBaseUrl`）；不合法地址拒绝并提示 |
 | `/ysmplatform login [客户端令牌]` | 用当前游戏正版 UUID 校验并绑定独立客户端令牌；无参数时读取剪贴板；成功后自动同步一次 |
 | `/ysmplatform sync` | 立即同步（不受冷却限制） |
-| `/ysmplatform status` | 显示平台地址、当前游戏玩家正版 UUID、令牌绑定（标签 / 前缀 / 令牌 ID，不回显完整令牌）、YSM 目录、平台管理目录、本地模型数与最近同步时间 |
+| `/ysmplatform status` | 显示平台地址、**当前游戏玩家名与 Minecraft 正版 UUID**（方便复制到网页绑定测试账号）、令牌绑定（标签 / 前缀 / 令牌 ID，不回显完整令牌）、YSM 目录、平台管理目录、本地模型数与最近同步时间 |
 | `/ysmplatform browser` | 打开平台网页后台（登录后在「账号管理 → 客户端令牌」生成并复制令牌） |
 | `/ysmplatform logout` | 解绑当前正版账号的本地客户端令牌文件 |
 | `/ysmplatform help` | 命令说明 |

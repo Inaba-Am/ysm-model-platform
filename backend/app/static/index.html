@@ -47,8 +47,22 @@
           <div class="auth-divider"><span>开发测试登录 · 仅 DEV_TEST_LOGIN_ENABLED=true</span></div>
           <div id="dev-login-buttons" class="dev-login-grid"></div>
           <p class="oauth-note">仅本地 / 自动化测试：点击 TestAdmin / TestAuthor / TestUser 快捷模拟登录；生产环境必须保持 DEV_TEST_LOGIN_ENABLED=false。</p>
+          <form id="dev-sim-login-form" class="dev-sim-form" novalidate>
+            <div class="auth-divider"><span>模拟微软验证登录 · 仅本地测试</span></div>
+            <div class="field">
+              <label for="dev-sim-uuid">Minecraft 正版 UUID（可先在游戏内 /ysmplatform status 查看）</label>
+              <input id="dev-sim-uuid" type="text" class="mono" maxlength="36" placeholder="例如 123e4567-e89b-12d3-a456-426614174000" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="dev-sim-name">Minecraft 正版玩家名</label>
+              <input id="dev-sim-name" type="text" maxlength="16" placeholder="例如 Steve" autocomplete="off" spellcheck="false">
+            </div>
+            <button type="submit" id="dev-sim-login-btn" class="btn btn-ghost btn-block">模拟微软验证登录</button>
+            <p class="oauth-note">仅 DEV_TEST_LOGIN_ENABLED=true 的本地 / 测试环境：按 UUID 查找或创建“已验证”账号并登录，不请求微软 / Minecraft 服务；生产环境不显示，接口也返回 403。</p>
+          </form>
         </div>
         <div id="oauth-login-area" class="oauth-area hidden">
+          <p id="oauth-dev-hint" class="oauth-note hidden">本地 / 自动化测试模式：下方 Microsoft 登录仍可尝试，但 Mojang API 审批完成前真实登录最后一步可能返回 403；本地联调请优先使用上方开发测试登录 / 模拟微软验证登录。</p>
           <div class="field oauth-role-field">
             <label for="oauth-role">首次登录身份</label>
             <select id="oauth-role" name="role">
@@ -69,7 +83,7 @@
         <p id="oauth-login-unavailable" class="oauth-unavailable hidden">Microsoft 登录暂未启用，请联系管理员在后台「系统设置 → Microsoft OAuth」配置。未启用时不会回退到本地密码登录。</p>
         <p class="auth-footnote">生产环境只支持 Microsoft 账号登录；首次验证自动创建账号并绑定正版 UUID。初始化管理员请配置 BOOTSTRAP_ADMIN_MINECRAFT_UUID。</p>
       </div>
-      <p class="auth-copyright">YES Model Platform · 阶段一仅包含后端、数据库、API 与 Web 后台</p>
+      <p class="auth-copyright">YES Model Platform · 模型授权 · 分发 · Forge 客户端同步</p>
     </div>
   </section>
 

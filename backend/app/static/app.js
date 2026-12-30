@@ -24,6 +24,7 @@
     microsoftEnabled: false,
     devTestLoginEnabled: false,
     devTestAccounts: [],
+    devTestAccountAdmin: [],
     profile: null,
     clientTokens: [],
     newClientToken: null,
@@ -279,6 +280,7 @@
     state.apiKeys = [];
     state.clientTokens = [];
     state.newClientToken = null;
+    state.devTestAccountAdmin = [];
     state.settings = null;
     state.activeModel = null;
     state.activeAuths = [];
@@ -636,11 +638,15 @@
     const dev = state.devTestLoginEnabled === true;
     const oauth = state.microsoftEnabled === true;
     $("dev-login-area").classList.toggle("hidden", !dev);
-    $("oauth-login-area").classList.toggle("hidden", dev || !oauth);
+    // 开发测试模式下：保留 Test* 快捷登录与模拟微软验证登录；若后台已启用 Microsoft OAuth 也同时显示真实按钮
+    $("oauth-login-area").classList.toggle("hidden", !oauth);
+    if ($("oauth-dev-hint")) $("oauth-dev-hint").classList.toggle("hidden", !(dev && oauth));
     $("oauth-login-unavailable").classList.toggle("hidden", dev || oauth);
     $("auth-title").textContent = "登录";
     $("auth-subtitle").textContent = dev
-      ? "本地 / 自动化测试模式：请选择测试账号快捷登录。"
+      ? (oauth
+        ? "本地 / 自动化测试模式：可用测试账号快捷登录 / 模拟微软验证登录；已配置的 Microsoft 登录也可尝试（Mojang API 审批完成前最后一步可能 403）。"
+        : "本地 / 自动化测试模式：请选择测试账号快捷登录，或填写真实正版 UUID / 玩家名进行模拟微软验证登录。")
       : (oauth ? "使用 Microsoft 账号登录；首次登录自动创建账号并绑定正版 UUID。" : "Microsoft 登录暂未启用，请联系管理员在后台「系统设置」中配置。");
     $("dev-login-buttons").innerHTML = dev
       ? state.devTestAccounts.map((account) => {
@@ -723,9 +729,39 @@
     }
   }
 
+  async function onDevSimulatedLoginSubmit(event) {
+    event.preventDefault();
+    if (!state.devTestLoginEnabled) return;
+    const uuidInput = $("dev-sim-uuid");
+    const nameInput = $("dev-sim-name");
+    const uuid = uuidInput ? uuidInput.value.trim() : "";
+    const name = nameInput ? nameInput.value.trim() : "";
+    setAuthNotice("");
+    if (!uuid || !name) {
+      setAuthNotice("请填写 Minecraft 正版 UUID 和正版玩家名（游戏内 /ysmplatform status 可查看）", "error");
+      return;
+    }
+    const btn = $("dev-sim-login-btn");
+    if (btn) setBusy(btn, true, "正在模拟登录…");
+    try {
+      const res = await api("/api/auth/dev-login/simulate-microsoft", {
+        method: "POST",
+        auth: false,
+        body: { minecraft_uuid: uuid, minecraft_name: name },
+      });
+      persistAuth(res.access_token, res.user);
+      toast(`已使用模拟微软验证登录：${displayName(res.user)}`, "success");
+      enterApp();
+    } catch (err) {
+      if (!err.handled) setAuthNotice(err.message, "error");
+    } finally {
+      if (btn) setBusy(btn, false);
+    }
+  }
+
   function startMicrosoftOAuth(role) {
     setAuthNotice("");
-    if (!state.microsoftEnabled || state.devTestLoginEnabled) return;
+    if (!state.microsoftEnabled) return;
     const safeRole = role === "author" ? "author" : "player";
     window.location.assign(`/api/auth/microsoft/login?role=${encodeURIComponent(safeRole)}`);
   }
@@ -2386,6 +2422,16 @@
     renderViewLoading("正在读取系统设置…");
     try {
       const settings = await api("/api/admin/settings");
+      if (state.devTestLoginEnabled === true && state.user && state.user.role === "admin") {
+        try {
+          const rows = await api("/api/admin/dev-test-accounts");
+          state.devTestAccountAdmin = Array.isArray(rows) ? rows : [];
+        } catch (_) {
+          state.devTestAccountAdmin = [];
+        }
+      } else {
+        state.devTestAccountAdmin = [];
+      }
       if (state.view !== "settings") return;
       state.settings = settings;
       renderSettings();
@@ -2412,6 +2458,25 @@
       return `<div class="oauth-status is-warning">${icon("alert", 17)}<div><strong>${title}</strong><p>尚缺：${esc(missing.join("、"))}。请填写下方配置并保存；只有三项齐全且开启开关后，前台才会显示 Microsoft 登录按钮。</p></div></div>`;
     }
     return `<div class="oauth-status is-warning">${icon("alert", 17)}<div><strong>基础配置已填写，但尚未启用</strong><p>打开下方“启用 Microsoft 账号登录 / 注册”开关并保存后，前台登录页才会显示 Microsoft 登录按钮。</p></div></div>`;
+  }
+  function renderDevTestAccountsPanel() {
+    const rows = Array.isArray(state.devTestAccountAdmin) ? state.devTestAccountAdmin : [];
+    const body = rows.map((a) => `<tr data-dev-test-account="${esc(a.key)}">
+      <td><strong>${esc(a.label)}</strong><br><span class="field-hint">@${esc(a.username)} · ${esc(a.role)} · ${esc(a.status)}</span></td>
+      <td><input id="dev-account-uuid-${esc(a.key)}" class="mono" type="text" maxlength="36" value="${esc(a.minecraft_uuid || "")}" placeholder="真实正版 UUID" autocomplete="off" spellcheck="false"></td>
+      <td><input id="dev-account-name-${esc(a.key)}" type="text" maxlength="16" value="${esc(a.minecraft_name || "")}" placeholder="正版玩家名" autocomplete="off" spellcheck="false"></td>
+      <td>${a.minecraft_verified ? '<span class="badge is-success"><span class="badge-dot"></span>已验证（仅开发）</span>' : '<span class="badge is-pending">未绑定</span>'}</td>
+      <td class="table-actions"><button type="button" class="btn btn-sm btn-soft" data-action="save-dev-test-account" data-key="${esc(a.key)}">保存绑定</button></td>
+    </tr>`).join("");
+    return `<div class="panel setting-card" id="dev-test-accounts-card">
+      <div class="panel-head"><h2>${icon("userCheck", 16)}开发测试账号绑定（仅本地测试）</h2><span class="admin-only-tag">${icon("lock", 12)}仅 DEV_TEST_LOGIN_ENABLED=true 可见 / 可用</span></div>
+      <p class="panel-lead">把 TestAdmin / TestAuthor / TestUser 绑定到你的真实正版 UUID 与正版名，以便用真实 1.20.1 正版客户端本地联调。保存后测试账号会被标记为“已验证”，可生成绑定该 UUID 的独立客户端令牌；此前绑定其他 UUID 的客户端令牌会自动失效，需要重新生成。生产环境（DEV_TEST_LOGIN_ENABLED=false）此区域不渲染，相关接口返回 403。</p>
+      <div class="table-wrap"><table class="dev-account-table">
+        <thead><tr><th>测试账号</th><th>Minecraft 正版 UUID</th><th>Minecraft 正版玩家名</th><th>状态</th><th class="table-actions">操作</th></tr></thead>
+        <tbody>${body || '<tr><td colspan="5">暂无测试账号数据；请刷新重试。</td></tr>'}</tbody>
+      </table></div>
+      <p class="field-hint">两个输入框都留空后点“保存绑定”= 清除绑定（回到未验证，不能生成客户端令牌）。游戏内 <code>/ysmplatform status</code> 可查看当前游戏读取到的玩家名与正版 UUID。</p>
+    </div>`;
   }
   function renderSettings() {
     const s = state.settings || {};
@@ -2547,6 +2612,7 @@
         <div id="limits-form-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
         <div class="setting-actions"><button type="button" id="limits-save" class="btn btn-primary" data-action="save-limit-settings">保存上传限制与版本保留</button></div>
       </div>
+      ${(state.devTestLoginEnabled === true && state.user && state.user.role === "admin") ? renderDevTestAccountsPanel() : ""}
     </div>`;
     const toggle = $("setting-auto-approve");
     if (toggle) {
@@ -2577,6 +2643,33 @@
     state.settings = saved;
     toast(`系统设置已保存：自动通过作者审批已${saved.auto_approve_authors ? "开启" : "关闭"}`, "success");
     if (state.view === "settings") renderSettings();
+  }
+
+  async function handleSaveDevTestAccount(key, btn) {
+    if (!(state.devTestLoginEnabled === true && state.user && state.user.role === "admin")) return;
+    const uuidEl = $(`dev-account-uuid-${key}`);
+    const nameEl = $(`dev-account-name-${key}`);
+    if (!uuidEl || !nameEl) return;
+    const uuid = uuidEl.value.trim();
+    const name = nameEl.value.trim();
+    if (Boolean(uuid) !== Boolean(name)) {
+      toast("UUID 与正版玩家名需要同时填写，或同时留空以清除绑定", "error");
+      return;
+    }
+    if (btn) setBusy(btn, true, "保存中…");
+    try {
+      const updated = await api(`/api/admin/dev-test-accounts/${encodeURIComponent(key)}`, {
+        method: "PATCH",
+        body: { minecraft_uuid: uuid || null, minecraft_name: name || null },
+      });
+      state.devTestAccountAdmin = (state.devTestAccountAdmin || []).map((a) => (a.key === updated.key ? updated : a));
+      toast(`已更新 ${updated.label}：${updated.minecraft_verified ? `绑定 ${updated.minecraft_name} · ${String(updated.minecraft_uuid || "").slice(-6)}` : "已清除绑定"}`, "success", 4200);
+      if (state.view === "settings") renderSettings();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "保存测试账号绑定失败", "error");
+    } finally {
+      if (btn) setBusy(btn, false);
+    }
   }
 
   async function handleSaveOAuthSettings(btn) {
@@ -2877,6 +2970,7 @@
     else if (action === "save-storage-settings") await handleSaveStorageSettings(btn);
     else if (action === "save-limit-settings") await handleSaveLimitSettings(btn);
     else if (action === "migrate-legacy-storage") await handleMigrateLegacyStorage(btn);
+    else if (action === "save-dev-test-account") await handleSaveDevTestAccount(btn.dataset.key || "", btn);
     else if (action === "generate-client-token") await handleGenerateClientToken(btn);
     else if (action === "revoke-client-token") await handleRevokeClientToken(id, btn);
     else if (action === "regenerate-client-token") await handleRegenerateClientToken(id, btn);
@@ -3251,6 +3345,9 @@
       if (event.target && event.target.id === "key-form") {
         event.preventDefault();
         void handleCreateKey();
+      } else if (event.target && event.target.id === "dev-sim-login-form") {
+        event.preventDefault();
+        void onDevSimulatedLoginSubmit(event);
       } else if (event.target && event.target.id === "market-search-form") {
         event.preventDefault();
         if (!state.market) state.market = { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" };

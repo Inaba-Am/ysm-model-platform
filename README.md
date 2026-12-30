@@ -36,6 +36,7 @@
 
 **本次自动化结果（实际运行）**
 
+- **阶段二测试补丁（2026-12-30，开发模式真实正版 UUID 本地联调）**：后端全量回归 **125 passed**（阶段一原 111 项 + 客户端令牌 8 项 + 阶段二契约 2 项 + 新增 `tests/test_dev_real_uuid_binding.py` 4 项；原有 2 项登录页二选一契约按新需求更新为“dev 模式也可同时显示已启用的 Microsoft 按钮”）；`client-mod` 编译与测试 **BUILD SUCCESSFUL**，客户端 JUnit **44 passed** + 真实后端端到端 **1 passed**（默认 45 项中 1 skipped）；构建产物 `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf，0.2.0；`gradle.properties` 仍无任何本机 JDK 路径）；`node --check backend/app/static/app.js` 通过。详见第 17 节。
 - **阶段二修订（2026-12-29，独立客户端令牌 + 可移植构建）**：后端全量回归 **121 passed**（原 111 项全部通过 + `tests/test_client_tokens.py` 8 项 + `tests/test_phase2_client_contract.py` 2 项）；`client-mod` 0.2.0 构建 **BUILD SUCCESSFUL**（ForgeGradle 6.0.54 / Gradle 8.8 / JDK 17，且用**环境变量 `JAVA_HOME`** 临时移开本机用户级配置后 `gradlew.bat clean build` 跑通一次；reobf 产物 `client-mod/build/libs/ysm-client-0.2.0.jar`）；客户端 JUnit **44 passed + 1 个真实后端端到端 passed**（默认 `test` 运行 45 项中 1 项端到端跳过）；真实后端端到端覆盖独立客户端令牌全链路（生成 / 校验 / UUID 不匹配 / 网页 JWT 拒绝 / 只返回授权模型 / 未授权下载 403 / 安装 / unchanged / 更新替换 / 重新生成 / 撤销令牌保留本地旧模型 / 新令牌继续同步 / 授权撤销清理平台目录且玩家自有文件不动，临时数据已删除）；`node --check backend/app/static/app.js` 通过。
 - **最终收尾复核（2026-12-29）**：全量 `pytest` **111 passed**；`node --check backend/app/static/app.js` 通过；项目没有独立前端构建流水线（无 `package.json`），静态资源由 FastAPI 直接提供。仓库扫描未跟踪 `.env`、数据库、storage / uploads、日志、venv、node_modules 或真实密钥 / Token。
 - `pytest`：**111 passed**（105 项既有回归 + 5 项手动 UUID 授权 / 作者玩家 / 领取状态 / 正版头像代理测试 + 1 项前端契约测试）。
@@ -800,3 +801,52 @@ cd backend
 - **客户端 JUnit：44 passed**（`YsmFileValidatorTest` 6、`PlatformUrlTest` 5、`YsmDirectoryLocatorTest` 6、`ModelSynchronizerTest` 12、`SessionAndFilesTest` 5、`PlatformApiClientTest` 10）+ **`RealBackendIntegrationTest` 1 passed**（真实临时后端，默认 `gradlew test` 时跳过：45 项中 1 skipped）。`PlatformApiClientTest` 覆盖：`cleanClientToken` 拒绝网页 JWT / 空值 / 缺前缀；`clientMe` 发送令牌 + UUID 并解析账号与令牌摘要；UUID 不匹配 me/mine/download 均 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”；撤销 / 无效令牌 401 文案；`clientMine` 字段契约；下载携带 Bearer + `X-Minecraft-UUID`；跨源重定向同时丢弃两个头；403 `not_authorized` / 401 错误体映射；非法 UUID；不可达平台网络错误。`SessionAndFilesTest` 新增“按游戏 UUID 分文件保存、不同账号令牌不混用”。`ModelSynchronizerTest` 12 项（安装 / 幂等 / 更新只留当前版 / 仅改名不重下 / SHA-256 不符保留旧模型 / 大小不符 / 伪装类型 / 下载异常 / 撤销清理不碰玩家文件 / 元数据非法不下载 / 缺失本地文件重下 / stale 重试 / 进度与重复 ID）继续通过。
 - **真实后端端到端 1 passed**（临时 SQLite + 临时 `STORAGE_BASE_DIR` 启动真实 Uvicorn，端口 8765，`DEV_TEST_LOGIN_ENABLED=true`）：作者上传两个私有模型（仅一个授权给 TestPlayer UUID）→ 玩家在网页生成客户端令牌（列表无明文）→ `/api/client/me`（令牌 + UUID）→ UUID 不匹配 403 精确文案 → 网页 JWT 被本地拒绝 → `/api/client/models/mine` 只含已授权模型且为受控下载地址 → 未授权模型下载 403“未获授权下载该模型” → 下载安装校验 → unchanged → 作者更新文件 → 替换且旧版本不保留 → 重新生成令牌（旧令牌 401、新令牌可用）→ 撤销令牌后本地旧模型仍在 → 新令牌继续同步 unchanged → 作者立即撤销授权（`confirm` + `acknowledge_immediate`）→ 客户端只清理平台管理目录中的模型，玩家自己放在 `custom/` 的 `.ysm` 仍在。跑完临时数据库 / 存储已删除、临时进程已关闭、端口 8765 已关闭。
 - **未执行**：带图形界面的真实 Minecraft 客户端 + YSM 手动验收（本机无正版启动会话 / 无头 OpenGL 环境）；需按 `client-mod/MANUAL_ACCEPTANCE.md` 在真实客户端完成（包括游戏内命令显示、下载进度动作栏、YSM Alt+Y 能看到模型并手动切换、更新重启生效等）。
+
+## 17. 阶段二测试补丁：开发模式真实正版 UUID 本地联调（2026-12-30）
+
+> 目的：Mojang API 审批未完成、真实 Microsoft OAuth 最后一步会 403 的前提下，仍能用**真实 1.20.1 正版客户端**（`DEV_TEST_LOGIN_ENABLED=true` 本地模式）完整测试客户端令牌绑定、UUID 校验、下载校验、更新替换、撤销清理。**生产（`DEV_TEST_LOGIN_ENABLED=false`）保持强制 Microsoft OAuth，所有开发绕过入口隐藏且后端一律 403。**
+
+### 17.1 后端：仅开发测试模式可用的真实 UUID 绑定
+
+- 新增 [dev_test.py](backend/app/routers/dev_test.py)（`auth_router = /api/auth`、`admin_router = /api/admin`），每个路由第一步 `_require_dev_enabled(settings)`：`DEV_TEST_LOGIN_ENABLED=false` → **403 `dev_test_login_disabled`**，不依赖前端隐藏。
+- **模拟微软验证登录**：`POST /api/auth/dev-login/simulate-microsoft`，body `{minecraft_uuid, minecraft_name}`（extra forbid）。仅开发模式：UUID 规范化（支持无连字符 / 大写）、正版名校验 `[A-Za-z0-9_]{3,16}`（否则 422）；按已验证 UUID 查找账号——存在则检查未删除 / 未禁用 / active（禁用 / 删除 / 待审批 403 `account_disabled` / `author_pending`）、刷新 `minecraft_name`（display_name 仅在跟随默认时更新）、回填未关联授权与通知；不存在则创建 `active`、`role=player`、已验证、`!oauth!` 占位密码（不可密码登录）的账号，用户名 / 展示名冲突自动加 UUID 后缀；签发 JWT（`TokenOut`）。不请求微软 / Minecraft 网络。请求日志只记 user_id / username / minecraft_uuid。
+- **管理员开发测试账号绑定**（需管理员 JWT + 开发模式）：
+  - `GET /api/admin/dev-test-accounts` → `DevTestAccountOut[]`：`key(admin|author|user), label(TestAdmin/TestAuthor/TestUser), username, role, status, minecraft_uuid, minecraft_name, minecraft_verified`；按需幂等种子测试账号。
+  - `PATCH /api/admin/dev-test-accounts/{account}`（`account` 接受 `admin|author|user` 或 `TestAdmin|TestAuthor|TestUser`，未知 404），body `{minecraft_uuid?, minecraft_name?}`（extra forbid）：**两者必须同时提供或同时留空**（否则 422）；规范化 UUID + 正版名校验；UUID 已被其他已验证账号绑定 → **409 `minecraft_uuid_conflict`**；保存后 `minecraft_verified_at=utcnow()`（标记已验证）、检测并更新默认 display_name、回填未关联授权 / 通知；两者留空 = 清除绑定（回到未验证）。修改后该测试账号可正常 `dev-login` 登录并生成绑定新 UUID 的独立客户端令牌；此前绑定旧 UUID 的客户端令牌因账号 UUID 不再匹配自动 401。写入前后 `db.commit` / `IntegrityError` 回滚 409 `dev_test_account_conflict`。
+- 生产模式（`DEV_TEST_LOGIN_ENABLED=false`）实测：`POST /api/auth/dev-login/simulate-microsoft` 403 `dev_test_login_disabled`；`GET/PATCH /api/admin/dev-test-accounts*` 管理员 JWT 也 403 `dev_test_login_disabled`（未登录 401）；不创建任何账号、不种子测试账号；原 `/api/auth/dev-login` 仍 403、`/api/auth/dev-login/options` 仍 `{enabled:false,accounts:[]}`（响应结构未变，旧测试兼容）。
+
+### 17.2 Web 登录页 / 系统设置改动
+
+- `index.html`：`#dev-login-area`（仍在 `hidden` 初始态，由后端开关控制）内保留 TestAdmin / TestAuthor / TestUser 快捷按钮，并新增 **模拟微软验证登录表单** `#dev-sim-login-form`（`#dev-sim-uuid` 真实正版 UUID、`#dev-sim-name` 正版玩家名、`#dev-sim-login-btn` 提交），提示“仅本地 / 自动化测试”“仅 DEV_TEST_LOGIN_ENABLED=true 的本地 / 测试环境…生产环境不显示，接口也返回 403”。`#oauth-login-area` 增加 `#oauth-dev-hint`（dev + OAuth 同时启用时提示：Microsoft 按钮仍可尝试，但审批完成前可能 403，本地联调优先用开发测试登录）。页脚过时文案“阶段一仅包含后端、数据库、API 与 Web 后台”改为通用说明 `YES Model Platform · 模型授权 · 分发 · Forge 客户端同步`。
+- `app.js` 的 `renderAuthOptions()`：`dev-login-area` 仅由 `dev` 控制显隐；`oauth-login-area` 仅由 `oauth` 控制显隐（**dev 模式不再隐藏已启用的 Microsoft 按钮**）；`oauth-login-unavailable` 仅在非 dev 且 OAuth 未启用时显示；`oauth-dev-hint` 仅在 dev && oauth 时显示；`startMicrosoftOAuth` 移除 `devTestLoginEnabled` 拦截。`onDevSimulatedLoginSubmit` 提交 `{minecraft_uuid, minecraft_name}` 到 `/api/auth/dev-login/simulate-microsoft`，成功持久化 JWT 并进入控制台，失败在登录页显示后端错误；没有用户名 / 密码表单。
+- 系统设置页（仅 `state.devTestLoginEnabled === true && state.user.role === "admin"`）：`loadSettings()` 额外拉取 `GET /api/admin/dev-test-accounts` 存入 `state.devTestAccountAdmin`；`renderDevTestAccountsPanel()` 渲染 **「开发测试账号绑定（仅本地测试）」** 面板：TestAdmin / TestAuthor / TestUser 三行，每行两个输入框（UUID、正版玩家名）+ 「保存绑定」按钮（`data-action="save-dev-test-account"`）+ 状态 badge（已验证（仅开发） / 未绑定）；`handleSaveDevTestAccount()` PATCH 并刷新，两框同时留空 = 清除绑定。生产 dev=false 时面板不渲染，且后端 API 403。
+
+### 17.3 客户端辅助信息（`client-mod` 0.2.0）
+
+- `/ysmplatform status` 新增 / 改为显示：`当前游戏玩家：<启动器玩家名>（Minecraft 正版 UUID：<uuid>）`（来自 `Minecraft.getUser().getName()` 与 `getProfileId()`），方便复制到网页绑定测试账号；同时保留平台地址、令牌标签 / 前缀 / 令牌 ID（绝不回显完整令牌）、YSM 目录、管理目录、本地模型数。
+- 日志：进入世界与绑定令牌时输出 `当前游戏玩家 <name> UUID <uuid>`（`logCurrentPlayer("客户端进入世界")` / `logCurrentPlayer("客户端令牌绑定请求")`），绑定成功日志记录 `user=… uuid=… tokenId=… tokenPrefix=…`，**不输出完整客户端令牌**。
+- 正版 UUID 校验逻辑**未改变**：令牌绑定 UUID != 当前游戏 UUID 仍 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”，客户端不保存。
+
+### 17.4 非开发者本地联调步骤（真实 1.20.1 正版客户端）
+
+1. **启动后端并确认开发测试模式**：项目根目录双击 `start-backend.cmd`（本机 `backend/.env` 已设 `DEV_TEST_LOGIN_ENABLED=true`），浏览器打开 <http://127.0.0.1:8000/admin/>，登录页应出现 TestAdmin / TestAuthor / TestUser 快捷按钮 + “模拟微软验证登录”表单；若后台 Microsoft OAuth 也已启用，Microsoft 登录按钮同时显示（审批完成前真实登录可能 403，本地联调不用它）。
+2. **启动 1.20.1 Forge + YSM 客户端，用真实正版账号进入**：Minecraft 1.20.1 + Forge 47.3.0 + YSM 2.6.5 Forge 版 + `client-mod/build/libs/ysm-client-0.2.0.jar`（放入 `mods/`），官方启动器用你自己的正版账号启动 Forge 配置，进入单人世界。
+3. **游戏内查看自己的正版 UUID**：`/ysmplatform status` → 记录 `当前游戏玩家：<玩家名>（Minecraft 正版 UUID：<UUID>）`（也可看 `logs\latest.log` 的 `ysm_platform_client` 日志）。此时尚未绑定令牌属于正常。
+4. **网页把测试 / 模拟账号绑定到该真实 UUID 并生成客户端令牌**（二选一）：
+   - **推荐：模拟微软验证登录**：登录页“模拟微软验证登录 · 仅本地测试”填入游戏显示的 UUID + 正版玩家名 → 点按钮 → 自动查找 / 创建已验证 `active player` 账号并登录 → 侧栏「账号管理」→「客户端令牌」→ 填标签 → **生成客户端令牌** → 黄色框“仅显示这一次”里点 **复制令牌**（明文 `ysm_client_…`，归属显示 `正版名 · UUID 后 6 位`）。
+   - **或管理员改测试账号**：登录页点 **TestAdmin** → 「系统设置」→ 页面底部「开发测试账号绑定（仅本地测试）」→ 把 TestUser（或 TestAuthor）的 UUID / 正版玩家名改成真实值 → **保存绑定**（状态“已验证（仅开发）”）→ 退出 → 点 **TestUser**（或 TestAuthor）快捷登录 → 「账号管理」→「客户端令牌」→ 生成并复制。
+5. **游戏内绑定并同步**：`/ysmplatform set-url http://127.0.0.1:8000` → `/ysmplatform login <令牌>`（或复制后 `/ysmplatform login` 读剪贴板）→ `/ysmplatform sync`。预期：`客户端令牌已绑定：…（已验证 Minecraft UUID <你的真实 UUID>…）`、动作栏下载进度、绿色 `模型已下载，可自行切换：<模型名>`。
+6. **作者上传 / 授权模型后验证**：网页点 TestAuthor（或把 TestAuthor 也绑定到真实 UUID）→ 「我的模型」→ 登记模型上传真实 `.ysm` → 「授权管理」手动输入你的真实 UUID（若 TestAuthor 已绑定该 UUID 则直接授权给自己）。游戏内 `/ysmplatform sync` → 下载进度 → 完成提示；文件落到 `<游戏目录>\config\yes_steve_model\custom\ysm-platform\<你的真实 UUID>\`；按 **Alt + Y** 打开 YSM 模型列表可见该模型并**手动切换**（模组不自动换模）。
+7. **失败 / 撤销 / 更新分支**：
+   - 令牌不匹配：网页用“模拟微软验证登录”以另一个 UUID（如 `123e4567-e89b-12d3-a456-426614174000` / `OtherPlayer`）登录并生成令牌 → 游戏内 `/ysmplatform login` → 红色 `该令牌属于其他正版账号，未保存令牌…`，`status` 原绑定不变。
+   - 令牌撤销：网页「账号管理 → 客户端令牌」点 **撤销** → 游戏内 `/ysmplatform sync` → 红色 `客户端令牌校验失败：客户端令牌无效或已被撤销，请在网页「账号管理 → 客户端令牌」重新生成并重新执行 /ysmplatform login 绑定`；管理目录旧 `.ysm` 仍在。重新生成 / 新生成令牌并 `/ysmplatform login` 后恢复同步。
+   - 哈希失败保留旧模型（可请开发者协助）：作者上传 v2 后先不同步，把后端 `backend/storage/models/` 中最新上传的 v2 副本改 1 个字节（不改长度），游戏内 `/ysmplatform sync` → 红色 `模型 … 同步失败：下载校验失败：SHA-256 不符（旧版本已保留）`，管理目录仍是旧版本且无 `.part` 残留；网页重新上传正确的 v2 后同步成功。
+   - 作者更新后重下替换：作者更新模型文件 → 游戏内 `/ysmplatform sync` → 金色 `模型已更新，重启游戏后生效：<模型名>`；管理目录只保留一个当前版本文件（旧版本不保留）；重启游戏后 YSM 加载新版。
+   - 授权撤销只清平台目录：先在 `config\yes_steve_model\custom\`（平台管理目录外）自己放一个 `my-own.ysm`；作者立即撤销授权 → 游戏内 `/ysmplatform sync` → 灰色 `授权已撤销或模型已删除，已清理平台管理目录中的模型：…`；`ysm-platform\<真实UUID>\` 里该模型被删，`custom\my-own.ysm` 仍在。
+8. **生产部署要求**：真实上线必须 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false` 并删除测试账号；此时登录页不显示 Test* 按钮 / 模拟微软验证表单 / 开发提示，系统设置不显示开发测试账号绑定面板，`/api/auth/dev-login*` 与 `/api/admin/dev-test-accounts*` 后端一律 403。等待 Minecraft API（Mojang）审批通过、配置真实 Azure OAuth 后，再按第 14 节做真实 Microsoft OAuth 全链路测试。完整手动步骤与预期见 `client-mod/MANUAL_ACCEPTANCE.md`。
+
+### 17.5 测试与构建（本轮实际结果）
+
+- 后端全量回归：**125 passed**（阶段一原 111 项全部通过 + 客户端令牌 8 项 + 阶段二契约 2 项 + 新增 `tests/test_dev_real_uuid_binding.py` 4 项：① 模拟微软验证登录创建 / 复用已验证账号、绑定真实 UUID、可生成绑定该 UUID 的客户端令牌、UUID 不匹配 me/mine/download 仍 403、参数校验、禁用账号拒绝；② 管理员把 TestAuthor / TestUser / TestAdmin 绑定到真实 UUID / 正版名后 `dev-login` 返回真实 UUID、旧令牌自动 401、新令牌绑定真实 UUID、TestAuthor 上传并按真实 UUID 授权 / 客户端列表与下载成功、他人令牌 UUID 不匹配 403、绑定冲突 409、非法 / 未知 422 / 404、清除绑定后不能生成令牌；③ 生产模式模拟登录与两个管理员接口全部 403 `dev_test_login_disabled`，不创建 / 不修改任何账号；④ Web 登录页模拟表单、OAuth 不再被 dev 隐藏、系统设置开发绑定面板、页脚文案、OpenAPI 路径契约）。原有 `test_platform_meta.py` 与 `test_identity_profile_oauth.py` 中各 1 项旧“dev 时严格隐藏 Microsoft”断言按新需求更新；其余原回归全部不改通过。
+- 客户端：`mc_gradle build` **BUILD SUCCESSFUL**；`client-mod/build/libs/ysm-client-0.2.0.jar`（reobf，69 KB 级；mods.toml `version="0.2.0"`）；JUnit **44 passed + 1 skipped（真实后端端到端默认跳过）**；真实后端端到端 **1 passed**（本轮后端改动不影响独立客户端令牌流程，若需最终重跑记录见 PROGRESS.md 顶部）。`gradle.properties` 无未注释 `org.gradle.java.home`、无任何本机 JDK 路径。
+- `node --check backend/app/static/app.js` 通过。

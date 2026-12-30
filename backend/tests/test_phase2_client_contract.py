@@ -99,7 +99,11 @@ def test_client_mod_uses_independent_client_token_and_keeps_stage2_scope():
     service = sources["client/ClientSyncService.java"]
     for needle in (
         "currentGameUuid",
+        "currentGameName",
+        "logCurrentPlayer",
         "getProfileId",
+        "getName",
+        "当前游戏玩家：",
         "sessions",
         "removeLegacySession",
         "setPlatformUrl",

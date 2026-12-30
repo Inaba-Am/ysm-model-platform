@@ -40,6 +40,23 @@ public final class BrigadierCommands {
             handler.rescan(new SourceResponder(context.getSource()));
             return 1;
         }));
+        root.then(Commands.literal("cleanup")
+                .then(Commands.literal("status").executes(context -> {
+                    handler.cleanupStatus(new SourceResponder(context.getSource()));
+                    return 1;
+                }))
+                .then(Commands.literal("run").executes(context -> {
+                    handler.cleanupRun(new SourceResponder(context.getSource()));
+                    return 1;
+                }))
+                .then(Commands.literal("cancel")
+                        .then(Commands.argument("model", StringArgumentType.greedyString())
+                                .executes(context -> {
+                                    handler.cleanupCancel(
+                                            new SourceResponder(context.getSource()),
+                                            StringArgumentType.getString(context, "model"));
+                                    return 1;
+                                }))));
         root.then(Commands.literal("reload").executes(context -> {
             handler.reload(new SourceResponder(context.getSource()));
             return 1;

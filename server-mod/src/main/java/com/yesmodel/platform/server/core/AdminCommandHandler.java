@@ -89,6 +89,7 @@ public final class AdminCommandHandler {
             return;
         }
         List<AuthorizedModel> models = result.models();
+        runtime.observeAuthorizations(target.uuid(), target.name(), models);
         sender.reply(PREFIX + "玩家 " + TextSanitizer.clean(target.name(), 32) + "（" + target.uuid()
                 + "）授权查询成功，耗时 " + elapsedMs + " ms：");
         sender.reply("已授权模型（" + models.size() + " 个）：");
@@ -116,7 +117,7 @@ public final class AdminCommandHandler {
         ServerSettings settings = runtime.settings();
         LookupGateway gateway = runtime.gateway();
         boolean remoteEnabled = gateway != null && gateway.isRemoteEnabled();
-        sender.reply(PREFIX + "ysm_platform_server 0.2.0 状态（Forge 1.20.1 专用服务器 Phase 3B）");
+        sender.reply(PREFIX + "ysm_platform_server 0.3.0 状态（Forge 1.20.1 专用服务器 Phase 3B + 自动清理）");
         sender.reply("正版在线校验：" + onlineModeLine(settings));
         sender.reply("后端查询：" + (remoteEnabled ? "已启用" : "未启用（" + settings.remoteDisabledReason() + "）"));
         sender.reply("API 地址：" + (settings.apiBaseUrl().isEmpty() ? "（未配置）" : settings.apiBaseUrl()));
@@ -128,6 +129,12 @@ public final class AdminCommandHandler {
                 + " | auto_auth_enabled=" + settings.autoAuthEnabled()
                 + " | auto_reload_enabled=" + settings.autoReloadEnabled()
                 + " | keep_unreferenced_models=" + settings.keepUnreferencedModels());
+        CleanupStatus cleanupStatus = runtime.cleanupStatus();
+        sender.reply("自动清理：auto_cleanup_enabled=" + settings.autoCleanupEnabled()
+                + " | cleanup_grace_days=" + formatNumber(settings.cleanupGraceDays())
+                + " | cleanup_check_interval_hours=" + formatNumber(settings.cleanupCheckIntervalHours())
+                + " | cleanup_on_server_stop=" + settings.cleanupOnServerStop()
+                + " | 待清理模型=" + cleanupStatus.pending().size());
         if (gateway != null) {
             LookupStats stats = gateway.stats();
             sender.reply("缓存条目：" + gateway.cachedEntries()
@@ -219,6 +226,122 @@ public final class AdminCommandHandler {
         for (String message : report.messages()) {
             sender.reply(message);
         }
+    }
+
+    /** Phase 3C: pending cleanup queue, remaining grace and known reference counts. */
+    public void cleanupStatus(CommandResponder sender) {
+        if (!ensurePermission(sender)) {
+            return;
+        }
+        if (!runtime.isActive()) {
+            sender.reply(PREFIX + "模组尚未初始化。");
+            return;
+        }
+        CleanupStatus status = runtime.cleanupStatus();
+        sender.reply(PREFIX + "自动清理状态：auto_cleanup_enabled=" + status.autoCleanupEnabled()
+                + " | keep_unreferenced_models=" + status.keepUnreferencedModels()
+                + " | cleanup_grace_days=" + formatNumber(status.graceDays())
+                + " | cleanup_check_interval_hours=" + formatNumber(status.checkIntervalHours()));
+        sender.reply("平台管理模型=" + status.managedModels() + " | 已知玩家=" + status.knownPlayers()
+                + " | 待清理模型=" + status.pending().size()
+                + "（只追踪本服务器来过/查询过的玩家；0 引用不代表全站注册用户均无授权）");
+        if (status.pending().isEmpty()) {
+            sender.reply("当前没有待清理模型。");
+            return;
+        }
+        for (PendingCleanupEntry entry : status.pending()) {
+            sender.reply("- 模型 #" + entry.platformId() + " " + TextSanitizer.clean(entry.name(), 32)
+                    + " | ysmId=" + entry.ysmModelId()
+                    + " | 路径=" + entry.relativePath()
+                    + " | 已知引用=" + entry.knownReferenceCount()
+                    + " | 剩余宽限期=" + formatDuration(entry.remainingMillis())
+                    + " | 0引用时间=" + java.time.Instant.ofEpochMilli(entry.zeroReferencedAtMillis())
+                    + " | 到期时间=" + java.time.Instant.ofEpochMilli(entry.cleanupDueAtMillis()));
+        }
+    }
+
+    public void cleanupRun(CommandResponder sender) {
+        if (!ensurePermission(sender)) {
+            return;
+        }
+        if (!runtime.isActive()) {
+            sender.reply(PREFIX + "模组尚未初始化。");
+            return;
+        }
+        sender.reply(PREFIX + "正在执行已到期平台管理模型清理（遵循宽限期；仅平台清单管理文件）...");
+        try {
+            runtime.requestCleanupRun().whenComplete((report, error) -> replyOnServer(sender, formatCleanupReport(report, error)));
+        } catch (RuntimeException ex) {
+            sender.reply(PREFIX + "清理失败：" + ex.getClass().getSimpleName());
+        }
+    }
+
+    public void cleanupCancel(CommandResponder sender, String modelSelector) {
+        if (!ensurePermission(sender)) {
+            return;
+        }
+        if (!runtime.isActive()) {
+            sender.reply(PREFIX + "模组尚未初始化。");
+            return;
+        }
+        if (modelSelector == null || modelSelector.isBlank()) {
+            sender.reply(PREFIX + "用法：/ysmplatform cleanup cancel <平台模型id|platform-<id>.ysm|YSM模型ID>");
+            return;
+        }
+        String selector = modelSelector.trim();
+        sender.reply(PREFIX + "正在取消模型 " + TextSanitizer.clean(selector, 80) + " 的待清理状态...");
+        try {
+            runtime.requestCleanupCancel(selector).whenComplete((report, error) -> replyOnServer(sender, formatCleanupReport(report, error)));
+        } catch (RuntimeException ex) {
+            sender.reply(PREFIX + "取消失败：" + ex.getClass().getSimpleName());
+        }
+    }
+
+    private String formatCleanupReport(CleanupReport report, Throwable error) {
+        if (error != null || report == null) {
+            return PREFIX + "清理失败：" + (error == null ? "无结果" : error.getClass().getSimpleName());
+        }
+        StringBuilder out = new StringBuilder(PREFIX);
+        out.append("模型清理").append(report.success() ? "完成" : (report.errors() > 0 ? "存在错误" : "未执行")).append("：")
+                .append(report.summary());
+        for (String errorMessage : report.errorMessages()) {
+            out.append("；错误：").append(TextSanitizer.clean(errorMessage, 180));
+        }
+        return out.toString();
+    }
+
+    private static String formatNumber(double value) {
+        if (value == Math.rint(value) && !Double.isInfinite(value)) {
+            return String.valueOf((long) value);
+        }
+        return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
+    }
+
+    private static String formatDuration(long millis) {
+        long seconds = Math.max(0L, (millis + 999L) / 1000L);
+        if (seconds == 0L) {
+            return "0秒";
+        }
+        long days = seconds / 86400L;
+        seconds %= 86400L;
+        long hours = seconds / 3600L;
+        seconds %= 3600L;
+        long minutes = seconds / 60L;
+        seconds %= 60L;
+        StringBuilder out = new StringBuilder();
+        if (days > 0) {
+            out.append(days).append("天");
+        }
+        if (hours > 0) {
+            out.append(hours).append("小时");
+        }
+        if (minutes > 0) {
+            out.append(minutes).append("分");
+        }
+        if (seconds > 0 || out.length() == 0) {
+            out.append(seconds).append("秒");
+        }
+        return out.toString();
     }
 
     /** Phase 3B manual full sync: realtime lookup -> download/verify/place -> YSM auth -> coalesced reload. */

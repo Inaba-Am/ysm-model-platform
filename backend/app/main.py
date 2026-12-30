@@ -121,7 +121,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="YES 模型授权与分发平台",
         description=(
-            "Minecraft 1.20.1 Forge + YSM 生态的模型授权平台 —— 阶段一：后端 + 数据库 + API + Web 后台。"
+            "Minecraft 1.20.1 Forge + YSM 生态的模型授权与分发平台 —— 账号授权、模型市场、客户端与 Forge 服务端兼容。"
         ),
         version=__version__,
         lifespan=lifespan,

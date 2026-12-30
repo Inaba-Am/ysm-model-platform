@@ -15,11 +15,11 @@ import com.yesmodel.platform.server.core.TestSupport.CapturingLog;
 import com.yesmodel.platform.server.core.TestSupport.FakeHost;
 import com.yesmodel.platform.server.core.TestSupport.FakeYsmBridge;
 import com.yesmodel.platform.server.core.TestSupport.ManualScheduler;
+import com.yesmodel.platform.server.core.TestSupport.MutableClock;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Clock;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -37,6 +37,19 @@ class ModelSyncServiceTest {
     Path tempDir;
 
     private static ServerSettings syncSettings(boolean download, boolean auth, boolean reload, boolean keep, int debounceMs) {
+        return syncSettings(download, auth, reload, keep, debounceMs, true, 3.0d, 6.0d, false);
+    }
+
+    private static ServerSettings syncSettings(
+            boolean download,
+            boolean auth,
+            boolean reload,
+            boolean keep,
+            int debounceMs,
+            boolean autoCleanup,
+            double graceDays,
+            double intervalHours,
+            boolean cleanupOnStop) {
         return TestSupport.settings(
                 ServerSettings.KEY_API_BASE_URL, "http://127.0.0.1:8765",
                 ServerSettings.KEY_API_KEY, SECRET,
@@ -47,7 +60,11 @@ class ModelSyncServiceTest {
                 ServerSettings.KEY_AUTO_RELOAD_ENABLED, reload,
                 ServerSettings.KEY_KEEP_UNREFERENCED_MODELS, keep,
                 ServerSettings.KEY_RELOAD_DEBOUNCE_MS, debounceMs,
-                ServerSettings.KEY_RELOAD_TIMEOUT_SECONDS, 10);
+                ServerSettings.KEY_RELOAD_TIMEOUT_SECONDS, 10,
+                ServerSettings.KEY_AUTO_CLEANUP_ENABLED, autoCleanup,
+                ServerSettings.KEY_CLEANUP_GRACE_DAYS, graceDays,
+                ServerSettings.KEY_CLEANUP_CHECK_INTERVAL_HOURS, intervalHours,
+                ServerSettings.KEY_CLEANUP_ON_SERVER_STOP, cleanupOnStop);
     }
 
     static final class FakeDownloader implements ModelArtifactDownloader {
@@ -102,6 +119,7 @@ class ModelSyncServiceTest {
         final FakeDownloader downloader = new FakeDownloader();
         final FakeYsmBridge ysm = new FakeYsmBridge();
         final CapturingLog log = new CapturingLog();
+        final MutableClock clock = new MutableClock();
         final ManifestStore store;
         final ModelSyncService service;
         ServerSettings settings;
@@ -114,7 +132,7 @@ class ModelSyncServiceTest {
             this.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
             this.host.addPlayer(new OnlinePlayer("Alex", PLAYER2));
             this.service = new ModelSyncService(
-                    store, authRoot, log, host, scheduler, downloader, ysm, () -> this.settings, Clock.systemUTC());
+                    store, authRoot, log, host, scheduler, downloader, ysm, () -> this.settings, clock);
             this.service.initialize();
         }
 
@@ -133,6 +151,18 @@ class ModelSyncServiceTest {
             CompletableFuture<SyncReport> future = service.syncPlayer(uuid, player, models);
             scheduler.advance(0);
             return future;
+        }
+
+        CleanupReport runCleanupNow() throws Exception {
+            CompletableFuture<CleanupReport> future = service.cleanupRun();
+            scheduler.advance(0);
+            return future.get(2, TimeUnit.SECONDS);
+        }
+
+        CleanupReport cancelCleanup(String selector) throws Exception {
+            CompletableFuture<CleanupReport> future = service.cleanupCancel(selector);
+            scheduler.advance(0);
+            return future.get(2, TimeUnit.SECONDS);
         }
 
         @Override
@@ -330,7 +360,7 @@ class ModelSyncServiceTest {
     }
 
     @Test
-    void revocationRemovesOnlyTrackedPlatformGrantsThenCleansUnreferencedManagedFileAndReloads() throws Exception {
+    void revocationRemovesOnlyTrackedPlatformGrantsThenQueuesPendingCleanupUntilGraceExpires() throws Exception {
         try (Harness h = new Harness(syncSettings(true, true, true, false, 0))) {
             AuthorizedModel model = h.artifact(3, "待撤销", "1.0", "revoked-model");
             assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
@@ -345,17 +375,46 @@ class ModelSyncServiceTest {
             SyncReport report = h.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS);
             assertTrue(report.success(), report.summary());
             assertEquals(1, report.removedGrants());
-            assertEquals(1, report.removedFiles());
-            assertFalse(Files.exists(h.target(3)));
+            assertEquals(0, report.removedFiles(), "zero references must queue pending cleanup, never delete immediately");
+            assertTrue(Files.isRegularFile(h.target(3)), "platform file survives during cleanup grace");
             assertArrayEquals(ownerBytes, Files.readAllBytes(ownerFile), "owner files must never be deleted");
             assertTrue(Files.exists(ownerInPlatformDir), "untracked file in platform dir must not be deleted");
-            assertEquals(0, h.store.current().modelCount());
+            assertEquals(1, h.store.current().modelCount());
             assertEquals(0, h.store.current().totalGrants());
+            PlatformManifest.ManagedModel pending = h.store.current().model(3);
+            assertTrue(pending.isPendingCleanup());
+            assertEquals(0, pending.knownReferenceCount());
+            assertTrue(pending.zeroReferencedAtMillis() > 0);
+            assertEquals(pending.zeroReferencedAtMillis() + 3L * 86_400_000L, pending.cleanupDueAtMillis());
             assertEquals(List.of(authRemove("Steve", "ysm-platform/platform-3.ysm"), "ysm model reload"), h.ysm.commands);
             assertEquals(1, h.ysm.reloadDispatches);
             for (String command : h.ysm.commands) {
                 assertFalse(command.contains(" clear") || command.contains(" all"), "must never clear owner-manual YSM auth");
             }
+            h.ysm.commands.clear();
+            h.ysm.reloadDispatches = 0;
+            CleanupReport notDue = h.runCleanupNow();
+            assertTrue(notDue.success(), notDue.summary());
+            assertEquals(1, notDue.pendingChecked());
+            assertEquals(0, notDue.cleanedModels());
+            assertEquals(0, notDue.removedFiles());
+            assertTrue(Files.isRegularFile(h.target(3)), "cleanup run must respect remaining grace");
+            assertTrue(h.ysm.commands.isEmpty());
+
+            h.clock.advance(3L * 86_400_000L);
+            CleanupReport due = h.runCleanupNow();
+            assertTrue(due.success(), due.summary());
+            assertEquals(1, due.cleanedModels());
+            assertEquals(1, due.removedFiles());
+            assertTrue(due.reloadRequested());
+            assertFalse(Files.exists(h.target(3)));
+            assertEquals(0, h.store.current().modelCount());
+            assertEquals(List.of("ysm model reload"), h.ysm.commands, "one coalesced reload after cleanup deletes");
+            assertEquals(1, h.ysm.reloadDispatches);
+            assertArrayEquals(ownerBytes, Files.readAllBytes(ownerFile));
+            assertTrue(Files.exists(ownerInPlatformDir));
+            assertTrue(h.log.allText().contains("自动清理成功"));
+            assertTrue(h.log.allText().contains("graceDays=3"));
             assertFalse(h.log.allText().contains(SECRET));
         }
     }
@@ -454,7 +513,7 @@ class ModelSyncServiceTest {
     }
 
     @Test
-    void rescanReportsCorruptFileThenCleansUnreferencedManagedFileOnlyWhenAllowed() throws Exception {
+    void rescanReportsCorruptFileAndQueuesUnreferencedManagedFileForGraceCleanup() throws Exception {
         try (Harness h = new Harness(syncSettings(true, true, true, true, 0))) {
             AuthorizedModel model = h.artifact(3, "重扫模型", "1.0", "rescan-content");
             assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
@@ -473,7 +532,7 @@ class ModelSyncServiceTest {
             assertTrue(Files.exists(h.target(3)));
             assertEquals(1, h.store.current().modelCount());
 
-            // Restore valid content and disable keep: rescan cleans only manifest-owned unreferenced file and reloads once.
+            // Restore valid content and disable keep: rescan now queues pending cleanup instead of deleting immediately.
             Files.write(h.target(3), h.downloader.contents.get(3L));
             h.settings = syncSettings(true, true, true, false, 0);
             h.ysm.commands.clear();
@@ -482,8 +541,17 @@ class ModelSyncServiceTest {
             h.scheduler.advance(0);
             SyncReport cleaned = rescanFuture.get(2, TimeUnit.SECONDS);
             assertTrue(cleaned.success(), cleaned.summary());
-            assertEquals(1, cleaned.removedFiles());
+            assertEquals(0, cleaned.removedFiles(), "rescan must not delete before grace");
             assertEquals(1, cleaned.readyModels());
+            assertTrue(Files.exists(h.target(3)));
+            assertEquals(1, h.store.current().modelCount());
+            assertTrue(h.store.current().model(3).isPendingCleanup());
+            assertTrue(cleaned.message().contains("待清理"));
+            assertTrue(h.ysm.commands.isEmpty());
+            h.clock.advance(3L * 86_400_000L);
+            CleanupReport report = h.runCleanupNow();
+            assertTrue(report.success(), report.summary());
+            assertEquals(1, report.removedFiles());
             assertFalse(Files.exists(h.target(3)));
             assertEquals(0, h.store.current().modelCount());
             assertEquals(List.of("ysm model reload"), h.ysm.commands);
@@ -560,5 +628,333 @@ class ModelSyncServiceTest {
     void commandArgumentQuotingHandlesSpacesQuotesAndBackslashes() {
         assertEquals("\"ysm-platform/platform-3.ysm\"", ModelSyncService.quoteArgument("ysm-platform/platform-3.ysm"));
         assertEquals("\"a b\\\"c\\\\d\"", ModelSyncService.quoteArgument("a b\"c\\d"));
+    }
+
+    private static void observe(Harness h, String player, UUID uuid, List<AuthorizedModel> models) {
+        h.service.observeAuthorizations(uuid, player, models);
+        h.scheduler.advance(0);
+    }
+
+    @Test
+    void referenceDropQueuesPendingRestoreInGraceCancelsAndDropsAgainResetGraceUntilDeletion() throws Exception {
+        long day = 86_400_000L;
+        try (Harness h = new Harness(syncSettings(true, true, true, false, 0))) {
+            AuthorizedModel model = h.artifact(3, "引用模型", "1.0", "reference-transitions");
+            assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            h.service.onPlayerPresence(PLAYER, "Steve", true);
+            h.scheduler.advance(0);
+            PlatformManifest.ManagedModel active = h.store.current().model(3);
+            assertEquals(Set.of(PLAYER.toString()), active.knownReferencingPlayerUuids());
+            assertFalse(active.isPendingCleanup());
+            long firstZero = h.clock.millis();
+
+            observe(h, "Steve", PLAYER, List.of());
+            PlatformManifest.ManagedModel pending = h.store.current().model(3);
+            assertTrue(pending.isPendingCleanup());
+            assertEquals(0, pending.knownReferenceCount());
+            assertEquals(firstZero, pending.zeroReferencedAtMillis());
+            assertEquals(firstZero + 3L * day, pending.cleanupDueAtMillis());
+            assertTrue(h.log.allText().contains("state=pending_cleanup"));
+            CleanupStatus status = h.service.cleanupStatus();
+            assertEquals(1, status.pending().size());
+            assertEquals(0, status.pending().get(0).knownReferenceCount());
+            assertEquals(3L * day, status.pending().get(0).remainingMillis());
+            assertTrue(Files.isRegularFile(h.target(3)));
+
+            h.clock.advance(day);
+            observe(h, "Steve", PLAYER, List.of(model));
+            PlatformManifest.ManagedModel restored = h.store.current().model(3);
+            assertFalse(restored.isPendingCleanup());
+            assertEquals(0, restored.zeroReferencedAtMillis());
+            assertEquals(0, restored.cleanupDueAtMillis());
+            assertEquals(Set.of(PLAYER.toString()), restored.knownReferencingPlayerUuids());
+            assertTrue(h.log.allText().contains("引用恢复，已取消待清理"));
+            assertTrue(h.service.cleanupStatus().pending().isEmpty());
+            CleanupReport nothingDue = h.runCleanupNow();
+            assertTrue(nothingDue.success());
+            assertEquals(0, nothingDue.cleanedModels());
+            assertTrue(Files.isRegularFile(h.target(3)));
+
+            long secondZero = h.clock.millis();
+            observe(h, "Steve", PLAYER, List.of());
+            PlatformManifest.ManagedModel pendingAgain = h.store.current().model(3);
+            assertTrue(pendingAgain.isPendingCleanup());
+            assertEquals(secondZero, pendingAgain.zeroReferencedAtMillis());
+            assertEquals(secondZero + 3L * day, pendingAgain.cleanupDueAtMillis());
+            h.clock.advance(2L * day); // one day left after the restored reference dropped again
+            CleanupReport stillWaiting = h.runCleanupNow();
+            assertTrue(stillWaiting.success());
+            assertEquals(0, stillWaiting.cleanedModels());
+            assertTrue(Files.isRegularFile(h.target(3)));
+            h.clock.advance(day);
+            CleanupReport deleted = h.runCleanupNow();
+            assertTrue(deleted.success(), deleted.summary());
+            assertEquals(1, deleted.cleanedModels());
+            assertEquals(1, deleted.removedFiles());
+            assertFalse(Files.exists(h.target(3)));
+            assertEquals(0, h.store.current().modelCount());
+        }
+    }
+
+    @Test
+    void onlineResidualYsmAuthIsRemovedForAllExpiredModelsThenOneReloadAndFileCleanup() throws Exception {
+        long day = 86_400_000L;
+        try (Harness h = new Harness(syncSettings(true, true, true, false, 0))) {
+            AuthorizedModel a = h.artifact(3, "模型甲", "1.0", "cleanup-a");
+            AuthorizedModel b = h.artifact(4, "模型乙", "1.0", "cleanup-b");
+            assertTrue(h.start("Steve", PLAYER, List.of(a, b)).get(2, TimeUnit.SECONDS).success());
+            h.service.onPlayerPresence(PLAYER, "Steve", true);
+            h.scheduler.advance(0);
+            assertEquals(2, h.store.current().totalGrants(), "platform YSM grants exist as residuals before cleanup");
+            h.ysm.commands.clear();
+            h.ysm.reloadDispatches = 0;
+            observe(h, "Steve", PLAYER, List.of());
+            assertEquals(0, h.store.current().model(3).knownReferenceCount());
+            assertEquals(0, h.store.current().model(4).knownReferenceCount());
+            assertTrue(h.store.current().model(3).isPendingCleanup());
+            assertTrue(h.store.current().model(4).isPendingCleanup());
+            assertEquals(2, h.store.current().totalGrants(), "observation alone does not issue auth commands");
+            assertTrue(h.ysm.commands.isEmpty());
+
+            h.clock.advance(3L * day);
+            CleanupReport report = h.runCleanupNow();
+            assertTrue(report.success(), report.summary());
+            assertEquals(2, report.cleanedModels());
+            assertEquals(2, report.removedFiles());
+            assertEquals(2, report.removedGrants());
+            assertTrue(report.reloadRequested());
+            assertFalse(Files.exists(h.target(3)));
+            assertFalse(Files.exists(h.target(4)));
+            assertEquals(0, h.store.current().modelCount());
+            assertEquals(0, h.store.current().totalGrants());
+            assertEquals(1, h.ysm.reloadDispatches, "multiple cleaned models share one YSM reload");
+            assertTrue(h.ysm.commands.contains(authRemove("Steve", "ysm-platform/platform-3.ysm")));
+            assertTrue(h.ysm.commands.contains(authRemove("Steve", "ysm-platform/platform-4.ysm")));
+            assertEquals(1, h.ysm.commands.stream().filter(command -> command.equals("ysm model reload")).count());
+            assertEquals(3, h.ysm.commands.size());
+            for (String command : h.ysm.commands) {
+                assertFalse(command.contains(" clear") || command.contains(" all"));
+            }
+            assertTrue(h.log.allText().contains("YSM auth 残留"));
+            assertTrue(h.log.allText().contains("自动清理成功"));
+        }
+    }
+
+    @Test
+    void offlineResidualAuthDefersCleanupUntilPlayerJoinsThenCleansAndReloads() throws Exception {
+        long day = 86_400_000L;
+        try (Harness h = new Harness(syncSettings(true, true, true, false, 0))) {
+            AuthorizedModel model = h.artifact(5, "离线残留模型", "1.0", "offline-residual");
+            assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            h.service.onPlayerPresence(PLAYER, "Steve", false);
+            h.scheduler.advance(0);
+            h.ysm.commands.clear();
+            h.ysm.reloadDispatches = 0;
+            observe(h, "Steve", PLAYER, List.of());
+            assertTrue(h.store.current().model(5).isPendingCleanup());
+            assertEquals(1, h.store.current().totalGrants());
+            h.clock.advance(3L * day);
+            CleanupReport deferred = h.runCleanupNow();
+            assertTrue(deferred.success(), deferred.summary());
+            assertTrue(deferred.deferred() >= 1);
+            assertEquals(0, deferred.cleanedModels());
+            assertEquals(0, deferred.removedFiles());
+            assertEquals(0, deferred.removedGrants());
+            assertTrue(Files.isRegularFile(h.target(5)));
+            assertTrue(h.store.current().model(5).isPendingCleanup());
+            assertEquals(1, h.store.current().totalGrants());
+            assertTrue(h.ysm.commands.isEmpty(), "offline player cannot be targeted by YSM auth remove");
+            assertTrue(h.log.allText().contains("result=deferred_offline_residual_auth"));
+
+            // Player joins: presence triggers cleanup check, online residual auth can now be removed, file deleted, one reload.
+            h.service.onPlayerPresence(PLAYER, "Steve", true);
+            h.scheduler.advance(0);
+            assertFalse(Files.exists(h.target(5)));
+            assertEquals(0, h.store.current().modelCount());
+            assertEquals(0, h.store.current().totalGrants());
+            assertEquals(List.of(authRemove("Steve", "ysm-platform/platform-5.ysm"), "ysm model reload"), h.ysm.commands);
+            assertEquals(1, h.ysm.reloadDispatches);
+        }
+    }
+
+    @Test
+    void deleteFailureKeepsPendingAndRetriesUntilSuccess() throws Exception {
+        long day = 86_400_000L;
+        try (Harness h = new Harness(syncSettings(true, true, true, false, 0))) {
+            AuthorizedModel model = h.artifact(6, "删除失败模型", "1.0", "delete-failure");
+            assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(h.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(h.store.current().model(6).isPendingCleanup());
+            byte[] original = Files.readAllBytes(h.target(6));
+            // Replace managed file with a non-empty directory so Files.deleteIfExists throws DirectoryNotEmptyException.
+            Files.delete(h.target(6));
+            Files.createDirectory(h.target(6));
+            Files.writeString(h.target(6).resolve("blocker"), "cannot delete non-empty directory", StandardCharsets.UTF_8);
+            h.clock.advance(3L * day);
+            h.ysm.commands.clear();
+            h.ysm.reloadDispatches = 0;
+            CleanupReport failed = h.runCleanupNow();
+            assertFalse(failed.success());
+            assertEquals(1, failed.errors());
+            assertEquals(0, failed.cleanedModels());
+            assertEquals(0, failed.removedFiles());
+            assertTrue(h.store.current().model(6).isPendingCleanup(), "failed deletion keeps pending_cleanup for retry");
+            assertTrue(Files.isDirectory(h.target(6)));
+            assertTrue(h.ysm.commands.isEmpty(), "no reload when deletion failed");
+            assertTrue(h.log.allText().contains("result=delete_failed"));
+
+            Files.delete(h.target(6).resolve("blocker"));
+            Files.delete(h.target(6));
+            Files.write(h.target(6), original);
+            CleanupReport retried = h.runCleanupNow();
+            assertTrue(retried.success(), retried.summary());
+            assertEquals(1, retried.cleanedModels());
+            assertEquals(1, retried.removedFiles());
+            assertFalse(Files.exists(h.target(6)));
+            assertEquals(0, h.store.current().modelCount());
+            assertEquals(List.of("ysm model reload"), h.ysm.commands);
+            assertEquals(1, h.ysm.reloadDispatches);
+        }
+    }
+
+    @Test
+    void disabledCleanupAndKeepRetentionNeverDeleteAndStopCleanupHonoursSetting() throws Exception {
+        long day = 86_400_000L;
+        try (Harness disabled = new Harness(syncSettings(true, true, true, false, 0, false, 3.0, 6.0, true))) {
+            AuthorizedModel model = disabled.artifact(7, "禁用清理", "1.0", "cleanup-disabled");
+            assertTrue(disabled.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(disabled.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(disabled.store.current().model(7).isPendingCleanup());
+            disabled.clock.advance(3L * day);
+            disabled.ysm.commands.clear();
+            CleanupReport report = disabled.runCleanupNow();
+            assertFalse(report.success());
+            assertTrue(report.message().contains("auto_cleanup_enabled=false"));
+            assertEquals(0, report.cleanedModels());
+            assertTrue(Files.isRegularFile(disabled.target(7)));
+            disabled.service.onServerStopping();
+            assertTrue(Files.isRegularFile(disabled.target(7)), "cleanup_on_server_stop must not bypass disabled cleanup");
+            assertTrue(disabled.ysm.commands.isEmpty());
+            assertFalse(disabled.service.cleanupStatus().autoCleanupEnabled());
+        }
+        try (Harness keep = new Harness(syncSettings(true, true, true, true, 0, true, 3.0, 6.0, true))) {
+            AuthorizedModel model = keep.artifact(8, "永久保留", "1.0", "keep-forever");
+            assertTrue(keep.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(keep.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            PlatformManifest.ManagedModel managed = keep.store.current().model(8);
+            assertEquals(0, managed.knownReferenceCount());
+            assertFalse(managed.isPendingCleanup(), "keep_unreferenced_models retains without pending cleanup");
+            keep.clock.advance(10L * day);
+            CleanupReport report = keep.runCleanupNow();
+            assertTrue(report.success());
+            assertTrue(report.message().contains("keep_unreferenced_models=true"));
+            assertEquals(0, report.cleanedModels());
+            assertTrue(Files.isRegularFile(keep.target(8)));
+            keep.service.onServerStopping();
+            assertTrue(Files.isRegularFile(keep.target(8)));
+        }
+        try (Harness stopFalse = new Harness(syncSettings(true, true, true, false, 0, true, 3.0, 6.0, false))) {
+            AuthorizedModel model = stopFalse.artifact(9, "停止不清理", "1.0", "stop-false");
+            assertTrue(stopFalse.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(stopFalse.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            stopFalse.clock.advance(3L * day);
+            stopFalse.service.onServerStopping();
+            assertTrue(Files.isRegularFile(stopFalse.target(9)), "cleanup_on_server_stop=false must not delete");
+        }
+        try (Harness stopTrue = new Harness(syncSettings(true, true, true, false, 0, true, 3.0, 6.0, true))) {
+            AuthorizedModel model = stopTrue.artifact(10, "停止时清理", "1.0", "stop-true");
+            assertTrue(stopTrue.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(stopTrue.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            stopTrue.clock.advance(3L * day);
+            stopTrue.ysm.commands.clear();
+            stopTrue.ysm.reloadDispatches = 0;
+            stopTrue.service.onServerStopping();
+            assertFalse(Files.exists(stopTrue.target(10)));
+            assertEquals(0, stopTrue.store.current().modelCount());
+            assertTrue(stopTrue.ysm.commands.isEmpty(), "server-stop cleanup does not issue reload; next startup scan handles it");
+            assertEquals(0, stopTrue.ysm.reloadDispatches);
+            assertTrue(stopTrue.log.allText().contains("服务器停止时清理完成"));
+        }
+    }
+
+    @Test
+    void periodicTimerAndJoinLogoutPresenceTriggerDueCleanup() throws Exception {
+        long day = 86_400_000L;
+        // Periodic timer: tiny interval and zero grace (test config) deletes when the scheduled check fires.
+        try (Harness timer = new Harness(syncSettings(true, true, true, false, 0, true, 0.0, 0.0001, false))) {
+            AuthorizedModel model = timer.artifact(11, "定时清理", "1.0", "timer-cleanup");
+            assertTrue(timer.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(timer.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(timer.store.current().model(11).isPendingCleanup());
+            timer.ysm.commands.clear();
+            timer.ysm.reloadDispatches = 0;
+            timer.clock.advance(1L);
+            timer.scheduler.advance(359L);
+            assertTrue(Files.isRegularFile(timer.target(11)), "timer not due yet");
+            timer.scheduler.advance(1L); // 0.0001 hour = 360 ms
+            assertFalse(Files.exists(timer.target(11)));
+            assertEquals(0, timer.store.current().modelCount());
+            assertEquals(1, timer.ysm.reloadDispatches);
+            assertEquals(List.of("ysm model reload"), timer.ysm.commands);
+            assertTrue(timer.log.allText().contains("自动清理成功"));
+        }
+        // Join and logout triggers both run cleanup due-checks.
+        try (Harness presence = new Harness(syncSettings(true, true, true, false, 0, true, 0.0, 6.0, false))) {
+            AuthorizedModel first = presence.artifact(12, "进服触发", "1.0", "join-trigger");
+            assertTrue(presence.start("Steve", PLAYER, List.of(first)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(presence.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(Files.isRegularFile(presence.target(12)));
+            presence.clock.advance(1L);
+            presence.service.onPlayerPresence(PLAYER2, "Alex", true);
+            presence.scheduler.advance(0);
+            assertFalse(Files.exists(presence.target(12)), "join presence triggers due cleanup check");
+
+            AuthorizedModel second = presence.artifact(13, "退出触发", "1.0", "logout-trigger");
+            assertTrue(presence.start("Steve", PLAYER, List.of(second)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(presence.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(Files.isRegularFile(presence.target(13)));
+            presence.clock.advance(1L);
+            presence.service.onPlayerPresence(PLAYER2, "Alex", false);
+            presence.scheduler.advance(0);
+            assertFalse(Files.exists(presence.target(13)), "logout presence triggers due cleanup check");
+        }
+    }
+
+    @Test
+    void cleanupCancelPinsUntilNextReferenceCycleAndUnknownOrNonPendingSelectorsFail() throws Exception {
+        long day = 86_400_000L;
+        try (Harness h = new Harness(syncSettings(true, true, true, false, 0))) {
+            AuthorizedModel model = h.artifact(14, "取消清理", "1.0", "cancel-cleanup");
+            assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertTrue(h.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(h.store.current().model(14).isPendingCleanup());
+            CleanupReport canceled = h.cancelCleanup("ysm-platform/platform-14.ysm");
+            assertTrue(canceled.success(), canceled.summary());
+            PlatformManifest.ManagedModel pinned = h.store.current().model(14);
+            assertFalse(pinned.isPendingCleanup());
+            assertTrue(pinned.cleanupCanceledAtMillis() > 0);
+            assertTrue(h.service.cleanupStatus().pending().isEmpty());
+            h.clock.advance(10L * day);
+            CleanupReport afterCancel = h.runCleanupNow();
+            assertTrue(afterCancel.success());
+            assertEquals(0, afterCancel.pendingChecked());
+            assertTrue(Files.isRegularFile(h.target(14)), "canceled pending model must not be auto-deleted");
+
+            assertFalse(h.cancelCleanup("platform-14.ysm").success(), "already active model is not pending");
+            assertFalse(h.cancelCleanup("99999").success());
+            assertFalse(h.cancelCleanup("not-a-model").success());
+
+            // A new authorized reference clears the pin; a later zero transition can pend and clean normally.
+            assertTrue(h.start("Steve", PLAYER, List.of(model)).get(2, TimeUnit.SECONDS).success());
+            assertEquals(0, h.store.current().model(14).cleanupCanceledAtMillis());
+            h.clock.advance(day);
+            assertTrue(h.start("Steve", PLAYER, List.of()).get(2, TimeUnit.SECONDS).success());
+            assertTrue(h.store.current().model(14).isPendingCleanup());
+            h.clock.advance(3L * day);
+            CleanupReport finalReport = h.runCleanupNow();
+            assertTrue(finalReport.success(), finalReport.summary());
+            assertEquals(1, finalReport.cleanedModels());
+            assertFalse(Files.exists(h.target(14)));
+        }
     }
 }

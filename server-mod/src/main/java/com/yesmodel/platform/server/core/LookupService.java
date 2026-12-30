@@ -46,7 +46,7 @@ public final class LookupService implements LookupGateway {
     private static final int MAX_BODY_BYTES = 1024 * 1024;
     private static final int MAX_MODEL_COUNT = 10_000;
     private static final UUID PROBE_UUID = new UUID(0L, 0L);
-    private static final String USER_AGENT = "ysm-platform-server-mod/0.2.0 (Forge 1.20.1)";
+    private static final String USER_AGENT = "ysm-platform-server-mod/0.3.0 (Forge 1.20.1)";
 
     private record CacheEntry(LookupResult result, long expiresAtMillis) {}
 

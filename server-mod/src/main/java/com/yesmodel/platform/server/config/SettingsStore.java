@@ -66,6 +66,22 @@ public final class SettingsStore {
         COMMENTS.put(ServerSettings.KEY_RELOAD_DEBOUNCE_MS, "YSM 重载批合并等待（毫秒），允许 0..30000；同批多个玩家/模型及短时间连续批次合并为一次 /ysm model reload。");
         DEFAULTS.put(ServerSettings.KEY_RELOAD_TIMEOUT_SECONDS, ServerSettings.DEFAULT_RELOAD_TIMEOUT_SECONDS);
         COMMENTS.put(ServerSettings.KEY_RELOAD_TIMEOUT_SECONDS, "等待 YSM 重载完成反馈的超时（秒），允许 5..300；超时或失败仅记录错误并降级，不崩服、不误记授权。");
+        DEFAULTS.put(ServerSettings.KEY_AUTO_CLEANUP_ENABLED, ServerSettings.DEFAULT_AUTO_CLEANUP_ENABLED);
+        COMMENTS.put(
+                ServerSettings.KEY_AUTO_CLEANUP_ENABLED,
+                "无人授权平台管理模型自动清理开关（默认 true）。false 时不标记/不执行自动删除（定时检查与 /ysmplatform cleanup run 均不删除），已下载模型保留。只追踪本服务器来过/查询过的玩家，不代表全站注册用户。");
+        DEFAULTS.put(ServerSettings.KEY_CLEANUP_GRACE_DAYS, ServerSettings.DEFAULT_CLEANUP_GRACE_DAYS);
+        COMMENTS.put(
+                ServerSettings.KEY_CLEANUP_GRACE_DAYS,
+                "引用数变为 0 后的清理宽限期（天，默认 3，允许 0..3650，支持小数如 0.001 ≈ 86 秒用于测试；0 = 下次清理检查即可删除，仍不会在变为 0 的同一刻立即删除）。宽限期内恢复授权引用会取消待清理。");
+        DEFAULTS.put(ServerSettings.KEY_CLEANUP_CHECK_INTERVAL_HOURS, ServerSettings.DEFAULT_CLEANUP_CHECK_INTERVAL_HOURS);
+        COMMENTS.put(
+                ServerSettings.KEY_CLEANUP_CHECK_INTERVAL_HOURS,
+                "定时清理检查间隔（小时，默认 6，允许 0.0001..168，支持小数用于测试）；玩家进服/退出与管理员 cleanup run 也会触发已到期检查。实际删除仍必须等待宽限期到期并再次确认引用为 0。");
+        DEFAULTS.put(ServerSettings.KEY_CLEANUP_ON_SERVER_STOP, ServerSettings.DEFAULT_CLEANUP_ON_SERVER_STOP);
+        COMMENTS.put(
+                ServerSettings.KEY_CLEANUP_ON_SERVER_STOP,
+                "服务器正常停止时是否执行一次已到期清理（默认 false）；仅清理宽限期已到期的平台管理模型，仍遵循清单/引用/在线玩家 YSM 残留保护，不自动重载 YSM（下次启动扫描生效）。");
     }
 
     private final Path path;

@@ -116,7 +116,11 @@ public final class PlatformRuntime implements AutoCloseable {
                 + "，自动下载模型=" + settings.autoDownloadModels()
                 + "，自动YSM授权=" + settings.autoAuthEnabled()
                 + "，自动YSM刷新=" + settings.autoReloadEnabled()
-                + "，保留无引用模型=" + settings.keepUnreferencedModels();
+                + "，保留无引用模型=" + settings.keepUnreferencedModels()
+                + "，自动清理=" + settings.autoCleanupEnabled()
+                + "，清理宽限期(天)=" + settings.cleanupGraceDays()
+                + "，清理检查间隔(小时)=" + settings.cleanupCheckIntervalHours()
+                + "，停止时清理=" + settings.cleanupOnServerStop();
     }
 
     /**
@@ -125,6 +129,14 @@ public final class PlatformRuntime implements AutoCloseable {
     public void onPlayerJoin(UUID uuid, String playerName) {
         if (!active.get() || uuid == null) {
             return;
+        }
+        ModelSyncHandler presenceHandler = modelSyncHandler;
+        if (presenceHandler != null) {
+            try {
+                presenceHandler.onPlayerPresence(uuid, playerName, true);
+            } catch (RuntimeException ex) {
+                log.warn("更新玩家在线状态失败（" + ex.getClass().getSimpleName() + "）。");
+            }
         }
         if (!onlineModeAccepted) {
             // Offline-mode guard refusal is logged once at initialize/reload; never query / never fake UUID.
@@ -138,6 +150,21 @@ public final class PlatformRuntime implements AutoCloseable {
             current.lookup(uuid, false).whenComplete((result, error) -> handleJoinResult(uuid, playerName, result, error));
         } catch (RuntimeException ex) {
             logThrottled(uuid, "查询调度异常（类型 " + ex.getClass().getSimpleName() + "）");
+        }
+    }
+
+    /** Called from PlayerEvent.PlayerLoggedOutEvent on the server thread. */
+    public void onPlayerLogout(UUID uuid, String playerName) {
+        if (!active.get() || uuid == null) {
+            return;
+        }
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler != null) {
+            try {
+                handler.onPlayerPresence(uuid, playerName, false);
+            } catch (RuntimeException ex) {
+                log.warn("更新玩家离线状态失败（" + ex.getClass().getSimpleName() + "）。");
+            }
         }
     }
 
@@ -226,6 +253,14 @@ public final class PlatformRuntime implements AutoCloseable {
         } catch (RuntimeException ex) {
             log.warn("应用新配置失败，已保留原配置：" + ex.getClass().getSimpleName());
             return new ReloadReport(false, List.of(PREFIX + "重载失败：应用配置异常，已保留原配置。"));
+        }
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler != null) {
+            try {
+                handler.onConfigurationReloaded();
+            } catch (RuntimeException ex) {
+                log.warn("配置重载后重排清理任务异常（" + ex.getClass().getSimpleName() + "）。");
+            }
         }
         List<String> messages = new ArrayList<>();
         messages.add(PREFIX + "配置已重载：" + summary(loaded));
@@ -322,6 +357,55 @@ public final class PlatformRuntime implements AutoCloseable {
         }
     }
 
+    /** Admin /ysmplatform lookup result also refreshes known-player references and cleanup queue state. */
+    public void observeAuthorizations(UUID uuid, String playerName, List<AuthorizedModel> models) {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null || uuid == null || playerName == null) {
+            return;
+        }
+        try {
+            handler.observeAuthorizations(uuid, playerName, models == null ? List.of() : models);
+        } catch (RuntimeException ex) {
+            log.warn("更新授权引用失败（" + ex.getClass().getSimpleName() + "）。");
+        }
+    }
+
+    public CompletableFuture<CleanupReport> requestCleanupRun() {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null) {
+            return CompletableFuture.completedFuture(CleanupReport.failure("自动清理服务未启用"));
+        }
+        try {
+            return handler.cleanupRun();
+        } catch (RuntimeException ex) {
+            return CompletableFuture.completedFuture(CleanupReport.failure("清理调度异常（" + ex.getClass().getSimpleName() + "）"));
+        }
+    }
+
+    public CompletableFuture<CleanupReport> requestCleanupCancel(String modelSelector) {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null) {
+            return CompletableFuture.completedFuture(CleanupReport.failure("自动清理服务未启用"));
+        }
+        try {
+            return handler.cleanupCancel(modelSelector);
+        } catch (RuntimeException ex) {
+            return CompletableFuture.completedFuture(CleanupReport.failure("取消待清理异常（" + ex.getClass().getSimpleName() + "）"));
+        }
+    }
+
+    public CleanupStatus cleanupStatus() {
+        ModelSyncHandler handler = modelSyncHandler;
+        if (handler == null) {
+            return new CleanupStatus(false, false, 0, 0, System.currentTimeMillis(), 0, 0, List.of());
+        }
+        try {
+            return handler.cleanupStatus();
+        } catch (RuntimeException ex) {
+            return new CleanupStatus(false, false, 0, 0, System.currentTimeMillis(), 0, 0, List.of());
+        }
+    }
+
     @Override
     public synchronized void close() {
         if (!active.compareAndSet(true, false)) {
@@ -329,6 +413,11 @@ public final class PlatformRuntime implements AutoCloseable {
         }
         ModelSyncHandler handler = modelSyncHandler;
         if (handler != null) {
+            try {
+                handler.onServerStopping();
+            } catch (RuntimeException ex) {
+                log.warn("停止时清理模型异常（" + ex.getClass().getSimpleName() + "）。");
+            }
             try {
                 handler.close();
             } catch (RuntimeException ex) {

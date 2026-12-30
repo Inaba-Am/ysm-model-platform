@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -82,5 +83,54 @@ class ManifestStoreTest {
         loaded.player(PLAYER, "Steve").modelIds().add("ysm-platform/platform-1.ysm");
         assertEquals(1, loaded.totalGrants());
         assertTrue(loaded.isReferenced("ysm-platform/platform-1.ysm"));
+    }
+
+    @Test
+    void migratesPhase3BGrantsIntoKnownReferencesAndPersistsPendingCleanupTimestamps() throws Exception {
+        Path path = tempDir.resolve("config/ysm_platform_server_manifest.json");
+        Files.createDirectories(path.getParent());
+        String legacy = "{\n"
+                + "  \"models\": {\"1\": {\"platformId\":1,\"name\":\"旧模型\",\"version\":\"1.0\",\"sourceType\":\"upload\","
+                + "\"fileSize\":100,\"sha256\":\"" + "a".repeat(64) + "\",\"relativePath\":\"ysm-platform/platform-1.ysm\","
+                + "\"ysmModelId\":\"ysm-platform/platform-1.ysm\",\"updatedAt\":\"2026-12-30T00:00:00Z\"}},\n"
+                + "  \"players\": {\"" + PLAYER + "\": {\"playerName\":\"Steve\",\"ysmModelIds\":[\"ysm-platform/platform-1.ysm\"]}}\n"
+                + "}";
+        Files.writeString(path, legacy, StandardCharsets.UTF_8);
+        PlatformManifest loaded = new ManifestStore(path).loadOrCreate(new CapturingLog());
+        PlatformManifest.ManagedModel model = loaded.model(1);
+        assertEquals(Set.of(PLAYER.toString()), model.knownReferencingPlayerUuids());
+        assertEquals(1, loaded.knownPlayerCount());
+        assertEquals("active", model.cleanupState());
+        assertTrue(model.downloadedAtMillis() > 0, "legacy updatedAt should seed downloadedAtMillis");
+
+        long now = 1_700_000_000_000L;
+        PlatformManifest.ObservationResult result = loaded.recordObservedAuthorizations(
+                PLAYER, "Steve", Set.of(), now, 3L * 86_400_000L, false);
+        assertEquals(1, result.newlyPending().size());
+        assertEquals(0, model.knownReferenceCount());
+        assertTrue(model.isPendingCleanup());
+        assertEquals(now, model.zeroReferencedAtMillis());
+        assertEquals(now + 3L * 86_400_000L, model.cleanupDueAtMillis());
+
+        PlatformManifest.ObservationResult canceled = loaded.recordObservedAuthorizations(
+                PLAYER, "Steve", Set.of(1L), now + 1000L, 3L * 86_400_000L, false);
+        assertEquals(1, canceled.canceledPending().size());
+        assertFalse(model.isPendingCleanup());
+        assertEquals(Set.of(PLAYER.toString()), model.knownReferencingPlayerUuids());
+
+        long zeroAt = now + 5000L;
+        loaded.recordObservedAuthorizations(PLAYER, "Steve", Set.of(), zeroAt, 86_400_000L, false);
+        assertTrue(model.isPendingCleanup());
+        Path savedPath = tempDir.resolve("config/cleanup-roundtrip.json");
+        ManifestStore store = new ManifestStore(savedPath);
+        store.save(loaded);
+        PlatformManifest reloaded = new ManifestStore(savedPath).loadOrCreate(new CapturingLog());
+        PlatformManifest.ManagedModel restored = reloaded.model(1);
+        assertTrue(restored.isPendingCleanup());
+        assertEquals(zeroAt, restored.zeroReferencedAtMillis());
+        assertEquals(zeroAt + 86_400_000L, restored.cleanupDueAtMillis());
+        assertEquals(0, restored.knownReferenceCount());
+        assertEquals(1, reloaded.knownPlayerCount());
+        assertEquals(1, reloaded.totalGrants(), "legacy platform YSM grant remains as residual until cleanup removes it natively");
     }
 }

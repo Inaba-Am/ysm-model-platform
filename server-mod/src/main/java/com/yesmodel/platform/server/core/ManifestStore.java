@@ -2,8 +2,10 @@ package com.yesmodel.platform.server.core;
 
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonElement;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import java.io.IOException;
-import java.io.Reader;
 import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
@@ -30,12 +32,20 @@ public final class ManifestStore {
             current = new PlatformManifest();
             return current;
         }
-        try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
-            PlatformManifest loaded = gson.fromJson(reader, PlatformManifest.class);
+        try {
+            String content = Files.readString(path, StandardCharsets.UTF_8);
+            JsonElement parsed = JsonParser.parseString(content);
+            if (!parsed.isJsonObject()) {
+                throw new IllegalArgumentException("manifest root is not a JSON object");
+            }
+            JsonObject object = parsed.getAsJsonObject();
+            // Old Phase 3B manifests have no knownAuthorizations property; only those are migrated from YSM grants.
+            boolean legacyKnownAuthorizationsMissing = !object.has("knownAuthorizations");
+            PlatformManifest loaded = gson.fromJson(object, PlatformManifest.class);
             if (loaded == null) {
                 loaded = new PlatformManifest();
             }
-            loaded.normalizeAfterLoad();
+            loaded.normalizeAfterLoad(legacyKnownAuthorizationsMissing);
             current = loaded;
             return current;
         } catch (Exception ex) {

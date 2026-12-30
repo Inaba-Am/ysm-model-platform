@@ -33,7 +33,8 @@ class ServerSettingsTest {
             "api_base_url", "api_key", "lookup_timeout_seconds", "cache_seconds", "failure_cache_seconds",
             "max_concurrent_requests", "max_queued_requests", "notify_ops", "require_online_mode",
             "auto_download_models", "auto_auth_enabled", "auto_reload_enabled", "keep_unreferenced_models",
-            "download_timeout_seconds", "max_model_size_mb", "reload_debounce_ms", "reload_timeout_seconds"
+            "download_timeout_seconds", "max_model_size_mb", "reload_debounce_ms", "reload_timeout_seconds",
+            "auto_cleanup_enabled", "cleanup_grace_days", "cleanup_check_interval_hours", "cleanup_on_server_stop"
         }) {
             assertTrue(text.contains(key), key);
         }
@@ -59,6 +60,12 @@ class ServerSettingsTest {
         assertEquals(100L * 1024L * 1024L, settings.maxModelSizeBytes());
         assertEquals(1000, settings.reloadDebounceMs());
         assertEquals(30, settings.reloadTimeoutSeconds());
+        assertTrue(settings.autoCleanupEnabled());
+        assertEquals(3.0, settings.cleanupGraceDays());
+        assertEquals(3L * 86_400_000L, settings.cleanupGraceMillis());
+        assertEquals(6.0, settings.cleanupCheckIntervalHours());
+        assertEquals(6L * 3_600_000L, settings.cleanupCheckIntervalMillis());
+        assertFalse(settings.cleanupOnServerStop());
         assertTrue(settings.problems().isEmpty());
         assertFalse(settings.toString().contains(SECRET));
         assertTrue(settings.toString().contains("apiKey='***'"));
@@ -233,5 +240,46 @@ class ServerSettingsTest {
         // reload also fails with the generic message; caller keeps old settings
         ConfigLoadException reloadError = assertThrows(ConfigLoadException.class, () -> new SettingsStore(path).reload());
         assertFalse(reloadError.getMessage().contains(secret));
+    }
+
+    @Test
+    void loadsCleanupSettingsIncludingFractionalGraceAndIntervalForTestsAndRejectsInvalidValues() throws Exception {
+        Path path = configPath();
+        Files.createDirectories(path.getParent());
+        Files.writeString(
+                path,
+                "auto_cleanup_enabled = false\n"
+                        + "cleanup_grace_days = 0.001\n"
+                        + "cleanup_check_interval_hours = 0.0001\n"
+                        + "cleanup_on_server_stop = true\n",
+                StandardCharsets.UTF_8);
+        ServerSettings settings = new SettingsStore(path).loadOrCreate();
+        assertFalse(settings.autoCleanupEnabled());
+        assertEquals(0.001, settings.cleanupGraceDays());
+        assertEquals(86_400L, settings.cleanupGraceMillis(), "0.001 day = 86.4 seconds rounded to 86400 ms");
+        assertEquals(0.0001, settings.cleanupCheckIntervalHours());
+        assertEquals(360L, settings.cleanupCheckIntervalMillis());
+        assertTrue(settings.cleanupOnServerStop());
+        assertTrue(settings.problems().isEmpty());
+
+        Files.writeString(
+                path,
+                "auto_cleanup_enabled = \"maybe\"\n"
+                        + "cleanup_grace_days = -1\n"
+                        + "cleanup_check_interval_hours = 0\n"
+                        + "cleanup_on_server_stop = 1\n",
+                StandardCharsets.UTF_8);
+        ServerSettings fallback = new SettingsStore(path).loadOrCreate();
+        assertTrue(fallback.autoCleanupEnabled());
+        assertEquals(3.0, fallback.cleanupGraceDays());
+        assertEquals(6.0, fallback.cleanupCheckIntervalHours());
+        assertFalse(fallback.cleanupOnServerStop());
+        for (String key : new String[] {
+            "auto_cleanup_enabled", "cleanup_grace_days", "cleanup_check_interval_hours", "cleanup_on_server_stop"
+        }) {
+            assertTrue(fallback.problems().stream().anyMatch(problem -> problem.contains(key)), key);
+        }
+        assertTrue(fallback.toString().contains("autoCleanupEnabled=true"));
+        assertFalse(fallback.toString().contains(SECRET));
     }
 }

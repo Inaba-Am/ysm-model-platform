@@ -1,10 +1,12 @@
 # 阶段三调研：Forge 1.20.1 服务端模组 / 兼容层（路线纠正后）
 
-> 调研日期：2026-12-30；**Phase 3B 实施后更新（当前生效）**：用户纠正 Phase 3A 只查询在独立服务器没有实际意义，Phase 3B 已实现**服务端模组自动下载 / 校验 / 原子放置授权模型到 YSM `auth/ysm-platform/`，并以服务端控制台权限自动调用 YSM 2.6.5 原生 `ysm auth` / `ysm model reload`**（`server-mod/` 0.2.0，后端新增仅 API Key 的 `/api/server/lookup` 与受控下载；`client-mod/` 保持只下载自己授权模型并提示、不自动执行 YSM 指令；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道）。原「Paper/Spigot 1.20.1 服务端插件（`server-plugin/`）」路线已取消并物理删除（独立清理提交 `28b2a66`；仅由它使用的后端 `include=version` 增量与测试已回退）。**本文第 3 / 5 / 6 / 8 节中“Phase 3A 不做服务端下载 / 不执行 YSM / 后续可选未实现”等表述为 Phase 3A 历史；Phase 3B 实际调研、实现、边界与验收以第 9 节为准**（Phase 3A 验证记录保留在第 8 节作历史）。
+> 调研日期：2026-12-30；**Phase 3B 实施后更新（历史阶段；当前 Phase 3C 见紧邻下方说明与第 10 节）**：用户纠正 Phase 3A 只查询在独立服务器没有实际意义，Phase 3B 已实现**服务端模组自动下载 / 校验 / 原子放置授权模型到 YSM `auth/ysm-platform/`，并以服务端控制台权限自动调用 YSM 2.6.5 原生 `ysm auth` / `ysm model reload`**（`server-mod/` 0.2.0，后端新增仅 API Key 的 `/api/server/lookup` 与受控下载；`client-mod/` 保持只下载自己授权模型并提示、不自动执行 YSM 指令；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道）。原「Paper/Spigot 1.20.1 服务端插件（`server-plugin/`）」路线已取消并物理删除（独立清理提交 `28b2a66`；仅由它使用的后端 `include=version` 增量与测试已回退）。**本文第 3 / 5 / 6 / 8 节中“Phase 3A 不做服务端下载 / 不执行 YSM / 后续可选未实现”等表述为 Phase 3A 历史；Phase 3B 调研 / 实现 / 边界见第 9 节；Phase 3C 当前增量与验收以第 10 节为准**（Phase 3A 验证记录保留在第 8 节作历史）。
 >
 > 安全模型：**防小人不防君子，不做 DRM / 不做强控**。平台负责按正版 UUID 查询授权、客户端凭独立客户端令牌下载授权模型并落到本地 YSM 目录提示；模型一旦到服务端或客户端本地，服主 / 玩家如何复制、分发、修改，平台不做 DRM。平台自身 API 权限（lookup 必须 `X-API-Key`、非公开模型不通过公开接口泄露、客户端令牌 UUID 校验）继续保留。
 >
 > 边界：只面向正版在线 Forge 服务器（`online-mode=true`，服务端 UUID 可信）；**不研究、不伪造、不发送 YSM 网络数据包 / 频道 / payload**；同服玩家能否看到彼此模型依赖 YSM 原生服务端机制；**不自动执行 `/ysm` 指令**（除非后续确认安全且由服主显式配置，默认不执行）；**不做客户端广播**；不做平台支付 / 订单 / 抽成。
+
+> **Phase 3C 增量（2026-12-30 当前生效，`server-mod/` 0.3.0）**：新增**无人授权平台管理模型宽限期自动清理**；保留 Phase 3B 全部下载 / 校验 / 原生 `ysm auth` / 合并 `ysm model reload` / 更新替换功能。服务端清单 `config/ysm_platform_server_manifest.json` 记录平台管理模型原始 SHA-256 / 版本 / 下载时间（`downloadedAtMillis`）/ 路径 / YSM ID、`knownReferencingPlayerUuids`（已知引用玩家 UUID）、`cleanupState`（`active` / `pending_cleanup`）、0 引用时间 `zeroReferencedAtMillis`、到期 `cleanupDueAtMillis`、人工取消固定 `cleanupCanceledAtMillis`；`knownAuthorizations` 持久化本服成功 lookup 过的玩家最新授权观察（引用权威来源）；`players` 仍为平台 YSM auth 授权记录用于原生 remove 残留。仅追踪本服来过 / 成功查询过的玩家；**引用归零不立即删**，记 pending 与宽限期（默认 `cleanup_grace_days=3`），宽限期内恢复引用取消；到期再次确认引用 0 / 路径在 `auth/ysm-platform/platform-<数字>.ysm` 内 / 平台 YSM auth 残留清除（在线玩家用真实带引号 `ysm auth <玩家名> remove "<ysm模型ID>"`；离线残留延后到上线重试，不假造离线目标），再删除平台管理副本并合并一次 `/ysm model reload`；失败保 pending 重试；只操作清单内平台管理文件与平台授予的 YSM 授权，不删服主手动文件 / 手动授权 / 客户端 / 后端源文件；不修改 / 不重打包 `.ysm`，不碰 `<free>` / `<hash>`，不伪造协议 / 不做客户端广播。新增配置默认 `auto_cleanup_enabled=true`、`cleanup_grace_days=3`（0..3650，可小数如 0.001 天≈86.4 秒测试）、`cleanup_check_interval_hours=6`（0.0001..168，可小数）、`cleanup_on_server_stop=false`；保留 `keep_unreferenced_models`（true = 永久保留覆盖）；触发：进服 / 退出、定时、`cleanup run`、可选 stop；命令 `/ysmplatform cleanup status|run|cancel <model>`；`rescan` 只入队 pending 不直接删。**明确限制**：“无人授权 / 0 引用”仅指本服已知玩家中无有效引用，不代表全站注册用户；离线玩家的授权撤销在下次成功查询前不可知；平台不观察服主手动授权 / 客户端本地缓存。Phase 3C 详细规则、验证与手动验收以第 10 节、`server-mod/README.md`、`README.md` 第 26 节为准。
 
 ## 0. 结论摘要
 
@@ -326,3 +328,56 @@
 3. `/ysmplatform sync <在线玩家>`、`rescan`、`status`、`reload` 游戏内反馈（OP / 非 OP / 控制台）。
 4. 作者更新模型新版本 → sync 或缓存过期后重进 → 服务端替换 / 重载 / 客户端得到新版本；撤销 / 删除 → 只 remove 平台记录授权、无引用文件清理、玩家不可选；确认服主手动放的 `custom/`、`auth/` 文件与手动 YSM 授权未被删。
 5. 临时断后端 / 错误 Key / 损坏下载 / 缺 YSM / 关闭三个开关的降级与日志脱敏；Forge 47.4.x 可选验证。
+
+## 10. Phase 3C 增量：无人授权平台管理模型宽限期自动清理（2026-12-30，`server-mod/` 0.3.0）
+
+### 10.1 功能与明确限制
+
+- 目标：平台自动下载并管理的服务端模型，若在当前服务器已记录 / 已知的玩家中没有任何有效授权引用，进入 `pending_cleanup`，宽限期到期后自动删除服务端平台管理副本和对应平台 YSM auth 残留，避免长期占空间。
+- 保留 Phase 3A 查询 / 缓存 / 管理员命令与 Phase 3B 自动下载 / 严格校验 / 原子放置 / 自动 `ysm auth` / 批次合并 `ysm model reload` / 作者更新替换 / 平台清单；`client-mod/` 保持现有逻辑不变；不重写模块；不删除后端源文件、客户端本地文件、服主手动放入的服务端 YSM 文件或手动授权；不修改 / 不重打包 `.ysm`、不碰 `<free>` / `<hash>`、不做客户端广播、不伪造 YSM 协议。
+- **已知引用来源与限制**：服务端仅记录本服务器成功 lookup 观察过的玩家 UUID 最新授权平台模型 id（自动进服成功查询、手动 `/ysmplatform sync`、管理员 `/ysmplatform lookup` 成功；进服 / 退出事件维护在线状态并触发检查，退出不移除已知授权引用）。服务端不知道从未到过本服的注册用户、离线玩家刚在平台后台被撤销但尚未重新查询的状态、或服主手动 YSM 授权 / 玩家客户端当前选择。因此 **“已知引用数 = 0 / 无人有授权”只表示本服已知玩家中没有该模型的有效引用，不代表全站所有注册用户都无授权**；平台只清理自身清单内文件与自身平台授权的 YSM 残留，不做 DRM / 不删除服主文件 / 客户端缓存 / 后端源文件。
+
+### 10.2 清单与引用模型
+
+- `config/ysm_platform_server_manifest.json`：
+  - `models`：每个平台管理模型原有字段（`platformId/name/version/sourceType/fileSize/sha256/relativePath/ysmModelId/updatedAt`）+ Phase 3C 字段 `downloadedAtMillis`（下载时间）、`cleanupState`（`active` / `pending_cleanup`）、`zeroReferencedAtMillis`（引用数变为 0 的时间）、`cleanupDueAtMillis`（宽限期到期时间）、`cleanupCanceledAtMillis`（人工取消固定时间）、`knownReferencingPlayerUuids`（本服已知仍授权该模型的玩家 UUID 集合）。
+  - `players`：每玩家 UUID 的平台已授予 YSM 模型 ID 集合（用于清理平台自己 `add` 留下的 YSM auth 残留；与已知授权引用分开）。
+  - `knownAuthorizations`：每 UUID → `playerName`、最新成功查询观察到的授权平台模型 ID 集合、`updatedAtMillis`（包括尚未下载 / 尚未管理的模型 id；模型创建时 seed 引用）。
+- 迁移：Phase 3B 旧清单 JSON **没有 `knownAuthorizations` 字段**；`ManifestStore` 解析 JSON 对象检测该字段缺失时，仅迁移一次：把旧 `players` 的 YSM 授权映射到对应平台管理模型，作为已知授权引用 / knownAuthorizations；迁移后 `knownAuthorizations` 为权威，后续平台 YSM 残留 grant 不会反向复活引用。新格式（即使 `knownAuthorizations` 为空对象）不再迁移。旧零引用且未 pending / 未取消固定的管理模型在初始化 / 配置重载按当前宽限期入 pending。损坏清单备份 `.corrupt-<时间>.bak` 并空清单启动，不删任何文件。
+- 状态转移（`PlatformManifest.recordObservedAuthorizations(uuid, playerName, authorizedIds, now, graceMillis, keepUnreferencedModels)`）：
+  - 有授权 id：加入该 UUID 到模型 knownReferencingPlayerUuids；若模型 `pending_cleanup` → 取消（清 zero / due），日志 `引用恢复，已取消待清理`；清除 `cleanupCanceledAtMillis`（新引用循环开始）。
+  - 不再授权：从该 UUID 引用移除；若引用集合变空且未 pending、`cleanupCanceledAtMillis==0`、`keep_unreferenced_models=false` → `pending_cleanup`，记 `zeroReferencedAtMillis=now`、`cleanupDueAtMillis=now+max(0,round(graceDays*86400000))`，日志包含 modelId / ysmId / path / knownRefs=0 / zeroReferencedAt / cleanupDueAt / graceDays / state=pending_cleanup。**不立即删除**。
+  - `cleanup cancel`：清 pending / zero / due，设 `cleanupCanceledAtMillis=now`；固定到未来出现新的授权引用（清除固定）并再次归零才可重新 pending。
+
+### 10.3 配置 / 触发 / 清理执行
+
+- 新配置（`ServerSettings` / `SettingsStore` / TOML；旧文件自动补注释新键不覆盖已有值；非法值回退默认且提示不含 Key）：
+  - `auto_cleanup_enabled = true`：false 时任何触发（玩家进服退出 / 定时 / cleanup run / cleanup_on_server_stop）均不删除模型；零引用模型可仍 pending 显示但不会执行。
+  - `cleanup_grace_days = 3`（0..3650，允许配置 1 等整数，也支持小数如 `0.001`≈86.4 秒、`0.000011574`≈1 秒用于测试；`0` 到期立即但仍只在归零后的下一次清理检查执行，不会在归零同一刻删除）。
+  - `cleanup_check_interval_hours = 6`（0.0001..168，支持小数用于测试；调度毫秒下限 100ms）。
+  - `cleanup_on_server_stop = false`：true 时 `ServerStoppingEvent` 执行一次**已到期**清理；跳过 YSM reload（下次启动扫描生效）；仍遵循 auto_cleanup_enabled / keep / 宽限期 / 引用 / 在线残留。
+  - 保留既有 `keep_unreferenced_models=false`：true 为永久保留覆盖，零引用不进入 pending、不自动删除；`auto_reload_enabled` 仍控制删除后是否调用 `/ysm model reload`。
+- 触发检查：进服 / 退出（`PlayerLoggedInEvent` / `PlayerLoggedOutEvent` → `PlatformRuntime.onPlayerJoin/onPlayerLogout` → `ModelSyncService.onPlayerPresence` 更新在线集合 + 运行到期检查）；周期定时 `cleanup_check_interval_hours`（每次完成后按当前配置重排，`onConfigurationReloaded` 在 `/ysmplatform reload` 后重排并重评零引用）；管理员 `/ysmplatform cleanup run`（已到期项）；可选 `onServerStopping`；`/ysmplatform rescan` 对零引用旧模型只入 pending 不直接删；`cleanup status` 只读。
+- 执行 `runCleanupInternal`（服务端线程状态机；HTTP / 下载仍在守护线程，文件删除 / 命令在主线程安全执行）：
+  1. 检查 `auto_cleanup_enabled && !keep_unreferenced_models`；只挑选清单中 `pending_cleanup` 且 `cleanupDueAtMillis <= now` 的模型；未到期不删；无到期记录统计 / 提示。
+  2. 再次确认模型仍在清单 / 仍 pending；若 `knownReferenceCount>0`（如锁 / 不一致状态）→ 取消 pending 并保留文件（防御性确认）。
+  3. 路径只允许清单 `relativePath` 匹配 `ysm-platform/platform-<数字>.ysm` 且解析在 `config/yes_steve_model/auth/ysm-platform/` 内；越界 / 非法路径报错跳过，不删清单外文件。
+  4. 平台 YSM auth 残留：遍历 `players` 中仍包含该 `ysmModelId` 的平台授权记录。仅当 `onlinePlayers` 含该 UUID 且 `ServerHost.findOnlinePlayer(playerName)` 返回同一 UUID → 用服务端控制台级命令源执行真实 `ysm auth <玩家名> remove "<ysmModelId>"`（模型 ID 带引号，权限 4；绝不 `all`/`clear`，只移除清单记录的平台授权，不碰服主手动授权）；成功移除该玩家记录 / 空记录、计数 `removedGrants`、日志 `已清理平台管理模型的 YSM auth 残留 ... result=success`；失败记录错误 / 保留 pending；任一残留玩家离线 → 本次整体延后该模型（`deferred`、日志 `result=deferred_offline_residual_auth player=<uuid>`、保留 pending 与文件，不假造离线目标；下次进服 / 定时 / cleanup run / stop 重试）。YSM 原生 remove 会重置正在使用该 auth 模型的玩家（其内部行为）。清理自身不受 `auto_auth_enabled` 阻止（auto_auth_enabled 只控制进服 / sync 的自动授权）。
+  5. 删除 `Files.deleteIfExists(target)`：仅清单内平台副本；文件缺失视为已清理并移除清单项；成功 INFO 记录 `平台管理模型自动清理成功 modelId=<id> ysmId=<YSM ID> path=<相对路径> knownRefs=0 zeroReferencedAt=<ISO> cleanupDueAt=<ISO> graceDays=<天数> fileExisted=<bool> result=success`；删除异常 WARN / 最近错误 `result=delete_failed error=<异常类名>`、保留 pending 与清单稍后重试，不崩服；清单保存失败记录错误。
+  6. 合并刷新：同次检查全部到期模型依次处理；只要至少一个模型从清单移除（删除或已缺失）且 `auto_reload_enabled=true` + YSM 已加载 → `ReloadCoordinator` 合并触发一次 `ysm model reload`（沿用 Phase 3B 真实日志观察 / 忙碌重试 / 超时失败降级，不每模型 reload）；`auto_reload_enabled=false` 提示手动 `/ysm model reload`；YSM 未加载提示下次启动 / 重载生效；`cleanup_on_server_stop` 跳过 reload，提示下次启动扫描生效。
+- 只操作平台清单内文件 / 平台授予的 YSM 残留；不删除清单外文件、服主手动放入的 `auth/` / `custom/` 文件与手动 YSM 授权、后端源文件、客户端本地文件；不修改 / 不重打包 `.ysm`，不碰 `<free>` / `<hash>` 标签（全仓源码 grep 无修改命中；仅只读校验 YSGP 头 / SHA-256）；无客户端广播 / 协议伪造。
+
+### 10.4 管理员命令
+
+- `/ysmplatform cleanup status`：显示自动清理开关 / keep / 宽限期 / 检查间隔 / 平台管理模型数 / 已知玩家数 / 待清理数；逐项显示模型 `#id` 名称、ysmId、相对路径、已知引用数、剩余宽限期（天 / 时 / 分 / 秒）、0 引用时间、到期时间；提示只追踪本服务器来过 / 查询过的玩家；无待清理显示 `当前没有待清理模型。`。
+- `/ysmplatform cleanup run`：管理员手动执行已到期清理（仍遵循宽限期 / 清单 / 引用 / `auto_cleanup_enabled` / `keep_unreferenced_models` / 在线残留；离线残留延后；多个到期模型合并一次 reload）；回复 `CleanupReport` 摘要 `pendingChecked / cleanedModels / removedFiles / removedGrants / deferred / errors / reloadRequested / message` 与错误；配置关闭 / keep / 无到期明确说明。
+- `/ysmplatform cleanup cancel <model>`：取消待清理并固定；选择器支持平台数字 id、`platform-<id>.ysm`、相对路径 `ysm-platform/platform-<id>.ysm`、完整 YSM 模型 ID（可带引号，Brigadier greedyString）；未知 / 非 pending 失败。
+- 保留 `/ysmplatform lookup|sync|rescan|status|reload`（OP≥2）：`lookup` 成功同时更新已知引用（不下载 / 不授权）；`sync` 强制刷新并触发完整流程；`status` 补充清理配置 / 待清理摘要；`rescan` 校验文件并对零引用旧模型入 pending（不直接删）；`reload` 重读新配置并重排定时器。所有输出脱敏无 API Key。
+
+### 10.5 验证结果与手动验收
+
+- `server-mod` `mc_gradle clean` + `build` **BUILD SUCCESSFUL**；JUnit **77 passed**（0 failed / 0 errors / 0 skipped）：`ServerSettingsTest` 8、`LookupServiceTest` 14、`ModelDownloadServiceTest` 4、`ManifestStoreTest` 4（含旧清单迁移 / pending 持久化）、`ModelSyncServiceTest` 21（原 14 适配新宽限语义 + 7 项 Phase 3C：引用归零 → pending / 恢复取消 / 再次归零重置 / 到期；在线残留 auth remove + 合并单次 reload；离线残留延后到上线触发；删除失败重试；配置关闭 / keep / stop 开关；定时 / 进服 / 退出触发；cancel 固定 / 未知失败）、`AdminCommandHandlerTest` 14、`PlatformRuntimeTest` 12。产物 `server-mod/build/libs/ysm-platform-server-mod-0.3.0.jar`（152,252 字节，reobf，mods.toml 0.3.0）。
+- 后端全量 **139 passed, 46 warnings**（本轮仅登录页 / FastAPI 描述 / 静态注释过时文案改通用，无 API 逻辑 / schema / 路由变更，无源文件删除）；`client-mod` 强制重跑 **51 passed + 1 skipped**（零改动）；`node --check backend/app/static/app.js` 通过。
+- 真实 Forge 1.20.1-47.3.0 正式 Installer 专服 + 实际 YSM 2.6.5 jar（ignored 临时目录，用后清理）：0.3.0 正常加载，旧 Phase 3B 默认配置自动补齐 `auto_cleanup_enabled = true`、`cleanup_grace_days = 3.0`、`cleanup_check_interval_hours = 6.0`、`cleanup_on_server_stop = false`；预置真实 `.ysm`（2,495,016 字节，`platform-3.ysm`，清单 `pending_cleanup` / 已过 due / knownRefs 0）→ RCON `/ysmplatform cleanup status` 显示模型 #3 test / ysmId / 路径 `ysm-platform/platform-3.ysm` / 已知引用 0 / 剩余宽限期 0 秒 / 0 引用及到期 ISO 时间；`/ysmplatform cleanup run` → 真实清理成功日志（modelId=3 / ysmId / path / knownRefs=0 / zeroReferencedAt / cleanupDueAt / graceDays=3 / fileExisted=true / result=success）→ `已请求 YSM 原生重载` → 实际 YSM `All models have been reloaded, use time: 669.016ms` 被 Log4j 捕获 → 报告 `success=true pendingChecked=1 cleanedModels=1 removedFiles=1 removedGrants=0 deferred=0 errors=0 reloadRequested=true message=YSM 模型已刷新`；随后 `/ysmplatform status` 显示版本 0.3.0 / YSM `2.6.5-forge+mc1.20.1` / 平台管理模型=0 / 待清理=0 / 重载中=false；`/ysmplatform cleanup status` 显示无待清理；清单 `{models:{},players:{},knownAuthorizations:{}}`，目标文件删除，YSM `cache/server` 回到 26；`/ysmplatform reload` 正常并输出清理配置；日志无 API Key。RCON 协议不保留 `cleanup run` 延迟最终回复送达，游戏内玩家聊天最终摘要需真实玩家确认。
+- 顺带确认：`server-plugin/` 无任何跟踪 / 未跟踪 / ignored 残留；全仓无 `<free>` / `<hash>` 修改代码；`backend/app/static/index.html` 登录页 pill / 功能说明 / 侧边栏与 `backend/app/main.py` 描述、`backend/app/static/app.js` 注释的过时“阶段一”文案改通用；`.gitignore` 通过实际 `git check-ignore -v` 确认数据库 / storage / uploads / `.env` / `.venv` / `.test_runs` / Gradle 缓存 / build / run 等均忽略；无本机 JDK 路径 / 临时 Token 入库。
+- 手动验收步骤（模拟撤销 → 0 引用 → 宽限期 → 清理；完整 10 步见 `README.md` 第 26.6 节 / `server-mod/README.md` 第 8 节）：正式 Forge 1.20.1 + YSM 2.6.5 + 本模组 0.3.0 + 真实后端，配置 API Key，给真实玩家 A 授权模型并进服同步；平台后台撤销 A 授权（或删除模型），等 `cache_seconds` 过期让 A 重进 / `/ysmplatform sync A` 强制刷新 → 日志 `已撤销平台管理的 YSM 授权` + `平台管理模型进入待清理 state=pending_cleanup ... knownRefs=0 zeroReferencedAt=... cleanupDueAt=... graceDays=...`；`/ysmplatform cleanup status` 应显示 pending / 已知引用 0 / 剩余宽限期；宽限期内可设 `cleanup_grace_days=0.001`（≈86.4 秒）与 `cleanup_check_interval_hours=0.0001`（360ms）后 `/ysmplatform reload` 快速测试（生产恢复 3 / 6）；宽限期内平台重新授权 A 并查询 / sync → `引用恢复，已取消待清理`，文件保留；或 `/ysmplatform cleanup cancel <model>` 固定取消；再次撤销并归零到期后等定时 / `/ysmplatform cleanup run` / 玩家进服退出触发 → 在线 A 时先真实 `ysm auth A remove "ysm-platform/platform-<id>.ysm"`，离线 A 则日志 `result=deferred_offline_residual_auth` 保留 pending 等上线重试；随后删除平台管理文件 / 清单并合并一次 reload（真实 YSM 日志完成），`cleanup status` 清空对应项，客户端玩家不再可选。验证宽限期内 `cleanup run` 不删、删除失败保 pending 重试、`auto_cleanup_enabled=false` / `keep_unreferenced_models=true` / `cleanup_on_server_stop=false|true` 开关行为、以及服主手动 `auth/` / `custom/` 模型与手动 YSM 授权保持不变；全程日志无 API Key。

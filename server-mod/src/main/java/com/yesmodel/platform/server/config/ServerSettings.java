@@ -28,6 +28,10 @@ public final class ServerSettings {
     public static final String KEY_MAX_MODEL_SIZE_MB = "max_model_size_mb";
     public static final String KEY_RELOAD_DEBOUNCE_MS = "reload_debounce_ms";
     public static final String KEY_RELOAD_TIMEOUT_SECONDS = "reload_timeout_seconds";
+    public static final String KEY_AUTO_CLEANUP_ENABLED = "auto_cleanup_enabled";
+    public static final String KEY_CLEANUP_GRACE_DAYS = "cleanup_grace_days";
+    public static final String KEY_CLEANUP_CHECK_INTERVAL_HOURS = "cleanup_check_interval_hours";
+    public static final String KEY_CLEANUP_ON_SERVER_STOP = "cleanup_on_server_stop";
 
     public static final String DEFAULT_API_BASE_URL = "";
     public static final String DEFAULT_API_KEY = "";
@@ -46,6 +50,10 @@ public final class ServerSettings {
     public static final int DEFAULT_MAX_MODEL_SIZE_MB = 100;
     public static final int DEFAULT_RELOAD_DEBOUNCE_MS = 1000;
     public static final int DEFAULT_RELOAD_TIMEOUT_SECONDS = 30;
+    public static final boolean DEFAULT_AUTO_CLEANUP_ENABLED = true;
+    public static final double DEFAULT_CLEANUP_GRACE_DAYS = 3.0;
+    public static final double DEFAULT_CLEANUP_CHECK_INTERVAL_HOURS = 6.0;
+    public static final boolean DEFAULT_CLEANUP_ON_SERVER_STOP = false;
 
     private final String apiBaseUrl;
     private final String apiKey;
@@ -64,6 +72,10 @@ public final class ServerSettings {
     private final int maxModelSizeMb;
     private final int reloadDebounceMs;
     private final int reloadTimeoutSeconds;
+    private final boolean autoCleanupEnabled;
+    private final double cleanupGraceDays;
+    private final double cleanupCheckIntervalHours;
+    private final boolean cleanupOnServerStop;
     private final List<String> problems;
 
     private ServerSettings(
@@ -84,6 +96,10 @@ public final class ServerSettings {
             int maxModelSizeMb,
             int reloadDebounceMs,
             int reloadTimeoutSeconds,
+            boolean autoCleanupEnabled,
+            double cleanupGraceDays,
+            double cleanupCheckIntervalHours,
+            boolean cleanupOnServerStop,
             List<String> problems) {
         this.apiBaseUrl = apiBaseUrl;
         this.apiKey = apiKey;
@@ -102,6 +118,10 @@ public final class ServerSettings {
         this.maxModelSizeMb = maxModelSizeMb;
         this.reloadDebounceMs = reloadDebounceMs;
         this.reloadTimeoutSeconds = reloadTimeoutSeconds;
+        this.autoCleanupEnabled = autoCleanupEnabled;
+        this.cleanupGraceDays = cleanupGraceDays;
+        this.cleanupCheckIntervalHours = cleanupCheckIntervalHours;
+        this.cleanupOnServerStop = cleanupOnServerStop;
         this.problems = List.copyOf(problems);
     }
 
@@ -125,6 +145,10 @@ public final class ServerSettings {
                 DEFAULT_MAX_MODEL_SIZE_MB,
                 DEFAULT_RELOAD_DEBOUNCE_MS,
                 DEFAULT_RELOAD_TIMEOUT_SECONDS,
+                DEFAULT_AUTO_CLEANUP_ENABLED,
+                DEFAULT_CLEANUP_GRACE_DAYS,
+                DEFAULT_CLEANUP_CHECK_INTERVAL_HOURS,
+                DEFAULT_CLEANUP_ON_SERVER_STOP,
                 extraProblems == null ? List.of() : extraProblems);
     }
 
@@ -151,6 +175,13 @@ public final class ServerSettings {
         int reloadDebounce = readInt(config, KEY_RELOAD_DEBOUNCE_MS, DEFAULT_RELOAD_DEBOUNCE_MS, 0, 30000, problems);
         int reloadTimeout = readInt(
                 config, KEY_RELOAD_TIMEOUT_SECONDS, DEFAULT_RELOAD_TIMEOUT_SECONDS, 5, 300, problems);
+        boolean autoCleanup = readBoolean(config, KEY_AUTO_CLEANUP_ENABLED, DEFAULT_AUTO_CLEANUP_ENABLED, problems);
+        double cleanupGraceDays = readDouble(
+                config, KEY_CLEANUP_GRACE_DAYS, DEFAULT_CLEANUP_GRACE_DAYS, 0.0, 3650.0, problems);
+        double cleanupCheckIntervalHours = readDouble(
+                config, KEY_CLEANUP_CHECK_INTERVAL_HOURS, DEFAULT_CLEANUP_CHECK_INTERVAL_HOURS, 0.0001, 168.0, problems);
+        boolean cleanupOnServerStop = readBoolean(
+                config, KEY_CLEANUP_ON_SERVER_STOP, DEFAULT_CLEANUP_ON_SERVER_STOP, problems);
         return new ServerSettings(
                 apiBaseUrl,
                 apiKey,
@@ -169,6 +200,10 @@ public final class ServerSettings {
                 maxModelSize,
                 reloadDebounce,
                 reloadTimeout,
+                autoCleanup,
+                cleanupGraceDays,
+                cleanupCheckIntervalHours,
+                cleanupOnServerStop,
                 problems);
     }
 
@@ -281,6 +316,39 @@ public final class ServerSettings {
         return defaultValue;
     }
 
+    private static double readDouble(
+            UnmodifiableConfig config, String key, double defaultValue, double min, double max, List<String> problems) {
+        Object raw = config.get(key);
+        if (raw == null) {
+            return defaultValue;
+        }
+        Double parsed = null;
+        if (raw instanceof Number number) {
+            double value = number.doubleValue();
+            if (!Double.isNaN(value) && !Double.isInfinite(value)) {
+                parsed = value;
+            }
+        } else if (raw instanceof String text) {
+            try {
+                double value = Double.parseDouble(text.trim());
+                if (!Double.isNaN(value) && !Double.isInfinite(value)) {
+                    parsed = value;
+                }
+            } catch (NumberFormatException ignored) {
+                parsed = null;
+            }
+        }
+        if (parsed == null) {
+            problems.add(key + " 不是有效数字，已使用默认值 " + defaultValue);
+            return defaultValue;
+        }
+        if (parsed < min || parsed > max) {
+            problems.add(key + " 超出允许范围 " + min + ".." + max + "，已使用默认值 " + defaultValue);
+            return defaultValue;
+        }
+        return parsed;
+    }
+
     public String apiBaseUrl() {
         return apiBaseUrl;
     }
@@ -375,6 +443,30 @@ public final class ServerSettings {
         return reloadTimeoutSeconds;
     }
 
+    public boolean autoCleanupEnabled() {
+        return autoCleanupEnabled;
+    }
+
+    public double cleanupGraceDays() {
+        return cleanupGraceDays;
+    }
+
+    public long cleanupGraceMillis() {
+        return Math.max(0L, Math.round(cleanupGraceDays * 86_400_000.0d));
+    }
+
+    public double cleanupCheckIntervalHours() {
+        return cleanupCheckIntervalHours;
+    }
+
+    public long cleanupCheckIntervalMillis() {
+        return Math.max(100L, Math.round(cleanupCheckIntervalHours * 3_600_000.0d));
+    }
+
+    public boolean cleanupOnServerStop() {
+        return cleanupOnServerStop;
+    }
+
     public List<String> problems() {
         return problems;
     }
@@ -399,6 +491,10 @@ public final class ServerSettings {
                 + ", maxModelSizeMb=" + maxModelSizeMb
                 + ", reloadDebounceMs=" + reloadDebounceMs
                 + ", reloadTimeoutSeconds=" + reloadTimeoutSeconds
+                + ", autoCleanupEnabled=" + autoCleanupEnabled
+                + ", cleanupGraceDays=" + cleanupGraceDays
+                + ", cleanupCheckIntervalHours=" + cleanupCheckIntervalHours
+                + ", cleanupOnServerStop=" + cleanupOnServerStop
                 + ", problems=" + problems.size()
                 + '}';
     }

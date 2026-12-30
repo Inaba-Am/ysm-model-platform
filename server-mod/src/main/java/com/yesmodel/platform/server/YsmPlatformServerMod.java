@@ -34,7 +34,7 @@ import org.slf4j.LoggerFactory;
 @Mod(YsmPlatformServerMod.MOD_ID)
 public final class YsmPlatformServerMod {
     public static final String MOD_ID = "ysm_platform_server";
-    public static final String VERSION = "0.2.0";
+    public static final String VERSION = "0.3.0";
     private static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
 
     private final boolean dedicatedServer;
@@ -69,7 +69,7 @@ public final class YsmPlatformServerMod {
                 runtime::settings);
         runtime.setModelSyncHandler(modelSync);
         MinecraftForge.EVENT_BUS.register(this);
-        LOGGER.info("ysm_platform_server v{} 专用服务器模组已加载（Phase 3B：查询/下载校验/自动 YSM 授权与合并刷新）", VERSION);
+        LOGGER.info("ysm_platform_server v{} 专用服务器模组已加载（查询/下载校验/自动 YSM 授权与合并刷新/宽限期自动清理）", VERSION);
     }
 
     @SubscribeEvent
@@ -100,6 +100,16 @@ public final class YsmPlatformServerMod {
         }
         if (event.getEntity() instanceof ServerPlayer player) {
             runtime.onPlayerJoin(player.getUUID(), player.getGameProfile().getName());
+        }
+    }
+
+    @SubscribeEvent
+    public void onPlayerLoggedOut(PlayerEvent.PlayerLoggedOutEvent event) {
+        if (!dedicatedServer || runtime == null) {
+            return;
+        }
+        if (event.getEntity() instanceof ServerPlayer player) {
+            runtime.onPlayerLogout(player.getUUID(), player.getGameProfile().getName());
         }
     }
 

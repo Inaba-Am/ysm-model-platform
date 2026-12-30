@@ -31,7 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * The final target is never touched here: the coordinator atomically moves the verified temp file on the server thread.
  */
 public final class ModelDownloadService implements ModelArtifactDownloader {
-    private static final String USER_AGENT = "ysm-platform-server-mod/0.2.0 (Forge 1.20.1)";
+    private static final String USER_AGENT = "ysm-platform-server-mod/0.3.0 (Forge 1.20.1)";
     private static final int BUFFER_SIZE = 16 * 1024;
 
     private final PlatformLog log;

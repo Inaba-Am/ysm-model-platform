@@ -411,4 +411,102 @@ class PlatformRuntimeTest {
         assertFalse(offlineRuntime.isOnlineModeAccepted());
         offlineRuntime.close();
     }
+
+    @Test
+    void runtimeDelegatesPresenceLogoutAuthorizationObservationCleanupStopAndReload() throws Exception {
+        Path path = writeConfig(remoteConfig("auto_cleanup_enabled = true\ncleanup_grace_days = 0.5\ncleanup_check_interval_hours = 2\ncleanup_on_server_stop = true\n"));
+        FakeHost host = new FakeHost();
+        RecordingFactory factory = new RecordingFactory();
+        PlatformRuntime runtime = runtime(path, host, new CapturingLog(), factory);
+        final List<String> events = new ArrayList<>();
+        final List<List<AuthorizedModel>> observed = new ArrayList<>();
+        runtime.setModelSyncHandler(new ModelSyncHandler() {
+            @Override
+            public void initialize() {
+                events.add("initialize");
+            }
+
+            @Override
+            public CompletableFuture<SyncReport> syncPlayer(UUID uuid, String playerName, List<AuthorizedModel> models) {
+                return CompletableFuture.completedFuture(SyncReport.failure("unused"));
+            }
+
+            @Override
+            public CompletableFuture<SyncReport> rescanManaged() {
+                return CompletableFuture.completedFuture(SyncReport.failure("unused"));
+            }
+
+            @Override
+            public ModelSyncStatus statusSnapshot() {
+                return new ModelSyncStatus(true, "2.6.5", 0, 0, 0, false, 0, List.of());
+            }
+
+            @Override
+            public void observeAuthorizations(UUID uuid, String playerName, List<AuthorizedModel> models) {
+                events.add("observe:" + uuid + ":" + playerName);
+                observed.add(models);
+            }
+
+            @Override
+            public void onPlayerPresence(UUID uuid, String playerName, boolean online) {
+                events.add("presence:" + uuid + ":" + playerName + ":" + online);
+            }
+
+            @Override
+            public void onConfigurationReloaded() {
+                events.add("reloaded");
+            }
+
+            @Override
+            public void onServerStopping() {
+                events.add("stopping");
+            }
+
+            @Override
+            public CompletableFuture<CleanupReport> cleanupRun() {
+                return CompletableFuture.completedFuture(new CleanupReport(true, 0, 0, 0, 0, 0, 0, false, "run-ok", List.of()));
+            }
+
+            @Override
+            public CompletableFuture<CleanupReport> cleanupCancel(String modelSelector) {
+                events.add("cancel:" + modelSelector);
+                return CompletableFuture.completedFuture(new CleanupReport(true, 0, 0, 0, 0, 0, 0, false, "cancel-ok", List.of()));
+            }
+
+            @Override
+            public CleanupStatus cleanupStatus() {
+                return new CleanupStatus(true, false, 0.5, 2.0, 123L, 4, 2, List.of());
+            }
+
+            @Override
+            public void close() {
+                events.add("close");
+            }
+        });
+        runtime.initialize();
+        assertTrue(events.contains("initialize"));
+        assertTrue(PlatformRuntime.summary(runtime.settings()).contains("自动清理=true"));
+        assertTrue(PlatformRuntime.summary(runtime.settings()).contains("清理宽限期(天)=0.5"));
+        runtime.onPlayerJoin(PLAYER, "Steve");
+        assertTrue(events.contains("presence:" + PLAYER + ":Steve:true"));
+        runtime.onPlayerLogout(PLAYER, "Steve");
+        assertTrue(events.contains("presence:" + PLAYER + ":Steve:false"));
+        runtime.observeAuthorizations(PLAYER, "Steve", List.of(new AuthorizedModel(3L, "M")));
+        assertEquals(1, observed.size());
+        assertEquals(3L, observed.get(0).get(0).id());
+        assertTrue(runtime.requestCleanupRun().get(1, TimeUnit.SECONDS).success());
+        assertTrue(runtime.requestCleanupCancel("3").get(1, TimeUnit.SECONDS).message().contains("cancel-ok"));
+        assertTrue(events.contains("cancel:3"));
+        assertEquals(4, runtime.cleanupStatus().managedModels());
+        assertEquals(2.0, runtime.cleanupStatus().checkIntervalHours());
+
+        Files.writeString(path, remoteConfig("auto_cleanup_enabled = false\n"), java.nio.charset.StandardCharsets.UTF_8);
+        assertTrue(runtime.reload().success());
+        assertTrue(events.contains("reloaded"));
+        assertFalse(runtime.settings().autoCleanupEnabled());
+        runtime.close();
+        int stoppingIndex = events.indexOf("stopping");
+        int closeIndex = events.indexOf("close");
+        assertTrue(stoppingIndex >= 0 && closeIndex > stoppingIndex, "onServerStopping must run before handler.close");
+    }
 }

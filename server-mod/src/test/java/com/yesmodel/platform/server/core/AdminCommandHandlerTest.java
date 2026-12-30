@@ -235,7 +235,7 @@ class AdminCommandHandlerTest {
         Sender sender = new Sender(true);
         fixture.handler.status(sender);
         String before = sender.joined();
-        assertTrue(before.contains("ysm_platform_server 0.2.0"));
+        assertTrue(before.contains("ysm_platform_server 0.3.0"));
         assertTrue(before.contains("正版在线校验：通过"));
         assertTrue(before.contains("后端查询：已启用"));
         assertTrue(before.contains("API 地址：http://127.0.0.1:8765"));
@@ -326,6 +326,31 @@ class AdminCommandHandlerTest {
         CompletableFuture<SyncReport> nextRescan = CompletableFuture.completedFuture(
                 new SyncReport(true, 1, 1, 0, 1, 0, 0, 0, 0, false, "", List.of()));
         int rescanCalls;
+        int cleanupRunCalls;
+        final List<String> cancelSelectors = new ArrayList<>();
+        final List<List<AuthorizedModel>> observedAuthorizations = new ArrayList<>();
+        CompletableFuture<CleanupReport> nextCleanup = CompletableFuture.completedFuture(
+                new CleanupReport(true, 1, 1, 1, 0, 0, 0, true, "YSM 模型已刷新", List.of()));
+        CompletableFuture<CleanupReport> nextCancel = CompletableFuture.completedFuture(
+                new CleanupReport(true, 0, 0, 0, 0, 0, 0, false, "已取消模型 #3 的待清理状态", List.of()));
+        CleanupStatus cleanupStatus = new CleanupStatus(
+                true,
+                false,
+                3.0,
+                6.0,
+                1_700_000_000_000L,
+                2,
+                1,
+                List.of(new PendingCleanupEntry(
+                        3L,
+                        "待清理模型",
+                        "1.0",
+                        "ysm-platform/platform-3.ysm",
+                        "ysm-platform/platform-3.ysm",
+                        0,
+                        1_700_000_000_000L,
+                        1_700_000_001_500L,
+                        1_500L)));
         ModelSyncStatus status = new ModelSyncStatus(true, "2.6.5-forge+mc1.20.1", 2, 3, 1, false, 1, List.of("模型 #3 下载失败：模拟"));
 
         @Override
@@ -347,6 +372,28 @@ class AdminCommandHandlerTest {
         @Override
         public ModelSyncStatus statusSnapshot() {
             return status;
+        }
+
+        @Override
+        public CompletableFuture<CleanupReport> cleanupRun() {
+            cleanupRunCalls++;
+            return nextCleanup;
+        }
+
+        @Override
+        public CompletableFuture<CleanupReport> cleanupCancel(String modelSelector) {
+            cancelSelectors.add(modelSelector);
+            return nextCancel;
+        }
+
+        @Override
+        public CleanupStatus cleanupStatus() {
+            return cleanupStatus;
+        }
+
+        @Override
+        public void observeAuthorizations(UUID uuid, String playerName, List<AuthorizedModel> models) {
+            observedAuthorizations.add(models);
         }
 
         @Override
@@ -403,7 +450,7 @@ class AdminCommandHandlerTest {
         Sender statusSender = new Sender(true);
         fixture.handler.status(statusSender);
         String status = statusSender.joined();
-        assertTrue(status.contains("ysm_platform_server 0.2.0"));
+        assertTrue(status.contains("ysm_platform_server 0.3.0"));
         assertTrue(status.contains("auto_download_models=true"));
         assertTrue(status.contains("auto_auth_enabled=true"));
         assertTrue(status.contains("auto_reload_enabled=true"));
@@ -428,5 +475,102 @@ class AdminCommandHandlerTest {
         assertTrue(output.contains("模型重扫完成"));
         assertTrue(output.contains("removedFiles=1"));
         assertFalse(output.contains(SECRET));
+    }
+
+    @Test
+    void cleanupStatusRunAndCancelEnforcePermissionAndShowGraceReferencesWithoutKey() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        RecordingSyncHandler sync = new RecordingSyncHandler();
+        fixture.runtime.setModelSyncHandler(sync);
+
+        Sender denied = new Sender(false);
+        fixture.handler.cleanupStatus(denied);
+        fixture.handler.cleanupRun(denied);
+        fixture.handler.cleanupCancel(denied, "3");
+        assertEquals(3, denied.messages.size());
+        for (String line : denied.messages) {
+            assertTrue(line.contains("没有权限"));
+        }
+        assertEquals(0, sync.cleanupRunCalls);
+        assertTrue(sync.cancelSelectors.isEmpty());
+
+        Sender statusSender = new Sender(true);
+        fixture.handler.cleanupStatus(statusSender);
+        String status = statusSender.joined();
+        assertTrue(status.contains("自动清理状态：auto_cleanup_enabled=true"));
+        assertTrue(status.contains("keep_unreferenced_models=false"));
+        assertTrue(status.contains("cleanup_grace_days=3"));
+        assertTrue(status.contains("cleanup_check_interval_hours=6"));
+        assertTrue(status.contains("已知玩家=1"));
+        assertTrue(status.contains("待清理模型=1"));
+        assertTrue(status.contains("模型 #3 待清理模型"));
+        assertTrue(status.contains("ysmId=ysm-platform/platform-3.ysm"));
+        assertTrue(status.contains("路径=ysm-platform/platform-3.ysm"));
+        assertTrue(status.contains("已知引用=0"));
+        assertTrue(status.contains("剩余宽限期=2秒"));
+        assertTrue(status.contains("只追踪本服务器来过/查询过的玩家"));
+        assertFalse(status.contains(SECRET));
+
+        CompletableFuture<CleanupReport> pendingRun = new CompletableFuture<>();
+        sync.nextCleanup = pendingRun;
+        Sender runSender = new Sender(true);
+        fixture.handler.cleanupRun(runSender);
+        assertEquals(1, sync.cleanupRunCalls);
+        assertTrue(runSender.joined().contains("正在执行已到期平台管理模型清理"));
+        pendingRun.complete(new CleanupReport(true, 1, 2, 2, 2, 0, 0, true, "YSM 模型已刷新", List.of()));
+        String runOutput = runSender.joined();
+        assertTrue(runOutput.contains("模型清理完成"));
+        assertTrue(runOutput.contains("cleanedModels=2"));
+        assertTrue(runOutput.contains("removedFiles=2"));
+        assertTrue(runOutput.contains("removedGrants=2"));
+        assertTrue(runOutput.contains("reloadRequested=true"));
+        assertFalse(runOutput.contains(SECRET));
+
+        Sender cancelSender = new Sender(true);
+        fixture.handler.cleanupCancel(cancelSender, "ysm-platform/platform-3.ysm");
+        assertEquals(List.of("ysm-platform/platform-3.ysm"), sync.cancelSelectors);
+        assertTrue(cancelSender.joined().contains("正在取消模型 ysm-platform/platform-3.ysm"));
+        assertTrue(cancelSender.joined().contains("已取消模型 #3 的待清理状态"));
+        assertFalse(cancelSender.joined().contains(SECRET));
+
+        Sender blank = new Sender(true);
+        fixture.handler.cleanupCancel(blank, " ");
+        assertTrue(blank.joined().contains("用法"));
+        assertEquals(1, sync.cancelSelectors.size());
+    }
+
+    @Test
+    void cleanupStatusShowsEmptyQueueAndDisabledFlagAndFailureReportIsReadable() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        RecordingSyncHandler sync = new RecordingSyncHandler();
+        sync.cleanupStatus = new CleanupStatus(false, false, 3.0, 6.0, 1_700_000_000_000L, 0, 0, List.of());
+        sync.nextCleanup = CompletableFuture.completedFuture(new CleanupReport(
+                false, 1, 0, 0, 0, 1, 0, false, "自动清理已关闭（auto_cleanup_enabled=false），未删除任何模型", List.of()));
+        fixture.runtime.setModelSyncHandler(sync);
+        Sender status = new Sender(true);
+        fixture.handler.cleanupStatus(status);
+        assertTrue(status.joined().contains("auto_cleanup_enabled=false"));
+        assertTrue(status.joined().contains("当前没有待清理模型"));
+        Sender run = new Sender(true);
+        fixture.handler.cleanupRun(run);
+        String output = run.joined();
+        assertTrue(output.contains("模型清理未执行"));
+        assertTrue(output.contains("auto_cleanup_enabled=false"));
+        assertFalse(output.contains(SECRET));
+    }
+
+    @Test
+    void manualLookupSuccessRecordsKnownAuthorizationObservationForCleanupReferences() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        fixture.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        RecordingSyncHandler sync = new RecordingSyncHandler();
+        fixture.runtime.setModelSyncHandler(sync);
+        AuthorizedModel model = new AuthorizedModel(3L, "模型");
+        fixture.gateway().lookupHandler = uuid -> CompletableFuture.completedFuture(LookupResult.success(List.of(model), 1L));
+        Sender sender = new Sender(true);
+        fixture.handler.lookup(sender, "Steve");
+        assertTrue(sender.joined().contains("授权查询成功"));
+        assertEquals(1, sync.observedAuthorizations.size());
+        assertEquals(List.of(model), sync.observedAuthorizations.get(0));
     }
 }

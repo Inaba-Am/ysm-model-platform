@@ -100,10 +100,13 @@ public final class ModelSyncService implements ModelSyncHandler {
     private final AtomicBoolean initialized = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final ConcurrentHashMap<String, CompletableFuture<ProvisionResult>> inFlightDownloads = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, String> onlinePlayers = new ConcurrentHashMap<>();
     private final AtomicInteger activeSessions = new AtomicInteger(0);
     private final Set<CompletableFuture<SyncReport>> activePromises = ConcurrentHashMap.newKeySet();
+    private final Set<CompletableFuture<CleanupReport>> activeCleanupPromises = ConcurrentHashMap.newKeySet();
     private final Deque<String> recentErrors = new ArrayDeque<>();
     private final ReloadCoordinator reloadCoordinator = new ReloadCoordinator();
+    private long cleanupTimerGeneration;
 
     public ModelSyncService(
             ManifestStore manifestStore,
@@ -147,6 +150,19 @@ public final class ModelSyncService implements ModelSyncHandler {
         manifest = manifestStore.loadOrCreate(log);
         log.info("平台模型管理清单已加载：managedModels=" + manifest.modelCount() + " grants=" + manifest.totalGrants()
                 + " ysmAvailable=" + ysm.isAvailable() + " ysmVersion=" + ysm.version());
+        ServerSettings settings = currentSettings();
+        long now = clock.millis();
+        int marked = 0;
+        for (PlatformManifest.ManagedModel model : manifest.models()) {
+            if (manifest.markPendingIfEligible(model, now, settings.cleanupGraceMillis(), settings.keepUnreferencedModels())) {
+                marked++;
+                log.info(cleanupMarkedLog(model, now, settings));
+            }
+        }
+        if (marked > 0) {
+            saveManifestQuietly();
+        }
+        scheduleCleanupTimer(settings);
     }
 
     private ServerSettings currentSettings() {
@@ -184,14 +200,23 @@ public final class ModelSyncService implements ModelSyncHandler {
             initialize();
         }
         ServerSettings settings = currentSettings();
-        if (!ysm.isAvailable()) {
-            String message = "未检测到 YSM 模组（yes_steve_model 2.6.5），已跳过下载/授权/刷新";
+        if (settings.requireOnlineMode() && !host.isOnlineMode()) {
+            String message = "正版在线校验未通过（online-mode=false），已拒绝模型同步";
             recordError(message);
             session.promise.complete(SyncReport.failure(message));
             return;
         }
-        if (settings.requireOnlineMode() && !host.isOnlineMode()) {
-            String message = "正版在线校验未通过（online-mode=false），已拒绝模型同步";
+        PlatformManifest.ObservationResult observation =
+                recordObservedAuthorizationsOnServer(session.uuid, session.playerName, session.requested, settings);
+        for (PlatformManifest.ManagedModel canceled : observation.canceledPending()) {
+            session.report.message("模型 #" + canceled.platformId() + " 引用恢复，已取消待清理");
+        }
+        for (PlatformManifest.ManagedModel pending : observation.newlyPending()) {
+            session.report.message("模型 #" + pending.platformId() + " 引用数变为 0，已进入待清理（宽限期 "
+                    + formatNumber(settings.cleanupGraceDays()) + " 天）");
+        }
+        if (!ysm.isAvailable()) {
+            String message = "未检测到 YSM 模组（yes_steve_model 2.6.5），已跳过下载/授权/刷新";
             recordError(message);
             session.promise.complete(SyncReport.failure(message));
             return;
@@ -265,7 +290,7 @@ public final class ModelSyncService implements ModelSyncHandler {
             }
             if (isManagedFileValid(target, model, existing)) {
                 if (!existing.name().equals(model.name()) || !existing.version().equals(model.version())) {
-                    manifest.putModel(managedRecord(model, relative, ysmId));
+                    manifest.putModel(managedRecord(model, relative, ysmId, existing, existing.downloadedAtMillis()));
                     try {
                         manifestStore.save(manifest);
                     } catch (IOException ex) {
@@ -401,14 +426,23 @@ public final class ModelSyncService implements ModelSyncHandler {
                 promise.complete(ProvisionResult.failure("替换模型文件失败，已保留旧文件"));
                 return;
             }
-            manifest.putModel(managedRecord(model, relative, ysmId));
+            long downloadedAt = clock.millis();
+            manifest.putModel(managedRecord(model, relative, ysmId, existing, downloadedAt));
+            ServerSettings finishSettings = currentSettings();
+            PlatformManifest.ManagedModel stored = manifest.model(model.id());
+            if (stored != null
+                    && manifest.markPendingIfEligible(
+                            stored, downloadedAt, finishSettings.cleanupGraceMillis(), finishSettings.keepUnreferencedModels())) {
+                log.info(cleanupMarkedLog(stored, downloadedAt, finishSettings));
+            }
             try {
                 manifestStore.save(manifest);
             } catch (IOException ex) {
                 recordError("保存平台模型清单失败（" + ex.getClass().getSimpleName() + "）");
             }
             log.info("平台管理模型已就绪 modelId=" + model.id() + " version=" + safe(model.version(), 40)
-                    + " ysmId=" + ysmId + " bytes=" + size);
+                    + " ysmId=" + ysmId + " bytes=" + size + " downloadedAt="
+                    + Instant.ofEpochMilli(downloadedAt).toString());
             keepTemp = true; // moved away; temp no longer exists
             promise.complete(ProvisionResult.ready(true));
         } catch (IOException | RuntimeException ex) {
@@ -422,7 +456,15 @@ public final class ModelSyncService implements ModelSyncHandler {
         }
     }
 
-    private PlatformManifest.ManagedModel managedRecord(AuthorizedModel model, String relative, String ysmId) {
+    private PlatformManifest.ManagedModel managedRecord(
+            AuthorizedModel model,
+            String relative,
+            String ysmId,
+            PlatformManifest.ManagedModel existing,
+            long downloadedAtMillis) {
+        long downloadedAt = downloadedAtMillis > 0L
+                ? downloadedAtMillis
+                : (existing != null && existing.downloadedAtMillis() > 0L ? existing.downloadedAtMillis() : clock.millis());
         return new PlatformManifest.ManagedModel(
                 model.id(),
                 model.name(),
@@ -432,7 +474,8 @@ public final class ModelSyncService implements ModelSyncHandler {
                 model.sha256Hash().toLowerCase(Locale.ROOT),
                 relative,
                 ysmId,
-                Instant.ofEpochMilli(clock.millis()).toString());
+                Instant.ofEpochMilli(clock.millis()).toString(),
+                downloadedAt);
     }
 
     private void finishProvisioning(PlayerSyncSession session, Map<Long, ProvisionResult> outcomes) {
@@ -571,7 +614,6 @@ public final class ModelSyncService implements ModelSyncHandler {
 
     private void finalizeSync(
             PlayerSyncSession session, ServerSettings settings, boolean reloadAlreadyDone, boolean allowCleanup) {
-        boolean removedAny = allowCleanup ? cleanupUnreferenced(session.report, settings, session.desiredValid.keySet()) : false;
         manifest.removePlayerIfEmpty(session.uuid);
         try {
             manifestStore.save(manifest);
@@ -582,7 +624,7 @@ public final class ModelSyncService implements ModelSyncHandler {
         }
         boolean needReload = settings.autoReloadEnabled()
                 && !reloadAlreadyDone
-                && (removedAny || session.authChanged);
+                && session.authChanged;
         if (needReload) {
             session.report.reloadRequested();
             reloadCoordinator.request(outcome -> {
@@ -653,50 +695,6 @@ public final class ModelSyncService implements ModelSyncHandler {
                 false,
                 safeMessage,
                 List.of(safeMessage)));
-    }
-
-    /** Removes only manifest-owned files under auth/ysm-platform/ that no platform grant references (unless configured to keep). */
-    private boolean cleanupUnreferenced(SyncReport.Builder report, ServerSettings settings, Set<Long> protectedPlatformIds) {
-        if (settings.keepUnreferencedModels()) {
-            return false;
-        }
-        boolean removedAny = false;
-        for (PlatformManifest.ManagedModel model : new ArrayList<>(manifest.models())) {
-            if (protectedPlatformIds.contains(model.platformId())) {
-                continue;
-            }
-            if (manifest.isReferenced(model.ysmModelId())) {
-                continue;
-            }
-            if (!managedPathMatches(model.relativePath())) {
-                String msg = "平台清单路径非法，已跳过清理 modelId=" + model.platformId();
-                report.error(msg);
-                recordError(msg);
-                continue;
-            }
-            Path target = resolveManagedPath(model.relativePath());
-            if (target == null) {
-                String msg = "平台清单路径越界，已跳过清理 modelId=" + model.platformId();
-                report.error(msg);
-                recordError(msg);
-                continue;
-            }
-            if (Files.exists(target)) {
-                try {
-                    Files.delete(target);
-                    report.removedFile();
-                    removedAny = true;
-                    log.info("已清理无平台授权引用的管理模型文件 modelId=" + model.platformId() + " ysmId=" + model.ysmModelId());
-                } catch (IOException ex) {
-                    String msg = "清理平台管理模型文件失败 modelId=" + model.platformId() + "（" + ex.getClass().getSimpleName() + "）";
-                    report.error(msg);
-                    recordError(msg);
-                    continue;
-                }
-            }
-            manifest.removeModel(model.platformId());
-        }
-        return removedAny;
     }
 
     private boolean playerStillOnline(PlayerSyncSession session) {
@@ -905,18 +903,501 @@ public final class ModelSyncService implements ModelSyncHandler {
                 continue;
             }
             report.ready();
-            if (settings.keepUnreferencedModels() || manifest.isReferenced(managed.ysmModelId())) {
+            long now = clock.millis();
+            if (manifest.markPendingIfEligible(managed, now, settings.cleanupGraceMillis(), settings.keepUnreferencedModels())) {
+                manifestChanged = true;
+                report.message("模型 #" + managed.platformId() + " 引用数为 0，已进入待清理（宽限期 "
+                        + formatNumber(settings.cleanupGraceDays()) + " 天）");
+                log.info(cleanupMarkedLog(managed, now, settings));
+            }
+        }
+        if (manifestChanged) {
+            try {
+                manifestStore.save(manifest);
+            } catch (IOException ex) {
+                String msg = "保存平台模型清单失败（" + ex.getClass().getSimpleName() + "）";
+                report.error(msg);
+                recordError(msg);
+            }
+        }
+        SyncReport built = report.build();
+        log.info("rescan 完成 " + built.summary());
+        promise.complete(built);
+    }
+
+    @Override
+    public void observeAuthorizations(UUID uuid, String playerName, List<AuthorizedModel> models) {
+        if (closed.get() || uuid == null || playerName == null || !PLAYER_NAME.matcher(playerName).matches()) {
+            return;
+        }
+        List<AuthorizedModel> copy = models == null ? List.of() : List.copyOf(models);
+        try {
+            scheduler.runOnServerThread(() -> {
+                if (closed.get()) {
+                    return;
+                }
+                if (!initialized.get()) {
+                    initialize();
+                }
+                recordObservedAuthorizationsOnServer(uuid, playerName, copy, currentSettings());
+            });
+        } catch (RuntimeException ex) {
+            recordError("记录已知玩家授权引用调度失败（" + ex.getClass().getSimpleName() + "）");
+        }
+    }
+
+    private PlatformManifest.ObservationResult recordObservedAuthorizationsOnServer(
+            UUID uuid, String playerName, List<AuthorizedModel> models, ServerSettings settings) {
+        Set<Long> authorizedIds = new LinkedHashSet<>();
+        for (AuthorizedModel model : models) {
+            if (model != null && model.id() > 0) {
+                authorizedIds.add(model.id());
+            }
+        }
+        long now = clock.millis();
+        PlatformManifest.ObservationResult result = manifest.recordObservedAuthorizations(
+                uuid,
+                playerName,
+                authorizedIds,
+                now,
+                settings.cleanupGraceMillis(),
+                settings.keepUnreferencedModels());
+        saveManifestQuietly();
+        for (PlatformManifest.ManagedModel pending : result.newlyPending()) {
+            log.info(cleanupMarkedLog(pending, now, settings));
+        }
+        for (PlatformManifest.ManagedModel canceled : result.canceledPending()) {
+            log.info("平台管理模型引用恢复，已取消待清理 modelId=" + canceled.platformId()
+                    + " ysmId=" + canceled.ysmModelId() + " knownRefs=" + canceled.knownReferenceCount());
+        }
+        return result;
+    }
+
+    private void saveManifestQuietly() {
+        try {
+            manifestStore.save(manifest);
+        } catch (IOException ex) {
+            recordError("保存平台模型清单失败（" + ex.getClass().getSimpleName() + "）");
+        }
+    }
+
+    private String cleanupMarkedLog(PlatformManifest.ManagedModel model, long nowMillis, ServerSettings settings) {
+        return "平台管理模型进入待清理 state=pending_cleanup modelId=" + model.platformId()
+                + " ysmId=" + model.ysmModelId()
+                + " path=" + model.relativePath()
+                + " knownRefs=" + model.knownReferenceCount()
+                + " zeroReferencedAt=" + Instant.ofEpochMilli(nowMillis)
+                + " cleanupDueAt=" + Instant.ofEpochMilli(model.cleanupDueAtMillis())
+                + " graceDays=" + formatNumber(settings.cleanupGraceDays());
+    }
+
+    private static String formatNumber(double value) {
+        if (value == Math.rint(value) && !Double.isInfinite(value)) {
+            return String.valueOf((long) value);
+        }
+        return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
+    }
+
+    @Override
+    public void onPlayerPresence(UUID uuid, String playerName, boolean online) {
+        if (closed.get() || uuid == null) {
+            return;
+        }
+        String safeName = playerName == null ? "" : playerName;
+        try {
+            scheduler.runOnServerThread(() -> {
+                if (closed.get()) {
+                    return;
+                }
+                if (!initialized.get()) {
+                    initialize();
+                }
+                if (online) {
+                    onlinePlayers.put(uuid, safeName);
+                } else {
+                    onlinePlayers.remove(uuid);
+                }
+                ServerSettings settings = currentSettings();
+                if (settings.autoCleanupEnabled() && !settings.keepUnreferencedModels()) {
+                    runCleanupInternal(clock.millis(), false, false, null);
+                }
+            });
+        } catch (RuntimeException ex) {
+            recordError("更新在线玩家状态调度失败（" + ex.getClass().getSimpleName() + "）");
+        }
+    }
+
+    @Override
+    public void onConfigurationReloaded() {
+        if (closed.get()) {
+            return;
+        }
+        try {
+            scheduler.runOnServerThread(() -> {
+                if (closed.get()) {
+                    return;
+                }
+                ServerSettings settings = currentSettings();
+                boolean changed = reconcilePendingModels(settings);
+                if (changed) {
+                    saveManifestQuietly();
+                }
+                scheduleCleanupTimer(settings);
+            });
+        } catch (RuntimeException ex) {
+            recordError("重排清理定时器调度失败（" + ex.getClass().getSimpleName() + "）");
+        }
+    }
+
+    private boolean reconcilePendingModels(ServerSettings settings) {
+        long now = clock.millis();
+        boolean changed = false;
+        for (PlatformManifest.ManagedModel model : manifest.models()) {
+            if (manifest.markPendingIfEligible(model, now, settings.cleanupGraceMillis(), settings.keepUnreferencedModels())) {
+                changed = true;
+                log.info(cleanupMarkedLog(model, now, settings));
+            }
+        }
+        return changed;
+    }
+
+    private void scheduleCleanupTimer(ServerSettings settings) {
+        cleanupTimerGeneration++;
+        if (closed.get() || !settings.autoCleanupEnabled() || settings.keepUnreferencedModels()) {
+            return;
+        }
+        long generation = cleanupTimerGeneration;
+        try {
+            scheduler.runLaterOnServerThread(() -> onCleanupTimer(generation), settings.cleanupCheckIntervalMillis());
+        } catch (RuntimeException ex) {
+            recordError("调度自动清理定时检查失败（" + ex.getClass().getSimpleName() + "）");
+        }
+    }
+
+    private void onCleanupTimer(long generation) {
+        if (closed.get() || generation != cleanupTimerGeneration) {
+            return;
+        }
+        ServerSettings settings = currentSettings();
+        if (!settings.autoCleanupEnabled() || settings.keepUnreferencedModels()) {
+            return;
+        }
+        runCleanupInternal(clock.millis(), false, false, null);
+        scheduleCleanupTimer(currentSettings());
+    }
+
+    @Override
+    public void onServerStopping() {
+        if (closed.get()) {
+            return;
+        }
+        ServerSettings settings = currentSettings();
+        if (!settings.cleanupOnServerStop() || !settings.autoCleanupEnabled() || settings.keepUnreferencedModels()) {
+            return;
+        }
+        log.info("服务器停止时执行已到期平台管理模型清理（cleanup_on_server_stop=true）");
+        runCleanupInternal(clock.millis(), false, true, null);
+    }
+
+    @Override
+    public CleanupStatus cleanupStatus() {
+        ServerSettings settings = currentSettings();
+        long now = clock.millis();
+        List<PendingCleanupEntry> pending = new ArrayList<>();
+        for (PlatformManifest.ManagedModel model : manifest.models()) {
+            if (!model.isPendingCleanup()) {
                 continue;
             }
+            pending.add(new PendingCleanupEntry(
+                    model.platformId(),
+                    model.name(),
+                    model.version(),
+                    model.ysmModelId(),
+                    model.relativePath(),
+                    model.knownReferenceCount(),
+                    model.zeroReferencedAtMillis(),
+                    model.cleanupDueAtMillis(),
+                    Math.max(0L, model.cleanupDueAtMillis() - now)));
+        }
+        pending.sort(java.util.Comparator.comparingLong(PendingCleanupEntry::cleanupDueAtMillis)
+                .thenComparingLong(PendingCleanupEntry::platformId));
+        return new CleanupStatus(
+                settings.autoCleanupEnabled(),
+                settings.keepUnreferencedModels(),
+                settings.cleanupGraceDays(),
+                settings.cleanupCheckIntervalHours(),
+                now,
+                manifest.modelCount(),
+                manifest.knownPlayerCount(),
+                pending);
+    }
+
+    @Override
+    public CompletableFuture<CleanupReport> cleanupRun() {
+        CompletableFuture<CleanupReport> promise = new CompletableFuture<>();
+        if (closed.get()) {
+            promise.complete(CleanupReport.failure("模型同步服务已停用"));
+            return promise;
+        }
+        activeCleanupPromises.add(promise);
+        promise.whenComplete((report, error) -> activeCleanupPromises.remove(promise));
+        try {
+            scheduler.runOnServerThread(() -> {
+                if (closed.get()) {
+                    promise.complete(CleanupReport.failure("模型同步服务已停用"));
+                    return;
+                }
+                if (!initialized.get()) {
+                    initialize();
+                }
+                runCleanupInternal(clock.millis(), true, false, promise);
+            });
+        } catch (RuntimeException ex) {
+            promise.complete(CleanupReport.failure("清理任务调度失败（" + ex.getClass().getSimpleName() + "）"));
+        }
+        return promise;
+    }
+
+    @Override
+    public CompletableFuture<CleanupReport> cleanupCancel(String modelSelector) {
+        CompletableFuture<CleanupReport> promise = new CompletableFuture<>();
+        if (closed.get()) {
+            promise.complete(CleanupReport.failure("模型同步服务已停用"));
+            return promise;
+        }
+        activeCleanupPromises.add(promise);
+        promise.whenComplete((report, error) -> activeCleanupPromises.remove(promise));
+        try {
+            scheduler.runOnServerThread(() -> {
+                try {
+                    if (closed.get()) {
+                        promise.complete(CleanupReport.failure("模型同步服务已停用"));
+                        return;
+                    }
+                    if (!initialized.get()) {
+                        initialize();
+                    }
+                    PlatformManifest.ManagedModel model = findManagedModel(modelSelector);
+                    if (model == null) {
+                        promise.complete(CleanupReport.failure("未找到平台管理的模型：" + safe(modelSelector, 80)));
+                        return;
+                    }
+                    if (!model.isPendingCleanup()) {
+                        promise.complete(CleanupReport.failure("模型 #" + model.platformId()
+                                + " 当前不在待清理状态（state=" + model.cleanupState()
+                                + " knownRefs=" + model.knownReferenceCount() + "）"));
+                        return;
+                    }
+                    long now = clock.millis();
+                    manifest.cancelPendingCleanup(model.platformId(), now);
+                    saveManifestQuietly();
+                    log.info("已人工取消待清理 modelId=" + model.platformId() + " ysmId=" + model.ysmModelId()
+                            + " path=" + model.relativePath() + " knownRefs=" + model.knownReferenceCount());
+                    CleanupReport.Builder report = new CleanupReport.Builder();
+                    report.message("已取消模型 #" + model.platformId() + " 的待清理状态；在出现新的授权引用并再次归零前不会自动重新进入待清理");
+                    promise.complete(report.build(true));
+                } catch (RuntimeException ex) {
+                    promise.complete(CleanupReport.failure("取消待清理处理异常（" + ex.getClass().getSimpleName() + "）"));
+                }
+            });
+        } catch (RuntimeException ex) {
+            promise.complete(CleanupReport.failure("取消待清理任务调度失败（" + ex.getClass().getSimpleName() + "）"));
+        }
+        return promise;
+    }
+
+    private PlatformManifest.ManagedModel findManagedModel(String selector) {
+        if (selector == null || selector.isBlank()) {
+            return null;
+        }
+        String text = selector.trim();
+        if ((text.startsWith("\"") && text.endsWith("\"")) || (text.startsWith("'") && text.endsWith("'"))) {
+            if (text.length() >= 2) {
+                text = text.substring(1, text.length() - 1).trim();
+            }
+        }
+        if (text.matches("\\d{1,18}")) {
             try {
-                Files.deleteIfExists(target);
-                manifest.removeModel(managed.platformId());
+                PlatformManifest.ManagedModel model = manifest.model(Long.parseLong(text));
+                if (model != null) {
+                    return model;
+                }
+            } catch (NumberFormatException ignored) {
+                // fall through to other selector forms
+            }
+        }
+        for (PlatformManifest.ManagedModel model : manifest.models()) {
+            if (model.ysmModelId().equals(text)
+                    || model.relativePath().equals(text)
+                    || ("platform-" + model.platformId() + ".ysm").equals(text)) {
+                return model;
+            }
+        }
+        return null;
+    }
+
+    private void runCleanupInternal(
+            long nowMillis, boolean manual, boolean skipReload, CompletableFuture<CleanupReport> promise) {
+        CleanupReport.Builder report = new CleanupReport.Builder();
+        if (closed.get()) {
+            finishCleanup(report.build(false), promise);
+            return;
+        }
+        ServerSettings settings = currentSettings();
+        if (!settings.autoCleanupEnabled()) {
+            report.message("自动清理已关闭（auto_cleanup_enabled=false），未删除任何模型");
+            finishCleanup(report.build(false), promise);
+            return;
+        }
+        if (settings.keepUnreferencedModels()) {
+            report.message("keep_unreferenced_models=true，保留无引用平台管理模型，未自动删除");
+            finishCleanup(report.build(true), promise);
+            return;
+        }
+        List<PlatformManifest.ManagedModel> snapshot = new ArrayList<>(manifest.models());
+        int totalPending = 0;
+        List<PlatformManifest.ManagedModel> due = new ArrayList<>();
+        for (PlatformManifest.ManagedModel model : snapshot) {
+            if (!model.isPendingCleanup()) {
+                continue;
+            }
+            totalPending++;
+            if (model.cleanupDueAtMillis() <= nowMillis) {
+                due.add(model);
+            }
+        }
+        report.pendingChecked(totalPending);
+        if (due.isEmpty()) {
+            report.message("当前没有到期的待清理模型（待清理总数=" + totalPending + "）");
+            finishCleanup(report.build(true), promise);
+            return;
+        }
+        boolean manifestChanged = false;
+        boolean registryChanged = false;
+        for (PlatformManifest.ManagedModel candidate : due) {
+            if (closed.get()) {
+                break;
+            }
+            PlatformManifest.ManagedModel current = manifest.model(candidate.platformId());
+            if (current == null || !current.isPendingCleanup()) {
+                continue;
+            }
+            if (current.knownReferenceCount() > 0) {
+                // Safety re-confirmation: never delete while any known reference exists.
+                manifest.cancelPendingCleanup(current.platformId(), nowMillis);
                 manifestChanged = true;
-                report.removedFile();
-                log.info("rescan 已清理无平台授权引用的管理模型文件 modelId=" + managed.platformId());
-            } catch (IOException ex) {
-                String msg = "清理平台管理模型文件失败 modelId=" + managed.platformId() + "（" + ex.getClass().getSimpleName() + "）";
+                report.deferred();
+                report.message("模型 #" + current.platformId() + " 清理前仍有 " + current.knownReferenceCount()
+                        + " 个已知引用，已取消待清理，不删除");
+                log.warn("清理前确认发现模型仍有已知引用，已取消待清理 modelId=" + current.platformId()
+                        + " knownRefs=" + current.knownReferenceCount());
+                continue;
+            }
+            if (nowMillis < current.cleanupDueAtMillis()) {
+                report.deferred();
+                continue;
+            }
+            if (!managedPathMatches(current.relativePath())) {
+                String msg = "平台清单路径非法，已跳过清理 modelId=" + current.platformId();
                 report.error(msg);
+                recordError(msg);
+                continue;
+            }
+            Path target = resolveManagedPath(current.relativePath());
+            if (target == null) {
+                String msg = "平台清单路径越界，已跳过清理 modelId=" + current.platformId();
+                report.error(msg);
+                recordError(msg);
+                continue;
+            }
+            Map<UUID, PlatformManifest.PlayerGrant> grants = manifest.playerGrantEntries();
+            boolean waitingOfflineResidual = false;
+            boolean residualFailed = false;
+            for (Map.Entry<UUID, PlatformManifest.PlayerGrant> entry : grants.entrySet()) {
+                UUID grantUuid = entry.getKey();
+                PlatformManifest.PlayerGrant grant = entry.getValue();
+                if (!grant.modelIds().contains(current.ysmModelId())) {
+                    continue;
+                }
+                String playerName = grant.playerName();
+                OnlinePlayer hostOnline = playerName.isBlank() ? null : host.findOnlinePlayer(playerName);
+                boolean online = onlinePlayers.containsKey(grantUuid)
+                        && hostOnline != null
+                        && grantUuid.equals(hostOnline.uuid());
+                if (!online) {
+                    waitingOfflineResidual = true;
+                    report.deferred();
+                    report.message("模型 #" + current.platformId() + " 等待玩家 " + safe(playerName, 32)
+                            + " 上线后清理 YSM auth 残留，保留待清理");
+                    log.info("平台管理模型清理延后 modelId=" + current.platformId()
+                            + " ysmId=" + current.ysmModelId() + " path=" + current.relativePath()
+                            + " knownRefs=0 zeroReferencedAt=" + Instant.ofEpochMilli(current.zeroReferencedAtMillis())
+                            + " cleanupDueAt=" + Instant.ofEpochMilli(current.cleanupDueAtMillis())
+                            + " graceDays=" + formatNumber(settings.cleanupGraceDays())
+                            + " result=deferred_offline_residual_auth player=" + grantUuid);
+                    break;
+                }
+                if (!PLAYER_NAME.matcher(playerName).matches()) {
+                    String msg = "清理 YSM auth 残留失败 modelId=" + current.platformId()
+                            + "：玩家名无效，保留待清理";
+                    report.error(msg);
+                    recordError(msg);
+                    residualFailed = true;
+                    break;
+                }
+                String command = authCommand(playerName, "remove", current.ysmModelId());
+                AuthOutcome outcome = dispatchAuth(command);
+                if (outcome.success()) {
+                    grant.modelIds().remove(current.ysmModelId());
+                    manifest.removePlayerIfEmpty(grantUuid);
+                    manifestChanged = true;
+                    report.removedGrant();
+                    log.info("已清理平台管理模型的 YSM auth 残留 modelId=" + current.platformId()
+                            + " ysmId=" + current.ysmModelId() + " player=" + playerName
+                            + " command=remove result=success");
+                } else {
+                    String msg = "清理 YSM auth 残留失败 modelId=" + current.platformId()
+                            + " player=" + playerName + "（" + outcome.message() + "），保留待清理";
+                    report.error(msg);
+                    log.warn(msg);
+                    rememberError(msg);
+                    residualFailed = true;
+                    break;
+                }
+            }
+            if (waitingOfflineResidual || residualFailed) {
+                continue;
+            }
+            // Tracked references are zero and platform-managed auth residuals are cleared. Platform cannot observe
+            // owner-manual YSM grants or a player's current client-side selection; only manifest-managed state is touched.
+            try {
+                boolean deleted = Files.deleteIfExists(target);
+                if (deleted) {
+                    report.removedFile();
+                }
+                manifest.removeModel(current.platformId());
+                manifestChanged = true;
+                registryChanged = true;
+                report.cleanedModel();
+                log.info("平台管理模型自动清理成功 modelId=" + current.platformId()
+                        + " ysmId=" + current.ysmModelId()
+                        + " path=" + current.relativePath()
+                        + " knownRefs=0 zeroReferencedAt=" + Instant.ofEpochMilli(current.zeroReferencedAtMillis())
+                        + " cleanupDueAt=" + Instant.ofEpochMilli(current.cleanupDueAtMillis())
+                        + " graceDays=" + formatNumber(settings.cleanupGraceDays())
+                        + " fileExisted=" + deleted + " result=success");
+            } catch (IOException | RuntimeException ex) {
+                String msg = "删除平台管理模型文件失败 modelId=" + current.platformId()
+                        + " path=" + current.relativePath() + "（" + ex.getClass().getSimpleName()
+                        + "），保留待清理状态稍后重试";
+                report.error(msg);
+                log.warn("平台管理模型自动清理失败 modelId=" + current.platformId()
+                        + " ysmId=" + current.ysmModelId()
+                        + " path=" + current.relativePath()
+                        + " knownRefs=0 zeroReferencedAt=" + Instant.ofEpochMilli(current.zeroReferencedAtMillis())
+                        + " cleanupDueAt=" + Instant.ofEpochMilli(current.cleanupDueAtMillis())
+                        + " graceDays=" + formatNumber(settings.cleanupGraceDays())
+                        + " result=delete_failed error=" + ex.getClass().getSimpleName());
                 rememberError(msg);
             }
         }
@@ -929,8 +1410,7 @@ public final class ModelSyncService implements ModelSyncHandler {
                 recordError(msg);
             }
         }
-        boolean removedAny = report.removedFilesCount() > 0;
-        if (removedAny && settings.autoReloadEnabled() && ysm.isAvailable()) {
+        if (registryChanged && !skipReload && settings.autoReloadEnabled() && ysm.isAvailable()) {
             report.reloadRequested();
             reloadCoordinator.request(outcome -> {
                 if (outcome.success()) {
@@ -940,21 +1420,32 @@ public final class ModelSyncService implements ModelSyncHandler {
                     report.error(msg);
                     rememberError(msg);
                 }
-                SyncReport built = report.build();
-                log.info("rescan 完成 " + built.summary());
-                promise.complete(built);
+                finishCleanup(report.build(true), promise);
             });
             return;
         }
-        if (removedAny && !settings.autoReloadEnabled()) {
-            report.message("auto_reload_enabled=false：已删除文件但未执行 YSM 重载，需服主手动 /ysm model reload");
+        if (registryChanged && !settings.autoReloadEnabled()) {
+            report.message("auto_reload_enabled=false：已清理平台文件但未重载 YSM，需服主手动 /ysm model reload");
         }
-        if (removedAny && !ysm.isAvailable()) {
-            report.message("YSM 未加载，无法执行 /ysm model reload；文件删除将在 YSM 加载/重载后生效");
+        if (registryChanged && !ysm.isAvailable()) {
+            report.message("YSM 未加载，已清理平台文件；YSM 下次启动/重载时生效");
         }
-        SyncReport built = report.build();
-        log.info("rescan 完成 " + built.summary());
-        promise.complete(built);
+        if (registryChanged && skipReload) {
+            report.message("服务器停止时清理完成；YSM 将在下次启动扫描时移除模型");
+        }
+        finishCleanup(report.build(true), promise);
+    }
+
+    private void finishCleanup(CleanupReport report, CompletableFuture<CleanupReport> promise) {
+        if (promise != null) {
+            activeCleanupPromises.remove(promise);
+            promise.complete(report);
+        }
+        if (report.pendingChecked() > 0 || report.cleanedModels() > 0 || report.errors() > 0 || report.deferred() > 0) {
+            log.info("平台管理模型清理检查完成 " + report.summary());
+        } else {
+            log.debug("平台管理模型清理检查完成 " + report.summary());
+        }
     }
 
     @Override
@@ -1013,11 +1504,17 @@ public final class ModelSyncService implements ModelSyncHandler {
         if (!closed.compareAndSet(false, true)) {
             return;
         }
+        cleanupTimerGeneration++;
         reloadCoordinator.close();
         for (CompletableFuture<SyncReport> promise : new ArrayList<>(activePromises)) {
             promise.complete(SyncReport.failure("模型同步服务已停用（模组关闭或配置重载）"));
         }
         activePromises.clear();
+        for (CompletableFuture<CleanupReport> promise : new ArrayList<>(activeCleanupPromises)) {
+            promise.complete(CleanupReport.failure("模型同步服务已停用（模组关闭或配置重载）"));
+        }
+        activeCleanupPromises.clear();
+        onlinePlayers.clear();
         for (Map.Entry<String, CompletableFuture<ProvisionResult>> entry : inFlightDownloads.entrySet()) {
             entry.getValue().complete(ProvisionResult.failure("模型同步服务已停用"));
         }

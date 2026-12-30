@@ -50,9 +50,17 @@ def test_simulated_microsoft_login_binds_real_uuid_and_issues_bound_client_token
     assert user["minecraft_uuid_suffix"] == "aaaaaa"
     assert user["role"] == "player" and user["status"] == "active"
     assert user["display_name"] == "RealSteve"
+    # 接口返回与 /api/auth/login 相同结构的有效会话：token == access_token、bearer、7 天有效
+    assert body["token_type"] == "bearer"
+    assert body["expires_in"] == 7 * 86400
+    assert body["access_token"] and body["access_token"] == body["token"]
     jwt = body["access_token"]
+    # 返回的 JWT 是真实可用登录态：能访问 /api/auth/me、/api/profile，并可签发独立客户端令牌
     me = client.get("/api/auth/me", headers=bearer(jwt))
     assert me.status_code == 200 and me.json()["id"] == user["id"]
+    assert me.json()["minecraft_uuid"] == REAL_UUID_A and me.json()["minecraft_verified"] is True
+    profile = client.get("/api/profile", headers=bearer(jwt))
+    assert profile.status_code == 200 and profile.json()["id"] == user["id"]
 
     with app.state.session_factory() as db:
         row = db.get(User, user["id"])
@@ -382,13 +390,17 @@ def test_web_console_dev_binding_ui_and_production_hiding_contract(client):
         'id="dev-sim-login-form"',
         'id="dev-sim-uuid"',
         'id="dev-sim-name"',
-        'id="dev-sim-login-btn"',
+        'type="button" id="dev-sim-login-btn"',
         'id="oauth-dev-hint"',
         "仅本地测试",
         "仅本地 / 自动化测试",
         "仅 DEV_TEST_LOGIN_ENABLED=true",
+        '/admin/app.js?v=20261230',
+        '/admin/styles.css?v=20261230',
     ):
         assert marker in html, f"missing dev login markup: {marker}"
+    # 模拟登录按钮必须是 type="button"，点击不会触发浏览器原生表单提交 / 整页刷新
+    assert '<button type="submit" id="dev-sim-login-btn"' not in html
     # 过时的“阶段一仅包含后端、数据库、API 与 Web 后台”文案已改为通用说明
     assert "阶段一仅包含后端、数据库、API 与 Web 后台" not in html
     assert "模型授权 · 分发 · Forge 客户端同步" in html
@@ -404,9 +416,16 @@ def test_web_console_dev_binding_ui_and_production_hiding_contract(client):
         "/api/admin/dev-test-accounts",
         "renderDevTestAccountsPanel",
         "devTestAccountAdmin",
+        "devTestAccountsAvailable",
+        "devSimSubmitting",
         "save-dev-test-account",
         "开发测试账号绑定（仅本地测试）",
-        'state.devTestLoginEnabled === true && state.user && state.user.role === "admin"',
+        'state.devTestAccountsAvailable === true && state.user && state.user.role === "admin"',
+        'devSimBtn.addEventListener("click"',
+        'devSimForm.addEventListener("submit"',
+        "if (state.devSimSubmitting) return;",
+        'res.access_token || !res.user',
+        'event.preventDefault();',
     ):
         assert marker in js, f"missing dev binding JS marker: {marker}"
     # 开发模式下若 OAuth 已启用，Microsoft 登录按钮也同时显示；且不再被 dev 模式拦截
@@ -416,7 +435,9 @@ def test_web_console_dev_binding_ui_and_production_hiding_contract(client):
     assert "if (!state.microsoftEnabled) return;" in js
     # 开发测试区域与设置面板的渲染都依赖 DEV_TEST_LOGIN_ENABLED=true 的运行时开关
     assert '$("dev-login-area").classList.toggle("hidden", !dev);' in js
-    assert "state.devTestLoginEnabled === true && state.user && state.user.role === \"admin\"" in js
+    # 设置面板显示与否由后端开发测试账号接口是否可用决定（生产 403 → 完全不渲染）
+    assert "state.devTestAccountsAvailable = true;" in js
+    assert "state.devTestAccountsAvailable = false;" in js
 
     # OpenAPI 注册了新增的开发测试接口（生产行为由后端测试验证 403）
     paths = client.get("/openapi.json").json()["paths"]

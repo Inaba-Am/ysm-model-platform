@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#080d1a">
   <title>YES · 模型授权平台</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23f6b84b'/%3E%3Cpath d='M18 18l14 16 14-16M32 34v14' stroke='%23211505' stroke-width='6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/admin/styles.css">
+  <link rel="stylesheet" href="/admin/styles.css?v=20261230">
 </head>
 <body>
   <div class="bg-aurora" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span></div>
@@ -57,7 +57,7 @@
               <label for="dev-sim-name">Minecraft 正版玩家名</label>
               <input id="dev-sim-name" type="text" maxlength="16" placeholder="例如 Steve" autocomplete="off" spellcheck="false">
             </div>
-            <button type="submit" id="dev-sim-login-btn" class="btn btn-ghost btn-block">模拟微软验证登录</button>
+            <button type="button" id="dev-sim-login-btn" class="btn btn-ghost btn-block">模拟微软验证登录</button>
             <p class="oauth-note">仅 DEV_TEST_LOGIN_ENABLED=true 的本地 / 测试环境：按 UUID 查找或创建“已验证”账号并登录，不请求微软 / Minecraft 服务；生产环境不显示，接口也返回 403。</p>
           </form>
         </div>
@@ -446,6 +446,6 @@
     </div>
   </div>
 
-  <script src="/admin/app.js" defer></script>
+  <script src="/admin/app.js?v=20261230" defer></script>
 </body>
 </html>

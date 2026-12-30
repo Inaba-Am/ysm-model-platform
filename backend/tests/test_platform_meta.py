@@ -101,7 +101,8 @@ def test_admin_web_assets_are_served_without_external_dependencies(client):
     # 无任何外部脚本 / 样式资源（placeholder 文案不算）
     assert '<script src="http' not in html
     assert 'href="http' not in html
-    assert '<link rel="stylesheet" href="/admin/styles.css">' in html
+    assert '<link rel="stylesheet" href="/admin/styles.css?v=20261230">' in html
+    assert '<script src="/admin/app.js?v=20261230" defer></script>' in html
 
     js = client.get("/admin/app.js")
     assert js.status_code == 200

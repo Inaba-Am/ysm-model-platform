@@ -25,6 +25,8 @@
     devTestLoginEnabled: false,
     devTestAccounts: [],
     devTestAccountAdmin: [],
+    devTestAccountsAvailable: false,
+    devSimSubmitting: false,
     profile: null,
     clientTokens: [],
     newClientToken: null,
@@ -281,6 +283,8 @@
     state.clientTokens = [];
     state.newClientToken = null;
     state.devTestAccountAdmin = [];
+    state.devTestAccountsAvailable = false;
+    state.devSimSubmitting = false;
     state.settings = null;
     state.activeModel = null;
     state.activeAuths = [];
@@ -730,8 +734,10 @@
   }
 
   async function onDevSimulatedLoginSubmit(event) {
-    event.preventDefault();
+    // 由 #dev-sim-login-btn 的 click 或表单 submit（回车）调用；始终阻止原生表单提交，避免整页刷新丢失登录结果
+    if (event && typeof event.preventDefault === "function") event.preventDefault();
     if (!state.devTestLoginEnabled) return;
+    if (state.devSimSubmitting) return;
     const uuidInput = $("dev-sim-uuid");
     const nameInput = $("dev-sim-name");
     const uuid = uuidInput ? uuidInput.value.trim() : "";
@@ -742,6 +748,7 @@
       return;
     }
     const btn = $("dev-sim-login-btn");
+    state.devSimSubmitting = true;
     if (btn) setBusy(btn, true, "正在模拟登录…");
     try {
       const res = await api("/api/auth/dev-login/simulate-microsoft", {
@@ -749,12 +756,14 @@
         auth: false,
         body: { minecraft_uuid: uuid, minecraft_name: name },
       });
+      if (!res || !res.access_token || !res.user) throw new Error("模拟登录响应缺少令牌或用户信息");
       persistAuth(res.access_token, res.user);
       toast(`已使用模拟微软验证登录：${displayName(res.user)}`, "success");
       enterApp();
     } catch (err) {
-      if (!err.handled) setAuthNotice(err.message, "error");
+      if (!err.handled) setAuthNotice(err.message || "模拟微软验证登录失败", "error");
     } finally {
+      state.devSimSubmitting = false;
       if (btn) setBusy(btn, false);
     }
   }
@@ -2422,15 +2431,20 @@
     renderViewLoading("正在读取系统设置…");
     try {
       const settings = await api("/api/admin/settings");
-      if (state.devTestLoginEnabled === true && state.user && state.user.role === "admin") {
+      // 开发测试账号绑定面板是否可见由后端接口实际可用性决定：
+      // 仅 DEV_TEST_LOGIN_ENABLED=true 时该接口对管理员返回 200；生产模式后端返回 403 → 面板完全隐藏
+      if (state.user && state.user.role === "admin") {
         try {
           const rows = await api("/api/admin/dev-test-accounts");
           state.devTestAccountAdmin = Array.isArray(rows) ? rows : [];
+          state.devTestAccountsAvailable = true;
         } catch (_) {
           state.devTestAccountAdmin = [];
+          state.devTestAccountsAvailable = false;
         }
       } else {
         state.devTestAccountAdmin = [];
+        state.devTestAccountsAvailable = false;
       }
       if (state.view !== "settings") return;
       state.settings = settings;
@@ -2612,7 +2626,7 @@
         <div id="limits-form-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
         <div class="setting-actions"><button type="button" id="limits-save" class="btn btn-primary" data-action="save-limit-settings">保存上传限制与版本保留</button></div>
       </div>
-      ${(state.devTestLoginEnabled === true && state.user && state.user.role === "admin") ? renderDevTestAccountsPanel() : ""}
+      ${(state.devTestAccountsAvailable === true && state.user && state.user.role === "admin") ? renderDevTestAccountsPanel() : ""}
     </div>`;
     const toggle = $("setting-auto-approve");
     if (toggle) {
@@ -3291,6 +3305,21 @@
       const btn = event.target.closest("[data-dev-login]");
       if (btn) void onDevLoginClick(btn);
     });
+    // 模拟微软验证登录：按钮为 type="button"（点击不会原生提交表单），同时保底拦截表单 submit（回车 / 浏览器默认行为）
+    const devSimForm = $("dev-sim-login-form");
+    if (devSimForm) {
+      devSimForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void onDevSimulatedLoginSubmit(event);
+      });
+    }
+    const devSimBtn = $("dev-sim-login-btn");
+    if (devSimBtn) {
+      devSimBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        void onDevSimulatedLoginSubmit(event);
+      });
+    }
     $("logout-btn").addEventListener("click", () => {
       clearAuth();
       showAuth();
@@ -3345,9 +3374,6 @@
       if (event.target && event.target.id === "key-form") {
         event.preventDefault();
         void handleCreateKey();
-      } else if (event.target && event.target.id === "dev-sim-login-form") {
-        event.preventDefault();
-        void onDevSimulatedLoginSubmit(event);
       } else if (event.target && event.target.id === "market-search-form") {
         event.preventDefault();
         if (!state.market) state.market = { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" };

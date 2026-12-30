@@ -1872,7 +1872,7 @@
   async function loadAdminUsers() {
     renderViewLoading("正在加载用户列表…");
     try {
-      const users = await api("/api/admin/users");
+      const users = await api("/api/admin/users?include_deleted=true");
       if (state.view !== "users") return;
       state.adminUsers = users;
       renderAdminUsers();
@@ -1882,6 +1882,8 @@
   }
   function renderAdminUsers() {
     const users = state.adminUsers || [];
+    const liveUsers = users.filter((u) => !u.deleted_at && u.status !== "deleted");
+    const deletedUsers = users.filter((u) => u.deleted_at || u.status === "deleted");
     const verifyBadge = (u) => u.minecraft_verified
       ? (verifiedBadge(u.verified_badge) || '<span class="badge is-success"><span class="badge-dot"></span>已验证</span>')
       : '<span class="badge is-pending">未验证</span>';
@@ -1890,35 +1892,36 @@
         ? u.authorized_models.map((a) => `<div class="inline-auth"><span>${esc(a.model_name)} ${authorizationStatusBadge(a.status)}</span>${a.status === "pending_revoke" ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="admin-cancel-auth-revoke" data-auth-id="${esc(a.id)}">取消撤销</button>` : `<button type="button" class="btn btn-xs btn-ghost-danger" data-action="admin-revoke-auth" data-auth-id="${esc(a.id)}">取消授权</button>`}</div>`).join("")
         : '<span class="cell-sub">无</span>';
       const active = u.status === "active";
+      const isDeleted = Boolean(u.deleted_at) || u.status === "deleted";
       return `<tr>
         <td><div class="table-user">${avatarHtml(u, "avatar-sm")}<div><span class="cell-main">${esc(displayName(u))}</span><span class="cell-sub">@${esc(u.username)} · #${esc(u.id)} · ${esc(ROLE_LABELS[u.role] || u.role)}</span><span class="cell-sub">Minecraft 正版名：${esc(u.minecraft_name || "—（未验证）")}</span></div></div></td>
         <td><code class="mono-text">${esc(u.minecraft_uuid || "—")}</code></td>
         <td>${verifyBadge(u)}</td>
         <td>${authHtml}${u.model_count ? `<span class="cell-sub">名下模型 ${esc(u.model_count)} 个</span>` : ""}</td>
-        <td>${u.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : u.status === "disabled" ? '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>' : `<span class="badge">${esc(userStatusLabel(u.status))}</span>`}</td>
+        <td>${isDeleted ? '<span class="badge is-danger"><span class="badge-dot"></span>已软删除（可恢复）</span>' : u.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : u.status === "disabled" ? '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>' : `<span class="badge">${esc(userStatusLabel(u.status))}</span>`}</td>
         <td class="nowrap">${esc(fmtDate(u.created_at))}</td>
         <td><div class="table-actions">
-          <button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(u.id)}">修改</button>
+          ${isDeleted ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="restore-user" data-id="${esc(u.id)}">恢复账号</button>` : `<button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(u.id)}">修改</button>
           <button type="button" class="btn btn-xs ${active ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-user-status" data-id="${esc(u.id)}">${active ? "禁用" : "启用"}</button>
           ${state.devTestLoginEnabled ? `<button type="button" class="btn btn-xs btn-soft" data-action="reset-password" data-id="${esc(u.id)}">重置密码（开发）</button>` : ""}
-          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(u.id)}">软删除</button>
+          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(u.id)}">软删除</button>`}
         </div></td>
       </tr>`;
     }).join("") : `<tr><td colspan="7"><div class="empty-inline">暂无用户</div></td></tr>`;
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="stats-grid">
-        <div class="stat-card"><div class="stat-icon">${icon("user", 19)}</div><div class="stat-copy"><small>用户总数（未删除）</small><strong>${users.length}</strong></div></div>
-        <div class="stat-card"><div class="stat-icon is-teal">${icon("shield", 19)}</div><div class="stat-copy"><small>已验证正版 UUID</small><strong>${users.filter((u) => u.minecraft_verified).length}</strong></div></div>
-        <div class="stat-card"><div class="stat-icon is-rose">${icon("alert", 19)}</div><div class="stat-copy"><small>已禁用</small><strong>${users.filter((u) => u.status === "disabled").length}</strong></div></div>
+        <div class="stat-card"><div class="stat-icon">${icon("user", 19)}</div><div class="stat-copy"><small>未删除用户</small><strong>${liveUsers.length}</strong></div></div>
+        <div class="stat-card"><div class="stat-icon is-teal">${icon("shield", 19)}</div><div class="stat-copy"><small>已验证正版 UUID（未删除）</small><strong>${liveUsers.filter((u) => u.minecraft_verified).length}</strong></div></div>
+        <div class="stat-card"><div class="stat-icon is-rose">${icon("alert", 19)}</div><div class="stat-copy"><small>已禁用 / 已软删除</small><strong>${liveUsers.filter((u) => u.status === "disabled").length} / ${deletedUsers.length}</strong></div></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 display_name、minecraft_name 与 UUID 验证状态，取消授权、修改显示名、禁用或软删除账号</p></div>
+        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 display_name、minecraft_name 与 UUID 验证状态，取消授权、修改显示名、禁用或软删除账号；已软删除账号也在此列出，可由管理员恢复（软删除不再占用 UUID）</p></div>
         <div class="table-wrap"><table class="data-table">
           <thead><tr><th>用户</th><th>Minecraft UUID</th><th>正版验证</th><th>已授权模型</th><th>状态</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
       </div>
-      <div class="info-strip">${icon("info", 16)}<span>「不能删除最后一个管理员」：禁用 / 降级 / 软删除最后一个管理员会被拒绝；删除作者前必须先转移或下架其全部未处理模型。</span></div>
+      <div class="info-strip">${icon("info", 16)}<span>「不能删除最后一个管理员」：禁用 / 降级 / 软删除最后一个管理员会被拒绝；删除作者前必须先转移或下架其全部未处理模型。已软删除账号保留审计墓碑但不再占用 Minecraft UUID；可点「恢复账号」恢复为 active（若 UUID / 显示名已被其他未删除账号占用，UUID 冲突会拒绝并提示，显示名会自动加后缀）。</span></div>
     </div>`;
   }
   function findAdminAuthorization(authId) {
@@ -2021,6 +2024,19 @@
       await reloadAdminUserView();
     } catch (err) {
       if (!err.handled) toast(err.message, "error", 6000);
+      setBusy(btn, false);
+    }
+  }
+  async function handleRestoreUser(id, btn) {
+    const user = findKnownUser(id);
+    if (!user) return;
+    setBusy(btn, true, "恢复中…");
+    try {
+      const restored = await api(`/api/admin/users/${id}/restore`, { method: "POST" });
+      toast(`账号 @${user.username} 已恢复（状态 ${userStatusLabel(restored.status)}）`, "success", 5000);
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "恢复账号失败", "error", 6000);
       setBusy(btn, false);
     }
   }
@@ -2971,6 +2987,7 @@
     else if (action === "edit-user") openEditUserModal(id);
     else if (action === "toggle-user-status") await handleToggleUserStatus(id, btn);
     else if (action === "delete-user") await handleDeleteUser(id, btn);
+    else if (action === "restore-user") await handleRestoreUser(id, btn);
     else if (action === "reset-password") await handleResetPassword(id, btn);
     else if (action === "approve-author") await handleApproveAuthor(id, btn);
     else if (action === "reject-author") await handleRejectAuthor(id, btn);

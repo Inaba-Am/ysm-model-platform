@@ -38,6 +38,7 @@ from ..services.oauth_config import (
 )
 from ..services.secret_box import SecretBoxError, decrypt_secret
 from ..services.notifications import backfill_user_notifications
+from ..services.accounts import release_legacy_uuid_claims
 from ..services.profiles import unique_display_name
 from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
@@ -198,9 +199,12 @@ def _provision_oauth_user(
         select(User).where(
             User.minecraft_uuid == identity.minecraft_uuid,
             User.minecraft_verified_at.is_not(None),
+            User.deleted_at.is_(None),
         )
     )
     if existing is not None:
+        # 新约束下 UUID 只能由一个未删除账号持有；历史上同 UUID 的未验证手填账号释放占用。
+        release_legacy_uuid_claims(db, identity.minecraft_uuid)
         previous_name = existing.minecraft_name
         existing.minecraft_name = identity.minecraft_name
         # display_name 默认跟随 minecraft_name；用户自定义过的展示昵称不被 OAuth 覆盖
@@ -242,6 +246,8 @@ def _provision_oauth_user(
         account_status = "pending"
     username = _unique_username(db, identity.minecraft_name, identity.minecraft_uuid)
     display_name = unique_display_name(db, identity.minecraft_name, suffix=identity.minecraft_uuid)
+    # 旧约束只限制已验证账号；新建已验证账号前让历史未验证同 UUID 账号释放占用（不删除、不升级）。
+    release_legacy_uuid_claims(db, identity.minecraft_uuid)
     user = User(
         username=username,
         password_hash=_oauth_unusable_password(),
@@ -269,6 +275,7 @@ def _provision_oauth_user(
             select(User).where(
                 User.minecraft_uuid == identity.minecraft_uuid,
                 User.minecraft_verified_at.is_not(None),
+                User.deleted_at.is_(None),
             )
         )
         if raced is not None:

@@ -35,6 +35,7 @@ from ..services.test_accounts import (
     resolve_test_account,
     seed_test_accounts,
 )
+from ..services.accounts import release_legacy_uuid_claims
 from ..utils import normalize_minecraft_uuid
 
 logger = logging.getLogger(__name__)
@@ -141,7 +142,11 @@ def dev_simulate_microsoft_login(
     mc_name = _clean_mc_name(payload.minecraft_name)
 
     existing = db.scalar(
-        select(User).where(User.minecraft_uuid == mc_uuid, User.minecraft_verified_at.is_not(None))
+        select(User).where(
+            User.minecraft_uuid == mc_uuid,
+            User.minecraft_verified_at.is_not(None),
+            User.deleted_at.is_(None),
+        )
     )
     if existing is not None:
         if existing.deleted_at is not None or existing.status == "deleted":
@@ -160,6 +165,7 @@ def dev_simulate_microsoft_login(
                 detail={"code": "author_pending", "message": "账号待管理员审批，通过后才能登录"},
             )
         previous_name = existing.minecraft_name
+        release_legacy_uuid_claims(db, mc_uuid)
         existing.minecraft_name = mc_name
         if not existing.display_name or existing.display_name in (previous_name, existing.username):
             existing.display_name = unique_display_name(
@@ -172,6 +178,8 @@ def dev_simulate_microsoft_login(
     else:
         username = _unique_username(db, mc_name, mc_uuid)
         display_name = unique_display_name(db, mc_name, suffix=mc_uuid)
+        # 新约束只对未删除记录唯一：让历史未验证同 UUID 账号释放占用，再创建新的已验证账号。
+        release_legacy_uuid_claims(db, mc_uuid)
         user = User(
             username=username,
             password_hash=_unusable_password(),
@@ -191,7 +199,9 @@ def dev_simulate_microsoft_login(
             db.rollback()
             raced = db.scalar(
                 select(User).where(
-                    User.minecraft_uuid == mc_uuid, User.minecraft_verified_at.is_not(None)
+                    User.minecraft_uuid == mc_uuid,
+                    User.minecraft_verified_at.is_not(None),
+                    User.deleted_at.is_(None),
                 )
             )
             if raced is None:
@@ -277,7 +287,7 @@ def update_dev_test_account(
         conflict = db.scalar(
             select(User).where(
                 User.minecraft_uuid == mc_uuid,
-                User.minecraft_verified_at.is_not(None),
+                User.deleted_at.is_(None),
                 User.id != user.id,
             )
         )

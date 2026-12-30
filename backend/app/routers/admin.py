@@ -104,6 +104,7 @@ from ..services.storage_migration import (
     count_upload_models,
     migrate_storage,
 )
+from ..services.accounts import AccountRestoreError, restore_soft_deleted_user
 from .models import _to_model_out as _base_model_out
 from ..utils import clean_display_name
 
@@ -537,6 +538,26 @@ def soft_delete_user(
     db.commit()
     logger.info("admin soft deleted user user_id=%s operator_id=%s", user.id, admin.id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/users/{user_id}/restore", response_model=AdminUserOut)
+def restore_user(user_id: int, db: DbSession, admin: AdminUser) -> AdminUserOut:
+    """恢复被软删除的账号（幂等；非破坏性操作，无需删除确认）。"""
+
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在")
+    was_deleted = user.deleted_at is not None or user.status == "deleted"
+    try:
+        restored = restore_soft_deleted_user(db, user)
+    except AccountRestoreError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    if was_deleted:
+        logger.info("admin restored user user_id=%s operator_id=%s", user.id, admin.id)
+    return _admin_user_out(db, restored)
 
 
 @router.get("/users/{user_id}/authorizations")

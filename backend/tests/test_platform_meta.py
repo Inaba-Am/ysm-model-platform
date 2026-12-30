@@ -68,6 +68,7 @@ def test_health_openapi_and_required_contract_operations(client):
         "/api/admin/storage/migrate": {"post"},
         "/api/admin/users": {"get"},
         "/api/admin/users/{user_id}/approve": {"post"},
+        "/api/admin/users/{user_id}/restore": {"post"},
         "/api/admin/api-keys": {"get", "post"},
     }
     for path, methods in required.items():
@@ -302,12 +303,25 @@ def test_init_database_upgrades_legacy_phase1_sqlite_without_losing_data(workdir
         columns = {col["name"] for col in inspector.get_columns("users")}
         assert {"minecraft_name", "minecraft_verified_at"} <= columns
         indexes = {idx["name"]: idx for idx in inspector.get_indexes("users")}
-        assert "uq_users_verified_minecraft_uuid" in indexes and indexes["uq_users_verified_minecraft_uuid"]["unique"]
+        assert "uq_users_verified_minecraft_uuid" not in indexes
+        assert "uq_users_minecraft_uuid_active" in indexes and indexes["uq_users_minecraft_uuid_active"]["unique"]
         with engine.begin() as conn:
-            rows = conn.execute(text("SELECT username, minecraft_verified_at, minecraft_name FROM users ORDER BY id")).all()
+            index_sql = conn.execute(
+                text("SELECT sql FROM sqlite_master WHERE type='index' AND name='uq_users_minecraft_uuid_active'")
+            ).scalar_one()
+            assert "WHERE deleted_at IS NULL" in index_sql
+            rows = conn.execute(
+                text("SELECT username, minecraft_uuid, minecraft_verified_at, minecraft_name FROM users ORDER BY id")
+            ).all()
         assert [r.username for r in rows] == ["legacy_admin", "legacy_a", "legacy_b"]
         assert all(r.minecraft_verified_at is None and r.minecraft_name is None for r in rows)
+        # 两条未验证历史记录仍保留账号，但只允许较早的 legacy_a 持有 UUID；legacy_b 释放占用。
+        assert rows[0].minecraft_uuid is None
+        assert rows[1].minecraft_uuid == "123e4567-e89b-12d3-a456-426614174000"
+        assert rows[2].minecraft_uuid is None
         # 迁移可重复执行
         init_database(engine)
+        with engine.begin() as conn:
+            assert conn.execute(text("SELECT COUNT(*) FROM users")).scalar_one() == 3
     finally:
         engine.dispose()

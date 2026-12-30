@@ -165,6 +165,7 @@
   - `PATCH /api/admin/users/{id}` `{role?,status?:active|disabled,minecraft_name?}`：修改角色 / 状态 / 玩家名；不能禁用 / 降级最后一个 active 管理员（409 `detail.code=last_admin`）；可处理作者审批（status active）；
   - `POST /api/admin/users/{id}/reset-password` `{new_password?}`：缺省生成一次临时强密码（`ResetPasswordOut{user_id,username,temporary_password}`，响应 `Cache-Control: no-store`，不写日志）；新密码 8..72 UTF-8 字节；旧密码立即失效；
   - `DELETE /api/admin/users/{id}`：**软删除**（`deleted_at=now,status=deleted`，行保留）；不能删除最后一个管理员（409 `last_admin`）；作者仍有 `active/pending_delete` 模型时 409 `author_has_models`（要求先转移或下架）；被删账号登录 / 令牌立即拒绝；
+  - `POST /api/admin/users/{id}/restore`（管理员 JWT，无需删除确认，非破坏性、幂等）：恢复被软删除账号 → `deleted_at=NULL`、`status=active`，保留原用户名 / 角色 / UUID / 验证时间 / 授权 / 通知 / 已签发且仍为 active 的客户端令牌；返回 `AdminUserOut`。若该 UUID 已被另一个未删除账号占用 → 409 `detail.code=minecraft_uuid_conflict` 且不修改；若显示名已被另一个未删除账号占用 → 自动追加后缀保证唯一；不存在 → 404；未删除账号再次调用原样返回。
   - `GET /api/admin/users/{id}/authorizations`：该用户（按 `user_id` 或已验证 UUID）全部授权历史（含状态 / 缓冲时间）；
   - 兼容原有 `POST .../approve`、`POST .../reject`（拒绝待审批作者仍删除该 pending 行）。
 - 模型：
@@ -234,7 +235,7 @@
 
 | 表 | 字段与约束 |
 | --- | --- |
-| `users` | `id, username(unique), password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, role, status, created_at, deleted_at, display_name, bio`；状态可为 `active/pending/disabled/deleted`；部分唯一索引 `uq_users_verified_minecraft_uuid(minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL`、`uq_users_display_name_active(display_name) WHERE deleted_at IS NULL`；`display_name` 非空，`bio` 可空 |
+| `users` | `id, username(unique), password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, role, status, created_at, deleted_at, display_name, bio`；状态可为 `active/pending/disabled/deleted`；部分唯一索引 **`uq_users_minecraft_uuid_active(minecraft_uuid) WHERE deleted_at IS NULL`**（2026-12-30 修复：仅未软删除记录占用 UUID；旧 `uq_users_verified_minecraft_uuid` 已由迁移移除）、`uq_users_display_name_active(display_name) WHERE deleted_at IS NULL`；`display_name` 非空，`bio` 可空。`minecraft_uuid` 列本身无全局 UNIQUE 约束（普通索引 `ix_users_minecraft_uuid` 保留用于查询） |
 | `models` | `id, author_id(FK users RESTRICT), name, source_type(url/upload), download_url, local_path, sha256_hash, file_size, created_at, updated_at, description, version, is_public, cover_image_path, status, delete_after, deleted_at, purge_after, purged_at, deleted_by_id, delete_reason`；`status`：`active/taken_down/pending_delete/deleted/purged`；`local_path` 为相对 `storage_root` 的 `models/<32hex>.ysm`，封面为 `covers/<uuid>.<ext>`；旧版 `local_path` 裸文件名迁移前兼容 |
 | `authorizations` | `id, model_id(FK CASCADE), player_uuid, user_id(FK SET NULL), source(manual_uuid/self_claim), created_at, status(active/pending_revoke/revoked), revoke_after, revoked_at, purge_after, purged_at, revoked_by_id`；唯一 `(model_id,player_uuid)`；`player_uuid` 不要求对应 users 行；撤销 / 清理保留墓碑行 |
 | `system_settings` | `key(PK), value`；默认键：`auto_approve_authors, microsoft_oauth_enabled, microsoft_client_id, microsoft_tenant_id, microsoft_redirect_uri, microsoft_client_secret_encrypted, storage_root`；增量键（管理员保存后出现）：`max_model_upload_bytes, max_cover_upload_bytes, model_version_retention_mode, model_version_retention_count, model_version_retention_days` |
@@ -264,7 +265,7 @@
 - 公开市场：`.market-search-form` 搜索输入 / 排序下拉 / 搜索按钮统一深色 .field 风格（46px 高、12px 圆角、边框 / 背景 / 14px 左右内边距 / 14px 字体 / 占位符颜色一致，标签同顶、底部对齐），`.market-search-hint` 独立一行且 14px 间距不与输入框重叠，窄屏换行；卡片显示 `display_name` 与 `正版验证 verified_badge`；详情显示作者 display_name / 正版验证标识 / 作者 bio，不展示 SHA-256 / 下载地址（授权后从我的授权获取）。
 - 消息通知：未读 / 已读列表、标为已读、全部已读、刷新；卡片 / 列表点击可查看详情。
 - 作者管理：待审批申请通过 / 拒绝；全部作者表含 display_name、@username、minecraft_name、UUID、正版验证徽标、状态、已上传模型数量、修改（显示名 / 角色 / 状态；minecraft_name 只读）、禁用 / 启用、删除（软删除，受未处理模型保护）。
-- 用户管理：display_name、@username、minecraft_name、UUID、正版验证徽标、已授权模型列表（逐条取消授权 / 取消撤销缓冲）、禁用 / 启用、修改（显示名 / 角色 / 状态；UUID / minecraft_name 只读）、软删除；重置密码仅 `DEV_TEST_LOGIN_ENABLED=true` 本地开发模式显示，生产不提供。
+- 用户管理：display_name、@username、minecraft_name、UUID、正版验证徽标、已授权模型列表（逐条取消授权 / 取消撤销缓冲）、禁用 / 启用、修改（显示名 / 角色 / 状态；UUID / minecraft_name 只读）、软删除；**2026-12-30 修复**：页面加载 `/api/admin/users?include_deleted=true`，已软删除账号也列出（状态“已软删除（可恢复）”，仅显示「恢复账号」按钮），恢复后回到默认用户列表；重置密码仅 `DEV_TEST_LOGIN_ENABLED=true` 本地开发模式显示，生产不提供。
 - 删除 / 撤销队列：待执行模型删除、待执行授权撤销（可取消）、等待清理的已删除模型 / 已撤销授权、历史、手动“立即执行到期清理”。
 - 管理员通知记录：时间、接收用户 / UUID、类型、标题与内容、已读 / 未读。
 - 系统设置：保留作者审批、Microsoft OAuth 配置组、存储设置；新增“上传限制与版本保留”组（模型最大 MB、封面最大 MB、保留策略 count/days、旧版本数量、旧版本天数，保存后立即生效）。
@@ -404,3 +405,26 @@
 - **外部命令模板**：默认 `[]` 不执行任何命令；仅服主显式配置时，在**新成功查询**（非缓存命中）且该玩家模型数 ≥ 1，主线程投递结果后为每个模板 `Server#dispatchCommand(Server#getConsoleSender(), rendered)`；`renderTemplate` 只替换 `{player}`（在线玩家名）与 `{uuid}`（规范 UUID），不提供模型名 / Key 占位符；模板校验拒绝控制字符 / `§` / 超长 / 非 `{player}` `{uuid}` 占位符 / 多余 `}`，去前导 `/`；模板内容不写日志；缓存命中不重复执行；插件不预设任何 `/ysm` 指令。`online-mode=false` 无命令注册。
 - **自有客户端 payload / YSM 协议**：**未实现**。`server-plugin` 无 `sendPluginMessage`、无 `Messenger` / 频道注册；`client-mod/` 无改动（仍 `/api/client/*` 客户端令牌流程、UUID 校验、下载校验替换提示全部保留）。调研记录见 `STAGE3_RESEARCH.md` 第 3 节：Paper API 与 Forge 47.3.0 `NetworkRegistry` / `SimpleChannel` / `minecraft:register` / `NetworkHooks.onCustomPayload` / `IndexedMessageCodec` 源码层面存在可行路径，但无真实图形 Forge 客户端端到端验证，按需求降级为仅查询 / 通知；后续可选扩展须接受 `ACCEPTVANILLA`、版本化简单消息、不携带令牌、不绕过客户端 UUID 校验、不执行 `/ysm`、不广播。
 - **自动化验证（本轮）**：后端全量 **128 passed**（原 125 + 新 3）；客户端 `mc_gradle build` **BUILD SUCCESSFUL**，JUnit **51 passed + 1 skipped**（未改客户端）；`server-plugin` `mc_gradle build` **BUILD SUCCESSFUL**，JUnit **42 passed**（`PluginSettingsTest` 7、`LookupServiceTest` 14、`YsmPlatformCommandTest` 11、`JoinCoordinatorTest` 10）；真实 Paper 1.20.1 build 196 + Java 17.0.8 临时冒烟：默认空配置状态 / reload / lookup 离线玩家、真实临时后端 API Key 探测 HTTP 200（88 ms）、后端停止降级状态且服务器保持正常、`online-mode=false` 停用提示、Paper 日志不含 API Key 明文。**未验证 / 待人工验收**：真实正版玩家图形客户端进服聊天栏提示、真实 Forge + YSM 客户端联动（本阶段无 payload）、Spigot 1.20.1 实机、代理转发场景。非开发者手动验收步骤见 `README.md` 第 21.4 节与 `server-plugin/README.md` 第 7 节。
+
+## 16. 账号 UUID 部分唯一索引修复 + 软删除账号恢复（2026-12-30 修复）
+
+- **问题根因**：`users.minecraft_uuid` 原约束为部分唯一索引 `uq_users_verified_minecraft_uuid(minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL`，只按“已验证”过滤而未排除软删除墓碑行；已软删除的已验证账号仍占用 UUID，导致同一正版 UUID 无法重新注册；且 `dev-test-accounts` 绑定冲突检查查询“已验证且 `id != 当前`”未过滤 `deleted_at`，会把已删除账号 `ambiel_f6bf60` 报成占用者。检查当前 SQLite `PRAGMA index_list(users)` / 建表 SQL：`minecraft_uuid` 列本身并无全局 `UNIQUE` 约束（全局唯一的是 `username`），实际阻塞的是上述旧部分唯一索引；`init_database()` 迁移现已移除它。
+- **新约束（SQLite 与 PostgreSQL 同一部分唯一索引）**：
+  ```sql
+  CREATE UNIQUE INDEX uq_users_minecraft_uuid_active
+  ON users (minecraft_uuid)
+  WHERE deleted_at IS NULL;
+  ```
+  - ORM `User.__table_args__` 同步改为 `uq_users_minecraft_uuid_active`（`unique=True`，`sqlite_where=postgresql_where="deleted_at IS NULL"`）；旧索引名不再创建、迁移时 `DROP INDEX IF EXISTS uq_users_verified_minecraft_uuid`。
+  - 软删除墓碑行（`deleted_at IS NOT NULL`）保留历史 UUID 与 `minecraft_verified_at` 供审计 / 恢复，但不参与唯一约束；多个已删除墓碑可保留同一 UUID。未删除账号（不论是否已验证）共享同一非空 UUID 仍被数据库拒绝。
+- **幂等迁移（`init_database()`，应用启动 / `scripts/migrate_phase2.py` 自动执行）**：
+  1. 删除旧索引 `uq_users_verified_minecraft_uuid`；
+  2. 处理旧约束下可能存在的历史活跃重复：仅对 `minecraft_uuid IS NOT NULL AND deleted_at IS NULL` 按 UUID 分组，优先保留“已验证 > `status=active` > id 较小”的一个账号；其余未删除重复账号仅清空 `minecraft_uuid`（若它是异常重复的已验证行同时清空 `minecraft_verified_at` 使其回到未验证），**不删除任何账号 / 密码 / 模型 / 授权 / 通知**；
+  3. `CREATE UNIQUE INDEX IF NOT EXISTS uq_users_minecraft_uuid_active ON users (minecraft_uuid) WHERE deleted_at IS NULL`；可重复执行。
+- **注册 / 绑定逻辑配合新约束**：
+  - 真实 Microsoft OAuth `_provision_oauth_user` 与本地测试模拟登录 `dev-login/simulate-microsoft` 查找“已验证账号”时增加 `deleted_at IS NULL`：软删除墓碑不再被当作可登录账号拦截，重新验证可创建新的已验证账号（旧墓碑保留 deleted）；OAuth 并发 `IntegrityError` 回退查询同样只找未删除账号。
+  - 新约束下同一未删除 UUID 只能有一个持有者：新建已验证账号前 `release_legacy_uuid_claims()` 让历史上同 UUID 的**未验证且未删除**手填账号释放 `minecraft_uuid`（不删除、不升级为已验证、保留用户名 / 密码 / 原密码登录），新验证账号独占 UUID；`dev-test-accounts` 绑定冲突查询改为“其他 `deleted_at IS NULL` 且 UUID 相同”（活跃账号仍 409 `minecraft_uuid_conflict`，已删除账号不再误报占用）。
+- **管理员恢复接口**：`POST /api/admin/users/{user_id}/restore`（管理员 JWT `AdminUser`；非破坏性无需删除确认；幂等）。实现 `services/accounts.py:restore_soft_deleted_user()`：清除 `deleted_at`、`status=active`，保留原用户名 / 角色 / UUID / 验证时间 / 授权 / 通知 / 客户端令牌；若同 UUID 已被另一未删除账号占用 → 409 `detail.code=minecraft_uuid_conflict`（不修改）；显示名被其他未删除账号占用 → 自动追加后缀；不存在 → 404；已未删除 → 原样返回；操作写 `admin restored user` 日志（不记录密码 / 密钥）。
+- **管理后台「用户管理」**：`app.js` 请求 `/api/admin/users?include_deleted=true`，表格同时展示未删除账号与已软删除墓碑（徽标“已软删除（可恢复）”）；已软删除行只显示「恢复账号」按钮（`data-action="restore-user"` → `handleRestoreUser` → POST restore），恢复后重新加载回到默认列表；统计区分未删除用户 / 已验证未删除 / 已禁用与已软删除数；其他账号的修改 / 禁用 / 软删除 / 重置密码操作保持原样。作者审批页仍只查未删除作者。
+- **本机实际数据修复**：先使用 SQLite backup API 将 `backend/data/yes.db` 备份到被忽略的 `backend/.test_runs/yes.db.pre-uuid-fix-*.bak`；对实际库执行 `init_database()`（旧索引已删除、新索引 `uq_users_minecraft_uuid_active ... WHERE deleted_at IS NULL` 已创建），再通过 `restore_soft_deleted_user()` 恢复被误删的已验证账号：`id=8 / username=ambiel_f6bf60 / display_name=Ambiel / role=player / status=active / deleted_at=NULL / minecraft_uuid=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`；其 `active` 客户端令牌与 `active` 授权仍关联保留。更早的未验证旧墓碑 `id=5 / username=ambiel` 保持 `deleted`（同 UUID 仅作墓碑，不再占用唯一位）。`backend/data/yes.db` 与备份均被 `.gitignore` 忽略，不提交。
+- **自动化验证（本轮）**：新增 `backend/tests/test_uuid_soft_delete_restore.py` 9 项 + `test_microsoft_oauth.py` 新增 1 项 + 更新 `test_platform_meta.py` 迁移 / OpenAPI 断言 + `test_microsoft_oauth.py` 旧账号释放 UUID 断言。覆盖：全新库部分唯一索引 / 未删除重复被 DB 拒绝 / 删除后同 UUID 可新建；旧索引存在 + 已删除已验证墓碑迁移后旧索引消失、新索引生效、新活跃账号可同 UUID；软删除后 dev 模拟登录重新注册得到新账号且旧墓碑保留；真实 OAuth Mock 同一 profile 软删除后重新注册创建新账号；历史未验证同 UUID 账号在模拟登录 / OAuth 创建时释放 UUID 且仍可原密码登录；dev 绑定忽略已删除账号但活跃占用仍 409；管理员恢复后账号 active、原 JWT 与旧客户端令牌恢复可用、默认列表重现、幂等、非管理员 403 / 未登录 401 / 不存在 404；UUID 已被新活跃账号占用恢复 409 且不修改；显示名冲突自动加后缀；用户管理前端加载 include_deleted 与恢复按钮契约。后端全量 **138 passed, 46 warnings**（原阶段三 128 + 新 10）。`node --check backend/app/static/app.js` 通过。

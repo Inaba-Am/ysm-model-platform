@@ -32,6 +32,7 @@ from support import (
     PASSWORD,
     PLAYER1_UUID,
     bearer,
+    confirmation,
     login,
     login_token,
     upload_model,
@@ -602,6 +603,42 @@ def test_returning_verified_account_is_reused_and_name_updated_without_duplicate
         assert db.scalar(select(func.count()).select_from(User)) == 2  # 管理员 + 一个 OAuth 账号
 
 
+def test_soft_deleted_oauth_account_releases_uuid_for_reregistration(app, client, add_user, ms):
+    headers = _admin_headers(client, add_user)
+    _configure(client, headers)
+    _, _, _, state = _start(client)
+    assert _callback(client, state).headers["location"] == "/admin/?oauth=success"
+    first = client.post("/api/auth/microsoft/exchange")
+    assert first.status_code == 200, first.text
+    first_user = first.json()["user"]
+    first_id = first_user["id"]
+
+    deleted = client.request(
+        "DELETE",
+        f"/api/admin/users/{first_id}",
+        headers=headers,
+        json=confirmation(first_user["username"]),
+    )
+    assert deleted.status_code == 204, deleted.text
+
+    # 软删除墓碑不再占用 UUID：同一正版账号再次 OAuth 登录应创建新的已验证账号
+    _, _, _, state = _start(client)
+    assert _callback(client, state).headers["location"] == "/admin/?oauth=success"
+    second = client.post("/api/auth/microsoft/exchange")
+    assert second.status_code == 200, second.text
+    second_user = second.json()["user"]
+    assert second_user["id"] != first_id
+    assert second_user["minecraft_uuid"] == PROFILE_UUID
+    assert second_user["minecraft_verified"] is True and second_user["status"] == "active"
+    with app.state.session_factory() as db:
+        old_row = db.get(User, first_id)
+        new_row = db.get(User, second_user["id"])
+        assert old_row is not None and old_row.status == "deleted" and old_row.deleted_at is not None
+        assert old_row.minecraft_uuid == PROFILE_UUID
+        assert new_row is not None and new_row.status == "active" and new_row.deleted_at is None
+        assert new_row.minecraft_uuid == PROFILE_UUID and new_row.minecraft_verified_at is not None
+
+
 def test_username_collision_does_not_take_over_legacy_account(app, client, add_user, ms):
     headers = _admin_headers(client, add_user)
     # 历史本地账号：用户名与即将登录的 Minecraft 玩家名冲突，UUID 也相同，但未验证
@@ -618,6 +655,8 @@ def test_username_collision_does_not_take_over_legacy_account(app, client, add_u
     with app.state.session_factory() as db:
         legacy = db.get(User, legacy_id)
         assert legacy is not None and legacy.minecraft_verified_at is None and legacy.password_hash.startswith("$2")
+        # 新约束只允许未删除账号中一个持有该 UUID：历史未验证账号释放 UUID，由新验证账号独占。
+        assert legacy.minecraft_uuid is None
         assert db.scalar(select(func.count()).select_from(User)) == 3
     # 历史账号仍可用原密码登录控制台，但未验证身份不能当玩家使用授权
     legacy_token = login_token(client, "steveartisan")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from collections import defaultdict
 
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
@@ -165,10 +166,46 @@ def init_database(engine: Engine) -> None:
 
     if engine.dialect.name in {"sqlite", "postgresql"}:
         with engine.begin() as conn:
+            # 旧约束只对已验证账号唯一（且包含已软删除的墓碑行）；移除它，
+            # 改为仅约束未软删除账号的 UUID 部分唯一索引。
+            conn.execute(text("DROP INDEX IF EXISTS uq_users_verified_minecraft_uuid"))
+            # 旧约束允许未验证手填账号与已验证账号 / 其他未验证账号共用 UUID。
+            # 创建新唯一索引前消歧：优先保留已验证、其次 active、再按 id 较小者；其余账号释放 UUID，不删除账号。
+            active_uuid_rows = conn.execute(
+                text(
+                    "SELECT id, minecraft_uuid, minecraft_verified_at, status FROM users "
+                    "WHERE minecraft_uuid IS NOT NULL AND deleted_at IS NULL ORDER BY id"
+                )
+            ).all()
+            by_uuid: dict[str, list] = defaultdict(list)
+            for row in active_uuid_rows:
+                by_uuid[row.minecraft_uuid].append(row)
+            for _uuid_value, group in by_uuid.items():
+                if len(group) <= 1:
+                    continue
+                keeper = sorted(
+                    group,
+                    key=lambda row: (
+                        0 if row.minecraft_verified_at is not None else 1,
+                        0 if row.status == "active" else 1,
+                        row.id,
+                    ),
+                )[0]
+                for row in group:
+                    if row.id == keeper.id:
+                        continue
+                    conn.execute(
+                        text(
+                            "UPDATE users SET minecraft_uuid = NULL, "
+                            "minecraft_verified_at = CASE WHEN minecraft_verified_at IS NOT NULL "
+                            "THEN NULL ELSE minecraft_verified_at END WHERE id = :id"
+                        ),
+                        {"id": row.id},
+                    )
             conn.execute(
                 text(
-                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_verified_minecraft_uuid "
-                    "ON users (minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL"
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uq_users_minecraft_uuid_active "
+                    "ON users (minecraft_uuid) WHERE deleted_at IS NULL"
                 )
             )
             # 旧表上的新增列不会由 create_all 自动补索引，显式幂等创建

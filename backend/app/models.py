@@ -38,13 +38,14 @@ DEFAULT_MODEL_VERSION = "未标注"
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (
-        # 只有通过微软 OAuth 验证的账号才参与唯一约束；历史手填 UUID 的账号 verified_at 为空，不冲突
+        # UUID 唯一约束只对未软删除的账号生效：软删除账号保留墓碑行与历史 UUID，但不占用 UUID。
+        # 历史未验证手填 UUID 账号在 OAuth 验证接管或迁移时会释放 UUID（见 services/accounts.py）。
         Index(
-            "uq_users_verified_minecraft_uuid",
+            "uq_users_minecraft_uuid_active",
             "minecraft_uuid",
             unique=True,
-            sqlite_where=text("minecraft_verified_at IS NOT NULL"),
-            postgresql_where=text("minecraft_verified_at IS NOT NULL"),
+            sqlite_where=text("deleted_at IS NULL"),
+            postgresql_where=text("deleted_at IS NULL"),
         ),
         Index(
             "uq_users_display_name_active",

@@ -653,8 +653,8 @@ def test_edgeone_requirements_pin_boto3_botocore_and_bundle_docs_runtime_fallbac
     includes = edgeone["cloudFunctions"]["python"]["includeFiles"]
     assert "cloud-functions/vendor/**" in includes
     vendor_root = REPO_ROOT / "cloud-functions" / "vendor"
-    botocore_docs = vendor_root / "botocore_extra" / "docs"
-    boto3_docs = vendor_root / "boto3_extra" / "docs"
+    botocore_docs = vendor_root / "botocore_extra" / "runtime_docs"
+    boto3_docs = vendor_root / "boto3_extra" / "runtime_docs"
     for relative in (
         "__init__.py",
         "docstring.py",
@@ -671,6 +671,43 @@ def test_edgeone_requirements_pin_boto3_botocore_and_bundle_docs_runtime_fallbac
     assert not (botocore_docs / "translator.py").exists()
     assert (vendor_root / "botocore_extra" / "README.txt").is_file()
     assert (vendor_root / "boto3_extra" / "README.txt").is_file()
+    # EdgeOne 构建器可能裁剪名为 docs 的目录：vendor 中不得出现 docs 目录，入口运行时会临时物化
+    assert not [p for p in vendor_root.rglob("docs") if p.is_dir()]
     entry = (REPO_ROOT / "cloud-functions" / "[[default]].py").read_text(encoding="utf-8")
     assert "_ensure_optional_dependency_docs()" in entry
     assert '("botocore", "botocore_extra"), ("boto3", "boto3_extra")' in entry
+    assert "[edgeone-bootstrap]" in entry and "vendor_found=" in entry and "injected=" in entry
+
+
+def test_backend_app_imports_without_boto3_or_botocore_for_lazy_r2_loading():
+    # 方向 B：模块顶层不再导入 boto3/botocore；即使运行环境完全缺少这两个依赖，Web 入口也能加载
+    script = (
+        "import sys\n"
+        "class BlockBoto:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        if fullname.split('.')[0] in ('boto3', 'botocore'):\n"
+        "            raise ModuleNotFoundError(f'No module named {fullname!r}')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, BlockBoto())\n"
+        "import backend.app.main as m\n"
+        "assert 'boto3' not in sys.modules and 'botocore' not in sys.modules\n"
+        "assert '/api/health' in set(m.app.openapi()['paths'])\n"
+        "assert '/admin' in {getattr(r, 'path', '') for r in m.app.routes}\n"
+        "print('LAZY_BOTO_OK')\n"
+    )
+    probe = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stdout + "\n" + probe.stderr
+    assert "LAZY_BOTO_OK" in probe.stdout
+    storage_source = (REPO_ROOT / "backend" / "app" / "services" / "object_storage.py").read_text(encoding="utf-8")
+    top_lines = storage_source.splitlines()[:60]
+    assert not any(line.strip().startswith(("import boto3", "from botocore")) for line in top_lines)
+    mirror_source = (REPO_ROOT / "cloud-functions" / "backend" / "app" / "services" / "object_storage.py").read_text(
+        encoding="utf-8"
+    )
+    assert mirror_source == storage_source

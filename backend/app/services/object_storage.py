@@ -17,9 +17,6 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import BinaryIO, Iterator
 
-import boto3
-from botocore.config import Config
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response, StreamingResponse
 from sqlalchemy.orm import Session
@@ -58,6 +55,33 @@ logger = logging.getLogger(__name__)
 _YSM_HEADER_LIMIT = 256 * 1024
 _STAGE_MEMORY_LIMIT = 1024 * 1024
 _STREAM_CHUNK_SIZE = 64 * 1024
+
+
+def _load_boto3_and_config():
+    """懒加载 boto3/botocore（仅在真正访问 R2 时导入）。
+
+    这样即使 EdgeOne 依赖产物异常缺少 botocore.docs，Web 入口 / api/health / admin
+    仍可正常加载；R2 调用时再明确抛出可读的 StorageError。
+    """
+
+    try:
+        import boto3
+        from botocore.config import Config
+    except ImportError as exc:
+        raise StorageError(
+            "对象存储依赖 boto3/botocore 运行时模块缺失，请检查 EdgeOne 函数包依赖与 docs 兜底"
+        ) from exc
+    return boto3, Config
+
+
+def _boto_error_types():
+    try:
+        from botocore.exceptions import BotoCoreError, ClientError
+    except ImportError as exc:
+        raise StorageError(
+            "对象存储依赖 boto3/botocore 运行时模块缺失，请检查 EdgeOne 函数包依赖与 docs 兜底"
+        ) from exc
+    return BotoCoreError, ClientError
 
 
 class StorageBackend(ABC):
@@ -212,6 +236,7 @@ class R2ObjectStorage(StorageBackend):
     @property
     def client(self):
         if self._client is None:
+            boto3, Config = _load_boto3_and_config()
             self._client = boto3.client(
                 "s3",
                 endpoint_url=self.settings.r2_endpoint.strip(),
@@ -267,6 +292,7 @@ class R2ObjectStorage(StorageBackend):
             raise
 
     async def _put_stream(self, spool: BinaryIO, key: str, content_type: str) -> None:
+        BotoCoreError, ClientError = _boto_error_types()
         try:
             await asyncio.to_thread(
                 self.client.upload_fileobj,
@@ -333,6 +359,7 @@ class R2ObjectStorage(StorageBackend):
         key = _r2_key(relative_path)
         if key is None:
             return False
+        BotoCoreError, ClientError = _boto_error_types()
         try:
             self.client.head_object(Bucket=self.bucket, Key=key)
             return True
@@ -351,6 +378,7 @@ class R2ObjectStorage(StorageBackend):
             if relative_path:
                 logger.warning("R2 拒绝删除非平台管理 key=%r", relative_path)
             return
+        BotoCoreError, ClientError = _boto_error_types()
         try:
             self.client.delete_object(Bucket=self.bucket, Key=key)
         except (BotoCoreError, ClientError, OSError) as exc:
@@ -360,6 +388,7 @@ class R2ObjectStorage(StorageBackend):
         key = _r2_key(relative_path)
         if key is None:
             return None
+        BotoCoreError, ClientError = _boto_error_types()
         ttl = self.presign_ttl_seconds if expires_in is None else max(30, min(3600, int(expires_in)))
         try:
             return self.client.generate_presigned_url(
@@ -402,6 +431,7 @@ class R2ObjectStorage(StorageBackend):
         key = _r2_key(relative_path)
         if key is None:
             return None
+        BotoCoreError, ClientError = _boto_error_types()
         try:
             obj = self.client.get_object(Bucket=self.bucket, Key=key)
         except ClientError as exc:

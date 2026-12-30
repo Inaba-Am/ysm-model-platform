@@ -36,3 +36,7 @@ secrets/
 api_keys*.json
 api_keys*.txt
 client_secret*
+# 临时 Token / 凭据文件
+*.token
+.token*
+token.tmp

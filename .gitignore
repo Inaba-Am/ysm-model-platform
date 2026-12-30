@@ -53,6 +53,10 @@ secrets/
 api_keys*.json
 api_keys*.txt
 client_secret*
+# 临时 Token / 凭据文件（不要提交任何 GitHub / 云服务临时令牌）
+*.token
+.token*
+token.tmp
 
 # --- 阶段三 Forge 服务端模组：Gradle 构建产物与本地运行目录 ---
 server-mod/build/

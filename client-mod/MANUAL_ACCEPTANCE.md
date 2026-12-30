@@ -7,12 +7,12 @@
 
 ## 1. 准备：启动后端与网页
 
-1. 打开资源管理器，进入项目目录：
-   `C:\Users\Ambiel\Documents\deepseek-harness\default-workspace`
+1. 打开资源管理器，进入项目目录（仓库根目录）：
+   `<项目根目录>`
 2. 双击 **`start-backend.cmd`**，保持弹出的黑色窗口不要关闭。
 3. 等待几秒后，浏览器打开：<http://127.0.0.1:8000/admin/>。
-   - 本地 `backend/.env` 已设置 `DEV_TEST_LOGIN_ENABLED=true`，所以登录页只显示三个测试按钮：**TestAdmin / TestAuthor / TestUser**。
-   - 这是本地测试模式；测试账号与固定密码只能在本机用，不要把这个后端暴露到公网。
+    - 仅在本地临时设置 `DEV_TEST_LOGIN_ENABLED=true` 时登录页才显示三个测试按钮：**TestAdmin / TestAuthor / TestUser**；当前默认与本地 `backend/.env` 已设为 `false`，登录页只显示 Microsoft 登录。
+    - 这是本地测试模式；测试账号与固定密码只能在本机用，不要把这个后端暴露到公网，正式验收请使用真实 Microsoft OAuth。
 4. 本阶段修订新增了 `client_tokens` 表：后端启动时会自动建表（幂等），你不需要手动迁移，也不会动已有账号 / 模型 / 授权数据。
 5. 若 8000 端口被占用或打不开网页，先关掉占用程序或查看黑色窗口里的报错；后端必须一直运行到验收结束。
 
@@ -44,7 +44,7 @@
    - 第三方整合包 / 启动器：打开该实例的**版本隔离目录**（里面有 `mods`、`config`、`logs` 的那个文件夹）。
 2. 进入 `mods` 文件夹（没有就新建），放入：
    - `ysm-2.6.5-forge+mc1.20.1-release.jar`（YSM）
-   - 本项目产物：`C:\Users\Ambiel\Documents\deepseek-harness\default-workspace\client-mod\build\libs\ysm-client-0.2.0.jar`
+    - 本项目产物：`client-mod\build\libs\ysm-client-0.2.0.jar`
 3. 用 `forge-1.20.1-47.3.0` 配置启动游戏到主菜单，确认没有崩溃，然后退出。
    此时游戏目录会生成：
    - `config\ysm_platform_client-client.toml`（本模组配置）
@@ -55,7 +55,7 @@
 
 ## 3. 启动真实正版客户端并读取你的正版 UUID / 玩家名
 
-> 本地 `.env` 的 `DEV_TEST_LOGIN_ENABLED=true` 下支持把测试 / 模拟账号绑定到**你真实 1.20.1 正版客户端的 UUID**，
+> 仅在本地临时设置 `DEV_TEST_LOGIN_ENABLED=true` 时支持把测试 / 模拟账号绑定到**你真实 1.20.1 正版客户端的 UUID**，
 > 这样不需要等 Mojang API 审批，也不需要把启动器离线 UUID 改成 TestUser 的测试 UUID。
 > 生产环境（`DEV_TEST_LOGIN_ENABLED=false`）这些开发测试入口全部不可见、接口返回 403。
 

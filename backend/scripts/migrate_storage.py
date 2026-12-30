@@ -11,7 +11,7 @@
 
 用法（在 backend 目录，读取 backend/.env 与环境变量）：
     .venv\\Scripts\\python.exe scripts\\migrate_storage.py
-    .venv\\Scripts\\python.exe scripts\\migrate_storage.py --target D:\\YESData\\storage
+    .venv\\Scripts\\python.exe scripts\\migrate_storage.py --target <绝对目标存储目录>
 """
 
 from __future__ import annotations

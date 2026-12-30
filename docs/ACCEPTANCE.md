@@ -21,7 +21,7 @@ cd backend
 ## 2. 启停与健康检查
 
 ```powershell
-cd C:\Users\Ambiel\Documents\deepseek-harness\default-workspace
+cd <项目根目录>
 .\start-backend.cmd
 ```
 

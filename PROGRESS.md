@@ -481,14 +481,14 @@ $env:PYTHONDONTWRITEBYTECODE='1'
 最简单：根目录双击 `start-backend.cmd`，或 PowerShell：
 
 ```powershell
-cd C:\Users\Ambiel\Documents\deepseek-harness\default-workspace
+cd <项目根目录>
 .\start-backend.cmd
 ```
 
 等价手动命令：
 
 ```powershell
-cd C:\Users\Ambiel\Documents\deepseek-harness\default-workspace\backend
+cd <项目根目录>\backend
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 

@@ -1,5 +1,7 @@
 # YsmPlatformBridge — Paper/Spigot 1.20.1 服务端桥接插件（阶段三）
 
+> **⚠️ 已废弃 / 路线取消（2026-12-30 路线纠正）**：本目录为上一轮已提交的 Paper/Spigot 插件历史快照（`server-plugin/` 0.3.0，提交 `fd7b309`）。阶段三已改为 **Forge 1.20.1 服务端模组 / 兼容层（先调研）**，本插件**不再继续开发、不再构建 / 发布 / 使用、不再维护**；以下安装 / 配置 / 验收说明仅作历史存档。最新调研见根目录 `STAGE3_RESEARCH.md`，最新路线见 `README.md` 第 23 节与 `SPEC.md` 第 17 节。本轮只加废弃标记，未修改本目录源码。
+
 面向 **正版在线独立服务器（`online-mode=true`）** 的最小服务端插件：
 玩家进服时用服务端可信 UUID 异步调用平台后端 `GET /api/users/lookup/{uuid}?include=version`（`X-API-Key`），
 缓存结果，并只在聊天栏向玩家本人提示其已授权模型；提供 OP 命令 `lookup / reload / status`。

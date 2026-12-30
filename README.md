@@ -888,3 +888,64 @@ cd backend
 - 更新 `backend/tests/test_phase2_client_contract.py`：断言 `SyncMessages` 中三条完成提示 / 失败文案的精确措辞与“只生成聊天栏提示文本、不执行任何命令”说明；断言 `client-mod/src/main` 不含 `performCommand / sendCommand / runCommand( / ClientCommandHandler / executeCommand / autoReload / auto_reload / AUTO_RELOAD`；断言 `ClientConfig` 无 `reload` 配置项；断言 `ClientSyncService` 使用 `SyncMessages.build(` 且说明“不执行任何 /ysm 指令”。
 - **测试结果**：后端全量 **125 passed**；客户端 JUnit **51 passed + 1 skipped**（原 44 项 + `SyncMessagesTest` 7 项；真实后端端到端默认跳过，单独执行仍 1 passed）；`mc_gradle build` **BUILD SUCCESSFUL**；`node --check backend/app/static/app.js` 通过；产物 `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf 后，0.2.0）。
 - 文档同步：`SPEC.md` 第 13 节、`PROGRESS.md` 顶部、`client-mod/README.md`（顶部摘要、§5.6 提示、§5.6 末尾不执行说明）、`client-mod/MANUAL_ACCEPTANCE.md`（下载完成 / 更新 / 清理提示与“下载完成后按提示自行重载 / 切换”的验收步骤）。
+
+## 19. 阶段二最终收尾与文档确认（2026-12-30，不开始阶段三）
+
+### 19.1 阶段二边界（已确认）
+
+- **交付范围**：仅后端 / Web 客户端令牌与开发模式本地联调支持 + `client-mod/`（Minecraft 1.20.1 / Forge 47.3.0，Java 17，modId `ysm_platform_client`，版本 `0.2.0`）仅客户端基础模组。
+- **明确没有（代码中不存在，契约测试锁定）**：
+  - 无广播、无联机同步、无网络频道 / payload 分发；
+  - 无 YSM 协议实现，不引用 / 不调用任何 YSM 类、不读写 YSM 配置，只向 YSM 会扫描的模型目录写入标准 `.ysm` 文件；
+  - **无 `/ysm auth`、无自动执行任何 `/ysm` 指令**（包括 `/ysm model reload`）、**不自动重载 YSM、不自动切换模型**；`ClientConfig` 无 `auto_reload` / `autoReload` 配置项；提示里的 `执行 /ysm model reload` 仅为给玩家的操作建议文字；
+  - 无 `server-plugin`、无 `ysm-adapter`（没有 Spigot / Paper 插件、没有服务端模组）。
+- **客户端只负责**：独立客户端令牌 + `X-Minecraft-UUID` 鉴权 → 受控下载到 `.tmp/*.part` → 大小 / SHA-256 / YSGP 文件头校验 → 通过才原子替换 → 失败保留旧模型与旧清单 → 本地只留当前生效版本 → 授权撤销 / 模型删除只清理平台管理目录中清单记录的文件（不碰玩家自有文件）→ 聊天栏 / 动作栏提示（不执行命令）。
+- **最终提示文案**（`core/SyncMessages` 纯文本生成，全部带 `[YSM 平台] ` 前缀，不含完整客户端令牌）：
+  - 新模型：`模型「<模型名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换`（绿）
+  - 更新：`模型「<模型名>」已更新，请重载/重启游戏后生效`（金）
+  - 撤销 / 删除清理：`模型「<模型名>」授权已撤销/已清理，重载后生效`（灰）
+  - 失败：`模型「<模型名>」同步失败：<原因>`（红；旧版本保留时追加 `（旧版本已保留）`）
+  - 手动无变化：`同步完成：已是最新（<N> 个授权模型）`；自动无变化静默；同批多模型每个模型各一条提示。
+- **可移植构建**：`client-mod/gradle.properties` 不含 `org.gradle.java.home` 或任何本机 JDK 绝对路径（仅有注释说明）；项目要求 **JDK 17**（Gradle 8.8 + ForgeGradle 6，本机通过 `JAVA_HOME` 或仓库外用户级 `gradle.properties` 提供，详见 `client-mod/README.md` 与本节构建记录）。
+- **`.gitignore` 核对（`git check-ignore -v` 实际命中）**：`backend/data/yes.db` → `backend/.gitignore` 的 `data/`；`backend/storage/**`（含上传模型）→ `storage/`；`*.ysm`（根 `.gitignore`，任何位置的模型上传文件）；`backend/.env` → `.env`；`client-mod/build/**`（含 jar）→ `build/`；`client-mod/.gradle/**` → 显式规则；`client-mod/run/**` → 显式规则；`*.pem`、`api_keys*.txt`、`secrets/` → 密钥类排除。仓库内无数据库 / 存储 / 上传模型 / `.env` / 密钥 / 本机 JDK 路径。
+
+### 19.2 自动化验证结果（本轮实际执行）
+
+| 项目 | 结果 |
+| --- | --- |
+| 后端全量 `pytest`（`backend/`：`.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`） | **125 passed, 46 warnings**（阶段一原 111 项全部通过 + `test_client_tokens.py` 8 + `test_phase2_client_contract.py` 2 + `test_dev_real_uuid_binding.py` 4） |
+| `mc_gradle build`（`client-mod`） | **BUILD SUCCESSFUL** |
+| 客户端 JUnit 默认运行 | **51 passed, 1 skipped**（52 项：`SyncMessagesTest` 7、`ModelSynchronizerTest` 12、`PlatformApiClientTest` 10、`YsmFileValidatorTest` 6、`YsmDirectoryLocatorTest` 6、`SessionAndFilesTest` 5、`PlatformUrlTest` 5、`RealBackendIntegrationTest` 1 默认跳过） |
+| 真实后端端到端 `RealBackendIntegrationTest`（临时 Uvicorn + 临时 SQLite / 存储，`DEV_TEST_LOGIN_ENABLED=true`，端口 8765） | **1 passed**（`fullIndependentClientTokenFlowAgainstRealBackend`；本轮 62eb058 后已重跑通过，临时数据已清理、端口已关闭） |
+| `node --check backend/app/static/app.js` | 通过 |
+| 真实浏览器 UI 回归（headless Chrome + CDP，临时后端 / 数据已清理） | 通过：模拟微软验证登录点击后进入控制台并保存 JWT；TestAdmin 登录后系统设置显示 3 行开发测试账号绑定面板，修改 TestUser 保存后显示已验证且 `dev-login user` 返回新 UUID |
+| 构建产物 | `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf 后；modId `ysm_platform_client`，version `0.2.0`） |
+
+### 19.3 边界路径测试覆盖（已自动化验证）
+
+| 边界场景 | 测试位置 | 覆盖断言 |
+| --- | --- | --- |
+| 令牌绑定 UUID ≠ 当前游戏 UUID → 拒绝 | 客户端 `PlatformApiClientTest.uuidMismatchIsRejectedWithExactMessage`；真实后端 `RealBackendIntegrationTest.fullIndependentClientTokenFlowAgainstRealBackend`；后端 `tests/test_client_tokens.py`、`tests/test_dev_real_uuid_binding.py` | me / mine / download 均返回 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”；客户端本地不保存令牌；后端断言响应码与精确文案 |
+| 令牌已撤销 / 无效 → 拒绝同步并保留本地旧模型 | 客户端 `PlatformApiClientTest.revokedOrUnknownClientTokenSurfaces401WithGuidance`；后端 `tests/test_client_tokens.py`（撤销 / 重新生成 / 重复撤销）；真实后端 E2E（重新生成后旧令牌 401、撤销后 401；撤销令牌后本地旧模型仍在，新令牌继续 unchanged） | 401 + 中文提示“客户端令牌无效或已被撤销，请在网页「账号管理 → 客户端令牌」重新生成并重新执行 /ysmplatform login 绑定”；不删除已下载模型 |
+| 作者更新模型文件 → 重新下载并原子替换，只留当前版本 | 客户端 `ModelSynchronizerTest.updateReplacesContentAndKeepsOnlyCurrentVersion`（及 `metadataOnlyRenameDoesNotRedownload`、`missingLocalFileIsRedownloaded`）；真实后端 E2E：作者更新文件 → 同步替换且旧版本不保留 | 新内容写入校验通过后替换，目录中只留一个当前版本 `.ysm`，清单更新；仅改名不重下 |
+| 类型 / 大小 / SHA-256 校验失败或下载异常 → 保留旧模型 | 客户端 `ModelSynchronizerTest.hashMismatchKeepsOldModelAndOldManifest`、`sizeMismatchKeepsOldModel`、`invalidYsmTypeIsRejectedEvenWhenHashAndSizeMatch`、`downloadFailureKeepsOldModelAndCleansTempFile`、`invalidMetadataIsReportedWithoutDownloadOrDeletion`、`staleFilesFromPreviousFailedCleanupAreRetried` | 旧 `.ysm` 内容与旧清单原样保留、无 `.part` 残留；`SyncOutcome.failed` 标记 `oldVersionKept=true`，`SyncMessagesTest.failedValidationKeepsOldVersionNoticeAndReason` 断言提示 `模型「<名>」同步失败：<原因>（旧版本已保留）` |
+| 授权撤销 / 模型删除 → 只清平台管理目录，不碰玩家自有文件 | 客户端 `ModelSynchronizerTest.revokedOrDeletedModelsAreRemovedButPlayerOwnedFilesAreUntouched`；真实后端 E2E：作者立即撤销授权 → 客户端只清理平台管理目录模型，玩家自己放在 `custom/` 的 `.ysm` 仍在 | 只删除清单记录的平台管理目录文件；`custom/my-own.ysm` 保留；提示 `模型「<名>」授权已撤销/已清理，重载后生效` |
+| 完成提示不自动执行命令 | 客户端 `SyncMessagesTest` 7 项；`backend/tests/test_phase2_client_contract.py` | 提示只由 `SyncMessages.build` 生成并经 `displayClientMessage` 显示；主源码无 `performCommand / sendCommand / runCommand( / ClientCommandHandler / executeCommand / autoReload / auto_reload / AUTO_RELOAD`；`ClientConfig` 无 `reload` 键 |
+
+### 19.4 已验证 vs 仍需手动在真实游戏里确认
+
+- **已自动化验证（无需重复确认逻辑）**：见 19.2 / 19.3——后端全部回归、客户端 JUnit、真实后端端到端、Gradle 构建、令牌 / UUID 校验、下载校验 / 替换 / 失败保留旧模型 / 清理只清平台目录、开发测试登录与系统设置绑定面板的浏览器交互。
+- **尚待你在真实图形 1.20.1 Forge + YSM 客户端手动确认的项目**（本机无正版启动会话 / 无头 OpenGL 环境，未自动运行图形客户端）：
+  1. Forge 47.3.0 + YSM 2.6.5 + `ysm-client-0.2.0.jar` 真实启动不崩溃，模组加载成功。
+  2. 游戏内 `/ysmplatform set-url / status / login（含读剪贴板）/ sync / browser / logout / help` 与 `/model-platform` 别名的聊天栏 / 动作栏实际显示；`status` 能看到当前玩家名与真实 UUID。
+  3. 下载进度动作栏与完成提示实际显示：新模型 `模型「<名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换`；更新 `模型「<名>」已更新，请重载/重启游戏后生效`；清理 `模型「<名>」授权已撤销/已清理，重载后生效`；并确认**客户端没有自动执行任何 `/ysm` 指令、没有自动重载、没有自动切换模型**。
+  4. 按提示自行执行 `/ysm model reload`（OP / 作弊权限）或重进世界 / 重启游戏后，按 **Alt + Y** YSM 模型列表能看到下载的模型，并**手动切换**生效；更新后重启 / 重载才加载新版；撤销清理后重载列表不再有该模型。
+  5. 文件实际落在 `config\yes_steve_model\custom\ysm-platform\<当前游戏真实 UUID>\`，玩家自有 `custom\my-own.ysm` 在授权撤销后仍保留。
+  6. 真实正版账号链路：`/ysmplatform status` UUID → 网页“模拟微软验证登录”或 TestAdmin → 系统设置「开发测试账号绑定（仅本地测试）」→ 生成客户端令牌 → 游戏内绑定；令牌不匹配（另一 UUID 的令牌）提示“该令牌属于其他正版账号，未保存令牌”；网页撤销令牌后同步提示重新生成且旧模型保留；生产模式 `DEV_TEST_LOGIN_ENABLED=false` 时开发入口全部消失 / 接口 403。
+  7. 真实 Microsoft OAuth 全链路（等待 Mojang API 审批与 Azure 应用配置，当前本地只用开发测试登录替代）。
+
+### 19.5 阶段三注意事项（本轮不开始阶段三）
+
+- 阶段三才会涉及联机 / 广播 / YSM 协议适配；在开始前必须以**真实 1.20.1 YSM 版本源码 / 官方文档**核实网络频道、payload 结构、触发方式与权限模型，再设计独立的 `ysm-adapter`；**不要凭记忆猜测 YSM 频道名、payload 字段或 `/ysm` 命令行为**，也不要复用本模组的 `/ysmplatform` 客户端命令作为服务端下发通道。
+- 阶段三服务端插件（Spigot / Paper 等）应只通过后端公开 API Key 查询接口做鉴权 / 授权判定，不直接读取平台数据库；当前仓库没有 `server-plugin` / `ysm-adapter`，不要在本轮或未完成协议核实前创建。
+- 阶段四 / 阶段三尚未开始：不新增广播、YSM 协议、服务端模组或插件；阶段二保持“仅客户端基础 + 独立客户端令牌 + 只提示不执行 YSM 指令”的边界。

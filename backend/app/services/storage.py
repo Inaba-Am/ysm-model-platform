@@ -150,6 +150,23 @@ def _looks_like_v3(prefix: bytes) -> bool:
     return crypto_version == 3
 
 
+def is_valid_ysm_header(prefix: bytes, size: int) -> bool:
+    """仅凭文件头前缀与总大小判断 YSGP 结构（供本地文件与 R2 流式暂存共用）。"""
+
+    if size < 24 or len(prefix) < 8:
+        return False
+    if prefix.startswith(b"YSGP"):
+        version = int.from_bytes(prefix[4:8], "big")
+        return version in (1, 2)
+    if prefix.startswith(b"\xef\xbb\xbfYSGP"):
+        nul = prefix.find(b"\x00", 3)
+        if nul < 0 or not _looks_like_v3(prefix):
+            return False
+        # 文本头 + NUL + 4 字节 crypto 版本 + 至少 64 字节尾部（key/iv/hash）
+        return size >= nul + 1 + 4 + 64
+    return False
+
+
 def is_valid_ysm_file(path: Path) -> bool:
     """检查 .ysm 文件头/基础结构，拒绝仅改扩展名的伪装文件。
 
@@ -165,18 +182,7 @@ def is_valid_ysm_file(path: Path) -> bool:
             prefix = handle.read(_YSM_V3_HEADER_SCAN_BYTES)
     except OSError:
         return False
-    if size < 24 or len(prefix) < 8:
-        return False
-    if prefix.startswith(b"YSGP"):
-        version = int.from_bytes(prefix[4:8], "big")
-        return version in (1, 2)
-    if prefix.startswith(b"\xef\xbb\xbfYSGP"):
-        nul = prefix.find(b"\x00", 3)
-        if nul < 0 or not _looks_like_v3(prefix):
-            return False
-        # 文本头 + NUL + 4 字节 crypto 版本 + 至少 64 字节尾部（key/iv/hash）
-        return size >= nul + 1 + 4 + 64
-    return False
+    return is_valid_ysm_header(prefix, size)
 
 
 def _sniff_cover_type(head: bytes) -> str | None:

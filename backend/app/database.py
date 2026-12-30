@@ -8,6 +8,7 @@ from collections import defaultdict
 from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from .config import Settings
 
@@ -28,13 +29,14 @@ def _sqlite_path(database_url: str) -> Path | None:
     return Path(raw)
 
 
-def build_engine(settings: Settings) -> Engine:
-    if settings.is_sqlite:
-        db_file = _sqlite_path(settings.database_url)
+def build_engine(settings: Settings, *, migration: bool = False) -> Engine:
+    database_url = settings.migration_database_url if migration else settings.sqlalchemy_database_url
+    if database_url.startswith("sqlite"):
+        db_file = _sqlite_path(database_url)
         if db_file is not None:
             db_file.parent.mkdir(parents=True, exist_ok=True)
         engine = create_engine(
-            settings.database_url,
+            database_url,
             connect_args={"check_same_thread": False},
             future=True,
         )
@@ -47,8 +49,30 @@ def build_engine(settings: Settings) -> Engine:
 
         return engine
 
-    # PostgreSQL（生产）：URL 形如 postgresql+psycopg://...
-    return create_engine(settings.database_url, pool_pre_ping=True, future=True)
+    # PostgreSQL / Neon（生产）：统一由 psycopg 3 同步驱动连接；连接串已在 config 中规范化。
+    # 线上 pooled 连接串用于应用运行时，连接池保持很小以适配 Serverless 多实例；
+    # 迁移 CLI 使用 DATABASE_URL_UNPOOLED 且 NullPool（一次性连接，结束即释放）。
+    connect_args = {
+        "connect_timeout": max(1, int(settings.database_connect_timeout_seconds)),
+        "application_name": "yes-platform",
+    }
+    if migration:
+        return create_engine(
+            database_url,
+            poolclass=NullPool,
+            connect_args=connect_args,
+            future=True,
+        )
+    return create_engine(
+        database_url,
+        pool_pre_ping=True,
+        pool_size=max(1, int(settings.database_pool_size)),
+        max_overflow=max(0, int(settings.database_max_overflow)),
+        pool_recycle=max(30, int(settings.database_pool_recycle_seconds)),
+        pool_timeout=max(1, int(settings.database_pool_timeout_seconds)),
+        connect_args=connect_args,
+        future=True,
+    )
 
 
 def build_session_factory(engine: Engine):

@@ -12,9 +12,9 @@ from ..config import Settings
 from ..models import Authorization, Model, ModelVersion, User, utcnow
 from .model_versions import apply_version_retention
 from .notifications import notify, notify_authorization
+from .object_storage import get_object_storage
 from .platform_policy import get_version_retention
 from .storage import remove_stored_file
-from .storage_config import get_storage_config
 
 logger = logging.getLogger(__name__)
 
@@ -304,7 +304,7 @@ def restore_takedown_model(db: Session, model: Model, *, actor_id: int | None) -
     )
 
 
-def _remove_model_files(model: Model, versions: list[ModelVersion], settings: Settings, storage_root) -> int:
+def _remove_model_files(model: Model, versions: list[ModelVersion], settings: Settings, storage_root, storage=None) -> int:
     """清理模型本体 / 全部版本文件 / 封面；只清理存储根目录内路径。"""
 
     removed = 0
@@ -317,11 +317,14 @@ def _remove_model_files(model: Model, versions: list[ModelVersion], settings: Se
         if version.local_path:
             paths.add(version.local_path)
     for path in paths:
-        normalized = path.replace("\\", "/")
-        if normalized.startswith(("models/", "covers/")):
-            remove_stored_file(storage_root, path)
+        if storage is not None:
+            storage.delete(path)
         else:
-            remove_stored_file(settings.upload_dir, path)
+            normalized = path.replace("\\", "/")
+            if normalized.startswith(("models/", "covers/")):
+                remove_stored_file(storage_root, path)
+            else:
+                remove_stored_file(settings.upload_dir, path)
         removed += 1
     return removed
 
@@ -387,7 +390,8 @@ def run_cleanup(db: Session, settings: Settings, *, now: datetime | None = None)
         )
 
     # 3) 清理已删除模型的文件（立即删除 / 缓冲到期后 7 天）
-    storage_root = get_storage_config(db, settings).effective_root
+    storage = get_object_storage(db, settings)
+    storage_root = getattr(storage, "storage_root", None)
     retention = get_version_retention(db)
     for model in db.scalars(
         select(Model).where(
@@ -400,7 +404,7 @@ def run_cleanup(db: Session, settings: Settings, *, now: datetime | None = None)
         for version in versions:
             if version.local_path and version.file_deleted_at is None:
                 version.file_deleted_at = now
-        _remove_model_files(model, versions, settings, storage_root)
+        _remove_model_files(model, versions, settings, storage_root, storage=storage)
         model.status = "purged"
         model.purged_at = now
         summary["models_purged"] += 1
@@ -421,7 +425,7 @@ def run_cleanup(db: Session, settings: Settings, *, now: datetime | None = None)
         select(Model).where(Model.status.in_(("active", "taken_down", "pending_delete")))
     ).all():
         summary["version_files_deleted"] += apply_version_retention(
-            db, model, retention, storage_root, settings.upload_dir, now=now
+            db, model, retention, storage_root, settings.upload_dir, now=now, storage=storage
         )
 
     db.commit()

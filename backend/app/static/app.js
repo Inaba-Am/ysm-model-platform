@@ -2515,6 +2515,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     const hasSecret = Boolean(s.microsoft_has_client_secret);
     const storageInput = s.storage_root || "./storage";
     const storageEffective = s.storage_root_effective || "";
+    const storageRemote = String(storageEffective).startsWith("r2://");
     const storageAvailable = s.storage_available_bytes === null || s.storage_available_bytes === undefined ? "暂不可用" : fmtBytes(s.storage_available_bytes);
     const storageUsed = fmtBytes(s.storage_used_bytes || 0);
     const storageLegacy = Number(s.storage_legacy_file_count || 0);
@@ -2588,6 +2589,14 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
           <h2><span class="storage-title-icon">${icon("folder", 16)}</span>存储设置</h2>
           <span class="admin-only-tag">${icon("lock", 12)}仅管理员可查看 / 修改</span>
         </div>
+        ${storageRemote ? `
+        <p class="panel-lead">当前使用 <strong>Cloudflare R2 私有对象存储</strong>（由 EdgeOne 环境变量 <code>R2_*</code> 配置）。平台管理的模型本体写入 <code>models/</code>、封面写入 <code>covers/</code> 对象 key；数据库 <code>local_path</code> / <code>cover_image_path</code> 只保存相对对象 key，不保存 R2 绝对 URL 或密钥。线上不依赖本地磁盘；外链模型仍只保存原始 URL，不写入 R2。</p>
+        <div class="storage-current">
+          <div class="storage-current-path"><span>当前生效存储后端</span><code id="storage-effective-path">${esc(storageEffective)}</code></div>
+          <div class="storage-metrics"><span class="badge is-success">${icon("lock", 12)}R2 私有桶</span><span class="badge">短时预签名下载 / 服务端受控代理流</span></div>
+        </div>
+        <p class="field-hint">R2 开关与凭据只存 EdgeOne 环境变量：<code>R2_ENDPOINT</code>、<code>R2_ACCESS_KEY_ID</code>、<code>R2_SECRET_ACCESS_KEY</code>、<code>R2_BUCKET</code>（四项齐全才启用；缺失任一不会静默回退本地）。本页不显示密钥，也不允许在 R2 模式下修改或迁移本地 <code>storage_root</code>；本地开发保持四个 R2_* 留空即回退本地 <code>./storage</code>。</p>
+        ` : `
         <p class="panel-lead">统一管理上传文件的存储根目录。其下固定使用 <code>models/</code>（.ysm 模型本体）、<code>covers/</code>（封面图片）、<code>tmp/</code>（临时下载文件）。数据库 <code>local_path</code> 只保存相对 <code>storage_root</code> 的路径，不保存绝对路径；数据库文件位置不在此处修改，继续由部署配置 <code>DATABASE_URL</code> 控制。</p>
         <div class="storage-current">
           <div class="storage-current-path"><span>当前生效根目录（规范化绝对路径）</span><code id="storage-effective-path">${esc(storageEffective)}</code></div>
@@ -2603,6 +2612,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         ${storageLegacy > 0 ? `<div class="oauth-status is-warning storage-legacy-warning">${icon("alert", 17)}<div><strong>发现 ${storageLegacy} 个旧版上传文件仍位于历史 UPLOAD_DIR</strong><p>它们当前仍可正常下载。请迁移到当前存储根目录的 <code>models/</code> 下，将数据库 local_path 更新为相对路径；迁移只复制校验、不删除旧文件。 <button type="button" id="storage-migrate-legacy" class="btn btn-sm btn-soft storage-migrate-btn" data-action="migrate-legacy-storage">迁移旧版上传文件</button></p></div></div>` : ""}
         <div id="storage-form-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
         <div class="setting-actions"><button type="button" id="storage-save" class="btn btn-primary" data-action="save-storage-settings">保存存储设置</button></div>
+        `}
       </div>
 
       <div class="panel setting-card" id="limits-settings-card">

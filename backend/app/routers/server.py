@@ -15,15 +15,14 @@ import logging
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response, status
-from fastapi.responses import FileResponse
 from sqlalchemy import and_, or_, select
 
 from ..deps import AppSettings, DbSession, require_api_key
 from ..models import DEFAULT_MODEL_VERSION, ApiKey, Authorization, Model, utcnow
 from ..schemas import ServerLookupModelOut, ServerLookupOut
 from ..services.lifecycle import authorization_is_effective, model_is_downloadable
-from ..services.storage import resolve_stored_file
-from ..services.storage_config import get_storage_config
+from ..services.object_storage import get_object_storage
+from ..services.storage import StorageError
 from ..utils import normalize_minecraft_uuid
 
 logger = logging.getLogger(__name__)
@@ -137,17 +136,20 @@ def server_download_model(
             detail="该模型为外链模型，请使用 lookup 返回的 download_url（不需要平台 API Key）",
         )
     stored = model.local_path or ""
-    storage_config = get_storage_config(db, settings)
-    target = resolve_stored_file(stored, storage_config.effective_root, settings.upload_dir)
-    if target is None:
+    storage = get_object_storage(db, settings)
+    try:
+        response = storage.stream_response(
+            stored,
+            media_type="application/octet-stream",
+            filename=f"platform-{model.id}.ysm",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Content-SHA256": model.sha256_hash,
+            },
+        )
+    except StorageError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    if response is None:
         logger.error("server download file missing model_id=%s stored=%r", model.id, stored)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型文件不存在或已被移除")
-    return FileResponse(
-        path=target,
-        media_type="application/octet-stream",
-        filename=f"platform-{model.id}.ysm",
-        headers={
-            "Cache-Control": "no-store",
-            "X-Content-SHA256": model.sha256_hash,
-        },
-    )
+    return response

@@ -1,5 +1,7 @@
 # YSM 模型授权与分发平台
 
+> **部署适配已完成（2026-12-30，本地提交不 push）**：后端增量适配 **EdgeOne Pages Python 云函数 + Neon PostgreSQL + Cloudflare R2**。唯一 FastAPI 云函数入口 `cloud-functions/[[default]].py`（根级 catch-all，保留现有 `/api/*` 与 `/admin` 路径）、云函数依赖 `cloud-functions/requirements.txt`（Python 3.10 兼容锁定）、`edgeone.json`（`maxDuration=120` + `includeFiles` 打包 `backend/app` 源码与静态资源）；本地 `uvicorn main:app --reload`（仓库根目录，SQLite + 本地 `backend/storage/`）。数据库读取 `DATABASE_URL`：未设置回退 SQLite，`postgres://` / `postgresql://` / `postgresql+asyncpg://` 自动规范为 `postgresql+psycopg://`，Neon pooled 用于应用运行时、`DATABASE_URL_UNPOOLED` 用于 `python -m app.cli migrate-db` / `backend/scripts/migrate_db.py` 一次性建表迁移；PostgreSQL 连接池小池 + `pool_pre_ping` + 定期回收 + 连接超时，非 SQLite 启动不执行 DDL。存储抽象 `app/services/object_storage.py`：本地 `LocalObjectStorage` 为默认；四个 `R2_*` 环境变量齐全时切换私有桶 `R2ObjectStorage`（boto3 `endpoint_url=R2_ENDPOINT`、`region_name="auto"`、流式 `upload_fileobj`、校验后保存对象 key 至数据库、普通下载 307 短时预签名 URL、Forge 服务端模组受控下载由后端代理流返回 200 原始字节）；外链模型仍只存 URL；R2 模式不访问本地存储目录，缺项启动失败不静默回退。现有阶段一/二/三功能与 `client-mod/`、`server-mod/` 逻辑不变；后端全量回归 **148 passed, 46 warnings**（原 139 + 9 项部署适配测试）。完整部署步骤、环境变量清单、Neon 迁移、R2 私有桶/CORS 与本地/线上差异见第 27 节；详见 `PROGRESS.md` 顶部部署适配条目。
+
 面向 Minecraft 1.20.1 Forge + YSM 生态的模型授权平台。已实现**阶段一后端与 Web 后台**（含 Microsoft OAuth 2.0、存储安全迁移、公开市场、封面、版本、软删除 / 7 天缓冲、站内通知与管理员补充）、**阶段二 Forge 1.20.1 客户端基础模组**（`client-mod/` 0.2.0，保持不变：独立客户端令牌 / 个人授权模型下载 / 校验替换 / 只提示不执行 YSM 指令；见 `client-mod/README.md`）与**阶段三 Forge 1.20.1 服务端模组 Phase 3B + 3C**（`server-mod/` **0.3.0**，modId `ysm_platform_server`：仅专用服务器；服务端可信 UUID + 平台 API Key 进服查询 → 自动下载 / 校验 / 原子放置平台管理模型到服务端 YSM `auth/ysm-platform/` → 自动以服务端控制台权限调用 YSM 2.6.5 原生 `ysm auth <玩家> add|remove "<model_id>"` 与批量合并 `ysm model reload`；作者更新自动替换刷新；**Phase 3C 无人授权平台管理模型宽限期自动清理**：只追踪本服来过 / 查询过的已知玩家，引用归零 → `pending_cleanup`（默认 3 天宽限）→ 到期再次确认无引用 / 无在线授权残留后删除平台管理副本与 YSM auth 残留并合并一次 reload；`cleanup status|run|cancel`；不碰服主手动文件 / 授权 / 客户端 / 后端源文件；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道；见 [server-mod/README.md](server-mod/README.md)、[STAGE3_RESEARCH.md](STAGE3_RESEARCH.md) 与第 25、26 节）。**Paper/Spigot 服务端插件路线已取消并物理删除（`server-plugin/` 于清理提交 `28b2a66` 删除，后端 `include=version` 增量已回退）。**
 
 **阶段三当前状态（2026-12-30 Phase 3C，已实现并本地提交，不 push）**：Phase 3A 查询 / 缓存 / 管理员命令与 Phase 3B 自动下载 / 校验 / 原子放置 / 自动 `ysm auth` / 合并 `ysm model reload` / 更新替换保留；Phase 3B 的“撤销时立即删无引用平台文件”已被 Phase 3C **宽限期清理队列**取代。**Phase 3C 规则**：已知引用来自本服务端成功 lookup 过的玩家 UUID 最新授权结果（进服 / 退出 / 管理员 `/ysmplatform lookup` / 手动 sync 更新在线与引用；退出不移除已知授权引用，只更新在线状态）；平台管理模型读取 / 待清理对象仅来自本服 `config/ysm_platform_server_manifest.json`；引用数变为 0 → 标记 `pending_cleanup` 记录 0 引用时间与到期时间（**不立即删**）；宽限期内恢复任一已知授权引用 → 取消待清理；到期清理前再次确认引用仍为 0、清单路径在 `auth/ysm-platform/platform-<数字>.ysm` 内、无在线平台 YSM auth 残留（残留玩家必须在线才用真实 `ysm auth <玩家名> remove "<YSM模型ID>"`；离线残留延后到玩家上线 / 下次检查，不假造离线目标）；删除平台管理副本（缺失视为已清理）并移除清单；多个到期模型处理后合并一次 `/ysm model reload`；删除失败保留待清理稍后重试；绝不删服主手动文件 / 手动授权 / 客户端 / 后端源文件；不修改 `.ysm`、不碰 `<free>` / `<hash>`、不做客户端广播 / 原生协议伪造。**新增配置默认值**：`auto_cleanup_enabled=true`、`cleanup_grace_days=3`（0..3650，可为小数如 0.001 ≈86 秒用于测试；不会在归零同一刻立即删除）、`cleanup_check_interval_hours=6`（0.0001..168，支持小数）、`cleanup_on_server_stop=false`；`keep_unreferenced_models=true` 为永久保留覆盖（零引用不进入待清理、不自动删除）；`auto_cleanup_enabled=false` 时定时 / 进服退出 / `cleanup run` / stop 均不删除。**限制**：只追踪本服来过 / 查询过的已知玩家，“无人授权 / 引用为 0”仅指本服已知玩家中无有效引用，不代表全站所有注册用户均无授权；无法观察 / 不会删除服主手动授权的在线占用；离线玩家平台 auth 残留需其上线后清理。命令新增 `/ysmplatform cleanup status`（待清理模型 / 剩余宽限期 / 已知引用数）、`cleanup run`（只执行已到期清理，仍遵循宽限期 / 清单 / 引用 / 保留与清理开关）、`cleanup cancel <model>`（取消待清理并固定直到未来新授权循环）。**顺带确认**：仓库无 `server-plugin/` 残留（已物理删除，无跟踪 / 未跟踪文件）；全仓源码无修改 `.ysm` `<free>` / `<hash>` 标签的代码（仅只读校验 YSGP 文件头 / 哈希）；登录页 / FastAPI 描述 / 静态资源中原“阶段一 · 后端 + API + Web 后台”等过时文案已改通用说明；`.gitignore` 已忽略数据库 / storage / uploads / `.env` / Gradle 缓存与 run 目录 / `*.ysm` / 密钥，无本机 JDK 路径入库；`client-mod/` 未改，后端仅改过时文案（无 API 业务变更；Phase 3B 139 项回归基线仍通过）。详见第 25、26 节与 `server-mod/README.md`、`STAGE3_RESEARCH.md`。
@@ -1381,3 +1383,149 @@ command-templates: []                       # 默认不执行任何外部命令�
 - 后端：`backend/app/static/index.html`、`backend/app/main.py`、`backend/app/static/app.js` 仅过时阶段文案改通用说明，无 API / 数据 / 业务逻辑改动，无源文件删除。
 - 文档：`README.md`（顶部状态 / 能力表 / 自动化结果 / 第 25 节历史说明 / 新增第 26 节）、`SPEC.md`、`PROGRESS.md`、`STAGE3_RESEARCH.md` 追加 Phase 3C 规则 / 限制 / 配置 / 命令 / 验收；`server-mod/README.md` 更新 0.3.0 清理手册与验收步骤。
 - 提交信息：`stage3c: grace-period cleanup for unreferenced platform-managed server models`（本地提交，不 push）。
+
+## 27. 部署适配：EdgeOne Pages 云函数 + Neon PostgreSQL + Cloudflare R2（2026-12-30，已完成，本地提交不 push）
+
+### 27.1 改动摘要（全部为 backend/ 增量，保留阶段一/二/三）
+
+- **EdgeOne Pages 云函数入口**
+  - 新增唯一云函数入口 `cloud-functions/[[default]].py`（根级 catch-all）：这是全仓**唯一**包含平台入口扫描字面标记的源码文件；直接定义 ASGI `app` 并调用 `backend.app.main` 的共享装配函数 `configure_app(app)`，不重写任何业务路由。
+  - `backend/app/main.py` 重构为 `configure_app(application, settings)` + `create_app(settings)`，不再包含 `app` 赋值为 FastAPI 构造的字面标记；本地 `create_app` 仍创建 FastAPI 并装配全部 routers、静态 `/admin`、`/authors/{id}` 与 `/api/health`，并保留模块级 `app = create_app()` 供 `uvicorn app.main:app`。
+  - 仓库根新增 `main.py`（仅 `from backend.app.main import app`，无入口扫描标记）供本地 `uvicorn main:app --reload` 从仓库根启动。
+  - 为什么入口放根级 `cloud-functions/[[default]].py` 而不是 `cloud-functions/api/[[default]].py`：本项目现有路由自带 `/api/*` 前缀并且还有 `/admin`、`/authors/*`；根级 catch-all 不剥离路径前缀，原路由可直接匹配。若放到 `api/` 子目录，平台会剥离 `/api` 前缀导致 `/api/health` 等不匹配。该入口与官方 Python FastAPI 模板同为 Framework/ASGI 模式，平台按源码中的 FastAPI 实例标记识别，不需要自己启动 uvicorn。
+  - `cloud-functions/requirements.txt`：放在云函数根目录（`cloud-functions/`），显式锁定 EdgeOne Python 3.10 运行时可用的依赖：`fastapi==0.162.5`、`starlette==1.7.0`、`pydantic==2.14.4`、`pydantic-core==2.50.5`、`pydantic-settings==2.15.0`、`SQLAlchemy==2.0.59`、`psycopg==3.3.11` + `psycopg-binary==3.3.11`（同步驱动；无需 asyncpg）、`boto3==1.45.10` + `botocore==1.45.10`、`uvicorn==0.54.0`、`PyJWT`、`bcrypt`、`cryptography`、`httpx`、`python-multipart`、`python-dotenv` 及必要传递依赖（anyio/exceptiongroup/greenlet/opentelemetry-api/python-dateutil/six/s3transfer/urllib3 等）。与本地 `backend/requirements.txt`（Python 3.13 实测锁定）分开维护；`backend/requirements.txt` 增加 boto3/botocore 及传递依赖锁定。
+  - `edgeone.json`：`outputDirectory` 指向仅含占位 `.gitkeep` 的 `public/`（避免把仓库源码/文档当静态站点发布；FastAPI 自己从打包进去的 `backend/app/static` 提供 `/admin/` 页面与资源）；`cloudFunctions.python.maxDuration=120`；`cloudFunctions.python.includeFiles` 显式包含 `backend/app/*.py`、`backend/app/routers/*.py`、`backend/app/services/*.py`、`backend/app/static/**`，使云函数构建产物包含现有后端实现与静态资源（入口也兼容 includeFiles 被扁平为 `app/main.py` 的目录布局）。
+  - 云函数自身不需要 uvicorn；`uvicorn` 仅作为本地 / 显式清单依赖保留。
+- **数据库：SQLite 本地回退 / Neon PostgreSQL**
+  - `Settings.database_url` 读取环境变量 `DATABASE_URL`；未设置或空字符串时回退 `backend/data/yes.db` 的 SQLite（`DEFAULT_DATABASE_URL`，相对 `sqlite:///./data/yes.db` 也会锚定到 `backend/`，保证从仓库根 `uvicorn main:app` 与 backend 目录内启动指向同一数据库文件）。
+  - `normalize_database_url(raw)` 自动转换 PostgreSQL URL：`postgres://...`、`postgresql://...`、`postgresql+psycopg://...`、`postgresql+asyncpg://...` 等统一规范为 `postgresql+psycopg://...`（保留账号、密码转义与 `sslmode` / `channel_binding` 等查询参数）；项目使用同步 SQLAlchemy 引擎 + psycopg 3，应用运行时使用 Neon **pooled** 连接串（主机通常含 `-pooler`）。
+  - `Settings.migration_database_url` 优先读取 `DATABASE_URL_UNPOOLED`（Neon **Direct** 非 pooled 连接串），未设置时回退 `DATABASE_URL`。迁移入口：`python -m app.cli migrate-db` 或 `backend/scripts/migrate_db.py`；执行 `init_database`（`Base.metadata.create_all` + 幂等就地列/索引/版本快照升级），使用 `build_engine(settings, migration=True)` 的 `NullPool` 一次性连接，结束后释放；只打印 `dialect=postgresql` 与迁移来源（unpooled/direct 或 DATABASE_URL 回退），绝不打印连接串 / 账号 / 密码。
+  - 应用运行时 `build_engine` 对 PostgreSQL：`pool_pre_ping=True`，默认 `pool_size=2`、`max_overflow=3`、`pool_recycle=300s`、`pool_timeout=10s`、`connect_timeout=10s`、`application_name=yes-platform`，小连接池适配 Serverless 多实例（可经环境变量覆盖）；SQLite 保持原 `check_same_thread=False` 与 `PRAGMA foreign_keys=ON`。Neon pooled 连接串只用于应用运行时；**应用启动不再在 PostgreSQL / Neon 上执行 DDL**（仅 `SELECT 1` 检查连通性），线上首次部署 / 升级必须先运行上面的迁移命令（可重复执行）。SQLite 本地仍自动建表 / 就地升级，现有本地 SQLite 数据可直接运行。
+- **对象存储抽象：本地 storage / Cloudflare R2**
+  - 新增 `backend/app/services/object_storage.py` 定义 `StorageBackend` 抽象与两个实现：
+    - `LocalObjectStorage`（默认）：沿用既有本地 `storage_root`（数据库 `system_settings.storage_root`，默认 `./storage`）、原子 `.part → rename` 落盘、`resolve_stored_file` / `remove_stored_file`、旧版 `UPLOAD_DIR` 兼容、安全路径校验与存储迁移流程不变；本地测试 / 后台 storage_root 功能完全保留。
+    - `R2ObjectStorage`：四个环境变量 `R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET` 全部非空时启用；boto3 `client("s3", endpoint_url=settings.r2_endpoint, region_name="auto", aws_access_key_id=..., aws_secret_access_key=..., config=Config(signature_version="s3v4", connect_timeout=5, read_timeout=30, retries=...))`。服务端直接读取环境变量，不把任何密钥写入代码 / 数据库 / 响应 / 日志。
+  - R2 上传：模型（`.ysm`）与封面（jpg/jpeg/png/webp）经 `UploadFile` 分块读取（1MiB chunk）到内存/临时 spool（仅校验用，`SpooledTemporaryFile` 超过 1MiB 落临时文件，上传结束立即关闭；不作为持久存储），同时计算 SHA-256 / 大小 / 文件头，校验 YSGP v1/v2/v3 或封面文件头/扩展名后调用 `client.upload_fileobj(spool, bucket, key, ExtraArgs={"ContentType": ...})` **流式上传**到私有桶；存储对象 key 固定为平台管理 key：模型 `models/<uuid>.ysm`、封面 `covers/<uuid>.<ext>`，数据库 `Model.local_path` / `ModelVersion.local_path` / `Model.cover_image_path` 只保存这个相对 key（不保存 R2 URL、不保存绝对路径）。上传校验失败 / 超限 / 空文件 / 数据库保存失败清理规则沿用本地语义（失败对象 `delete_object` 清理）。
+  - R2 下载（私有桶，绝不设公开读）：普通网页下载 `/api/models/{id}/download`、旧版本 `/api/models/{id}/versions/{vid}/download`、客户端受控下载 `/api/client/models/{id}/download`、封面 `/api/models/{id}/cover` 在后端完成原有鉴权 / 生命周期校验后返回 **307 到短时 presigned GET URL**（`generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=R2_PRESIGN_TTL_SECONDS 默认 300 秒，范围 30..3600)`）；client-mod 已支持跟随 307 并在跨域重定向时剥离令牌 / UUID 头（不会把凭据发给 R2）；外链模型仍 307 到原始下载 URL，行为不变。
+  - **Forge 服务端模组兼容**：`/api/server/models/{id}/download` 的平台 HTTP 客户端配置为不跟随重定向，因此 R2 模式下该接口不使用 307，而由后端调用 `get_object` 读取私有对象并通过 `StreamingResponse` **受控代理流**返回 200 原始字节，保留 `Content-Type: application/octet-stream`、`Content-Length`、`Content-Disposition: attachment; filename="platform-<id>.ysm"`、`Cache-Control: no-store`、`X-Content-SHA256: <原始 sha256>`；现有 API Key + 目标 UUID 有效授权双重校验、lookup 契约、客户端令牌 / UUID 校验逻辑完全不变。外部链接模型 lookup 仍返回原始 URL 且 `requires_api_key=false`。
+  - 删除 / 版本保留 / 生命周期清理：`models` 上传失败回滚、删除封面、替换旧封面、`apply_version_retention` 旧版本清理、`run_cleanup` 删除 / 清理（后台 / 管理员手动）与 `rescan` 清理全部通过 `StorageBackend.delete`；R2 只允许删除平台管理前缀 `models/`、`covers/` 下的合法两段 key，拒绝 `..`、绝对路径、旧版裸文件名 / 清单外 key；不会触碰服主手动文件、外链原始对象、客户端本地文件或后端源文件。`storage_migration` 本地迁移逻辑保留用于本地模式，R2 模式下后台设置接口拒绝修改 / 迁移本地 `storage_root`（409），后台存储卡片只读显示 `r2://<bucket>` 与说明。
+  - 部分 R2 配置：四个变量任一已设置但不全时 `r2_partial=True`，应用启动 lifespan 直接抛出明确配置错误（不静默回退本地磁盘）；四个全部留空时本地回退（默认开发 / 测试 / 现有测试）。R2 模式启动不调用 `ensure_storage_layout`、不创建 / 不探测本地 storage 目录，线上不依赖本地持久磁盘与 SQLite；`R2_PRESIGN_TTL_SECONDS` 可调签 URL 有效期。
+- **CORS / Serverless 参数**
+  - 新增 `CORS_ALLOW_ORIGINS`（逗号分隔前端 Origin，可带末尾 `/` 自动去除）；留空 = 不添加 CORS 中间件（推荐 EdgeOne 同域部署，前端 `/admin/` 与 API 都由同一云函数提供，无需 CORS）。配置后启用 `CORSMiddleware`：`allow_origins=白名单`、`allow_credentials=False`（使用 Authorization / X-API-Key / X-Minecraft-UUID 头，不依赖 Cookie）、允许 GET/POST/PUT/PATCH/DELETE/OPTIONS、允许 `Authorization`、`Content-Type`、`X-Minecraft-UUID`、`X-API-Key`、`Accept`、`Origin`，暴露 `X-Content-SHA256`、`Content-Disposition`；非白名单 Origin 不返回允许头。
+  - 连接 / 超时：PostgreSQL connect_timeout 10s、pool_timeout 10s、pool_recycle 300s、boto3 connect_timeout 5s / read_timeout 30s / 2 次重试；`edgeone.json` `maxDuration=120` 适配上传/下载 / 代理流的函数最大时长；现有 `LOOKUP` / `REMOTE_HASH_TIMEOUT_SECONDS` / `CLEANUP_INTERVAL_SECONDS` 等参数不变。**EdgeOne 限制提示**：平台单次请求体默认上限约 6MB（平台硬限制），而项目后台默认模型上传上限为 20MB / 封面 5MB；经现有 `/api/models/upload` 流式转存 R2 的模型大于 6MB 时可能在到达函数前被 EdgeOne 拒绝，线上请将后台 `max_model_upload_bytes` / `MAX_UPLOAD_BYTES` 调到 ≤ 约 5–6MB 的模型做验证，或后续采用 R2 直传（服务端预签名 PUT + 校验登记）方案；外链模型不经过函数上传、不受此限制。大文件下载由预签名 URL 直连 R2（普通网页 / 客户端）；服务端模组代理流受函数 120s 超时限制，超大模型建议关注。
+
+### 27.2 环境变量清单（密钥只存 EdgeOne 环境变量 / 本地 `backend/.env` 或进程环境，绝不提交）
+
+| 变量 | 本地开发默认 / 行为 | 线上 EdgeOne 配置 | 说明 |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | 未设置 / 空 → `sqlite:///backend/data/yes.db` | Neon **pooled** 连接串（`postgresql://...-pooler...` 或 `postgres://...`） | 自动规范为 `postgresql+psycopg://`；线上勿用 SQLite；密码放 EdgeOne 环境变量 |
+| `DATABASE_URL_UNPOOLED` | 可不设 | Neon **Direct** 非 pooled 连接串（运行迁移的机器 / CI 环境变量，不必注入前端；本地执行迁移时设置） | 仅 `migrate-db` / `scripts/migrate_db.py` 使用，未设置回退 `DATABASE_URL` |
+| `DATABASE_POOL_SIZE` / `DATABASE_MAX_OVERFLOW` | 2 / 3 | 建议 1–2 / 1–2（按并发实例数调整） | 应用 PG 连接池；Neon pooled 保持短连接 |
+| `DATABASE_POOL_RECYCLE_SECONDS` / `DATABASE_POOL_TIMEOUT_SECONDS` / `DATABASE_CONNECT_TIMEOUT_SECONDS` | 300 / 10 / 10 | 默认即可 | 回收 / 获取 / 连接超时；`pool_pre_ping=True` 固定启用 |
+| `R2_ENDPOINT` | 留空 → 本地 storage | `https://<account-id>.r2.cloudflarestorage.com` | R2 API endpoint；四个 R2 变量齐全才启用 |
+| `R2_ACCESS_KEY_ID` | 留空 | R2 API Token 的 Access Key ID（建议仅该桶 Object Read & Write） | 只存服务端环境变量 |
+| `R2_SECRET_ACCESS_KEY` | 留空 | R2 API Token 的 Secret Access Key | 只存服务端环境变量，不打印 |
+| `R2_BUCKET` | 留空 | 私有桶名（不要开启 Public Access / 不要公开读） | R2 只存平台管理的 models/ covers/ 对象 |
+| `R2_PRESIGN_TTL_SECONDS` | 300（可选） | 300（可选，30..3600） | 预签名 GET 有效期 |
+| `CORS_ALLOW_ORIGINS` | 留空（同源） | 同域部署留空；前端独立域名时逗号分隔白名单 | 如 `https://app.example.com,https://admin.example.com` |
+| `SECRET_KEY` | 未设置时当前进程随机临时密钥 | **必须**设置随机长密钥（EdgeOne 环境变量） | 用于 JWT 与 Microsoft Client Secret 加密；更换后旧 JWT 失效且需重填 OAuth Secret |
+| `JWT_ALGORITHM` / `ACCESS_TOKEN_EXPIRE_DAYS` / `BCRYPT_ROUNDS` | HS256 / 7 / 12 | 默认即可（`BCRYPT_ROUNDS` 线上可保持默认） | 认证参数 |
+| `DEV_TEST_LOGIN_ENABLED` / `SEED_TEST_ACCOUNTS` | 本地可临时开；默认 false | **必须 false** | 生产禁止开发测试登录 / 测试种子账号 |
+| `BOOTSTRAP_ADMIN_MINECRAFT_UUID` | 可选 | 生产可设首个管理员正版 UUID（也可后台指定） | 首次 Microsoft OAuth 登录自动管理员 |
+| `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖） | 可调；受 EdgeOne 请求体约 6MB 限制，当前流式上传模型请 ≤ 约 5–6MB | 外链哈希也受模型上限约束 |
+| `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | true / 30 | 默认；serverless 可适当调低超时 | 登记外链时是否后端拉取计算 SHA-256 |
+| `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 可设 false 或依赖管理员手动清理；Serverless 后台循环只随实例存活 | 模型 / 授权生命周期清理 |
+| `MICROSOFT_*` OAuth 配置 | 管理后台数据库 `system_settings` | 管理后台填写，不提交环境变量 | 不是本部署新增环境变量；重定向 URI 指向线上域名 `/api/auth/microsoft/callback` |
+| `AVATAR_*`、`APP_NAME`、`LOG_LEVEL` | 既有默认 | 可选 | 保持原功能 |
+
+### 27.3 EdgeOne Pages 部署步骤（GitHub push 自动构建部署）
+
+1. 确认 GitHub 仓库为当前项目根目录（包含 `cloud-functions/[[default]].py`、`cloud-functions/requirements.txt`、`edgeone.json`、`backend/app/`、`public/`、根 `main.py`）；本地提交由开发者完成（本轮不 push）。
+2. 在 EdgeOne Pages 控制台新建项目 → 导入 GitHub 仓库 → 选择部署根目录（仓库根）与生产分支；无需填写自定义构建脚本（使用平台 `edgeone pages build` 自动识别 `cloud-functions` Python 功能；若控制台要求输出目录，使用 `public` / `edgeone.json` 已指定；`cloudFunctions.python.maxDuration` 已设 120，计划需支持 Python 3.10 Runtime 与 120s 函数时长）。
+3. 配置 Production 环境变量：至少 `DATABASE_URL`（Neon pooled）、`R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`、`SECRET_KEY`；生产保持 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`；如前端独立域名设置 `CORS_ALLOW_ORIGINS`。环境变量只保存在 EdgeOne 控制台，不在仓库 / 前端暴露 R2 密钥 / 数据库密码 / JWT 密钥。
+4. **先执行 Neon 迁移再让线上接流量**：在本地已安装依赖的 `backend/` 目录设置 Neon Direct 连接串并运行迁移（见 27.4），确认输出“数据库迁移完成（dialect=postgresql...）”且无密码回显；之后在 EdgeOne 触发部署或重新部署。应用启动只通过 pooled 做 `SELECT 1`，不会自动建表。
+5. 绑定测试域名 / 正式域名，访问 `https://<你的域名>/admin/` 登录页；确认 `/api/health` 返回 `{"status":"ok","service":"yes-platform-backend","version":"0.1.0"}`；生产配置好 Microsoft OAuth（Azure 重定向 URI 为 `https://<你的域名>/api/auth/microsoft/callback`）并登录管理员；按 27.6 验收。
+6. 后续升级：GitHub push → EdgeOne 自动构建部署；若 ORM 表 / 列有变化，先运行迁移再部署。Git 仓库不得提交 `.env`、`*.db`、`storage/`、`uploads/`、Neon / R2 凭据；`.gitignore` 已覆盖。
+
+### 27.4 Neon PostgreSQL 配置与迁移命令
+
+1. 在 Neon 控制台创建项目 / 数据库，复制 **Pooled connection string**（主机通常带 `-pooler`，形如 `postgresql://<user>:<password>@<host>-pooler.<region>.aws.neon.tech/<db>?sslmode=require`）作为 EdgeOne `DATABASE_URL`；复制 **Direct connection string**（不带 `-pooler`）仅在迁移环境作为 `DATABASE_URL_UNPOOLED`（也可临时使用 `DATABASE_URL` 的 direct 串执行迁移）。
+2. 在本地 `backend/` 安装依赖（本地 Python 3.13 用 `backend\requirements.txt` / `.venv`；或任意 Python 3.10+ 环境 `pip install -r backend/requirements.txt`；仅迁移可只装 SQLAlchemy + psycopg-binary）。
+3. 运行迁移（PowerShell 示例，尖括号替换为真实值，不要把真实命令 / 密码提交）：
+
+```powershell
+cd backend
+$env:DATABASE_URL_UNPOOLED = "postgresql://<user>:<password>@<direct-host>/<database>?sslmode=require"
+.\.venv\Scripts\python.exe scripts\migrate_db.py
+# 等价： python -m app.cli migrate-db
+```
+
+Linux / macOS / CI：
+
+```bash
+cd backend
+DATABASE_URL_UNPOOLED="postgresql://<user>:<password>@<direct-host>/<database>?sslmode=require" \
+  python scripts/migrate_db.py
+```
+
+4. 迁移行为：`init_database` 幂等建表（`users` / `models` / `model_versions` / `authorizations` / `api_keys` / `client_tokens` / `system_settings` / 通知等全部 ORM 表）并就地补齐旧列 / 索引 / 当前版本快照；使用 `NullPool` 一次性直连；不会写入测试数据 / 不会打印连接串 / 不删除已有数据。首次建表后可重复执行；表结构缺失时应用接口会报数据库错误，请先重跑迁移。
+5. 迁移完成后验证（本地任意 PostgreSQL 客户端或管理接口）：用户登录 / 市场 / 授权 / 客户端令牌读写正常；Neon 控制台可见数据持久化；应用运行时日志 `db=postgresql`，连接池使用 pooled 主机。
+
+### 27.5 Cloudflare R2 配置
+
+1. Cloudflare 控制台创建 R2 私有桶（如 `yes-platform-models`）；**不要**开启 Public Access / 不要把 R2 自定义公开域名直接暴露桶；桶仅通过服务端 boto3 凭据访问，下载 URL 是后端鉴权后生成的短时预签名 URL。
+2. 创建 R2 API Token（Object Read & Write，限定该桶），记录 Access Key ID / Secret Access Key 与账户 R2 S3 endpoint（`https://<account-id>.r2.cloudflarestorage.com`）；写入 EdgeOne 环境变量 `R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`（可选 `R2_PRESIGN_TTL_SECONDS`）。
+3. **R2 CORS（浏览器使用预签名 URL 时需要）**：网页前端 `apiBlob` 用 fetch + Bearer 获取下载，307 跨域跳到 R2 私有预签名 URL 时需要 R2 桶允许平台前端 / 同域源站的 GET/HEAD 跨域请求；在 R2 桶 Settings → CORS Policy 添加（将域名替换为你的实际站点的 scheme+host+port，不要用 `*` 对所有人开放）：
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://<your-edgeone-domain>"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": ["Range"],
+    "ExposeHeaders": ["Content-Length", "Content-Range", "Content-Disposition"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+   （若前端与后端不同域，再把前端 Origin 一并加入 `AllowedOrigins`；`CORS_ALLOW_ORIGINS` 同时需包含前端 Origin。Forge 客户端 / 服务端模组是原生 HTTP 客户端，不受浏览器 CORS 限制；普通浏览器直接新窗口下载也可能不需要 CORS，但 web `apiBlob` fetch 需要。）
+4. 本地开发保持 `R2_ENDPOINT` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` 全部为空 → 使用本地 `backend/storage/`；不要为了本地测试把真实生产凭据写进仓库 `.env`（本地 `.env` 已被忽略，仍建议用临时测试桶 / 测试 Token）。线上四项齐全才启用 R2；缺失任一项启动直接报 `R2 存储配置不完整`，不静默回退本地磁盘。
+5. 验证：上传一个合法 `.ysm` 模型与封面 → 后台存储设置显示 `r2://<bucket>`（只读）；R2 控制台 Objects 出现 `models/<uuid>.ysm`、`covers/<uuid>.<ext>`；数据库 `models.local_path` / `cover_image_path` 保存对应相对 key（无 R2 URL / 密钥）；网页 / 客户端下载端点 307 到带 `X-Amz-Signature` 的短期 URL 并能取回字节；Forge 服务端模组 `/api/server/models/{id}/download` 返回 HTTP 200 原始字节与正确 `X-Content-SHA256`；删除模型 / 封面 / 旧版本 / 生命周期清理后 R2 对应对象消失；外链模型仍保存原始 URL 且未上传 R2；R2 桶未开启公开访问（不带签名的对象 URL 应被拒绝）。
+
+### 27.6 本地开发与线上差异
+
+| 项目 | 本地开发（默认） | 线上 EdgeOne |
+| --- | --- | --- |
+| 启动 | 仓库根 `uvicorn main:app --reload`（SQLite + 本地 storage）；或 `cd backend && uvicorn app.main:app --reload`；或 `edgeone pages dev`（读 `cloud-functions` 入口 + `requirements.txt`） | 平台自动承载 `cloud-functions/[[default]].py` ASGI `app`；GitHub push 自动构建部署；不自己起 uvicorn |
+| 数据库 | `DATABASE_URL` 未设置 → SQLite `backend/data/yes.db`（启动自动 init_database，现有数据保留） | `DATABASE_URL` = Neon pooled；表结构由 `DATABASE_URL_UNPOOLED` Direct 运行 `python -m app.cli migrate-db` / `scripts/migrate_db.py` 建立；应用启动不 DDL |
+| 文件 | 本地 `backend/storage/`（后台 storage_root 可配置 / 迁移；旧 UPLOAD_DIR 兼容）；`.ysm` 落本地磁盘 | 无本地持久存储依赖；R2 私有桶存 `models/` `covers/`；不要求 / 不创建本地 storage；R2_* 全部来自 EdgeOne 环境变量 |
+| 下载 | 后端 `FileResponse` 直接 200 字节（外链 307） | 普通网页 / 旧版本 / 封面 / 客户端端 307 短时预签名 R2 URL；Forge 服务端模组受控下载后端代理流 200 原始字节（兼容不跟随重定向） |
+| 上传 | 本地 .part 临时文件校验后原子 rename | 分块流式暂存校验后 `upload_fileobj` 到 R2 私有桶，数据库存对象 key；受 EdgeOne 单次请求体约 6MB 上限约束（见 27.1 提示） |
+| 配置 | `backend/.env`（不提交）+ 进程环境变量；`DEV_TEST_LOGIN_ENABLED=true` 可本地测试 | 密钥 / 连接串只存 EdgeOne 环境变量；生产 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`；同域无需 CORS，跨域设 `CORS_ALLOW_ORIGINS` |
+| 外链 / 客户端 / 服务端模组 / 清理 | 全部保留原逻辑与原测试 | 全部接口契约、客户端令牌 / UUID 校验、`/api/server/lookup` / 下载契约、YSM 服务端模组逻辑不变；外链仍只存 URL；不修改 `.ysm` 标签 |
+
+### 27.7 测试与构建结果（本轮实际运行）
+
+- 后端全量（SQLite 回退默认模式）：`backend\.venv\Scripts\python.exe -m pytest -q` → **148 passed, 46 warnings**（原 139 项全部保留通过；新增 `backend/tests/test_deployment_adaptation.py` **9 passed**：DATABASE_URL 切换 / SQLite 回退 / Neon URL 自动规范化与 unpooled 迁移回退；Neon PG 连接池参数 `pool_pre_ping`/小池/回收与迁移 NullPool；`migrate-db` CLI 用 unpooled 建表且不打印路径 / 密码；R2 模式通过 Fake R2/S3 mock 完成模型上传 / 封面流式上传 / 真实校验拒绝非法上传 / HEAD+预签名生成；网页下载 307 预签名、封面 307、旧版本路由、客户端令牌下载 307 且错误 UUID 403、服务端 API Key lookup + 受控下载 200 原始字节且 `X-Content-SHA256` 一致、删除封面 / 删除模型清理 R2 对象；真实 boto3 离线生成预签名 URL 含 `X-Amz-Signature`/`X-Amz-Expires` 且不泄露 secret、拒绝越界 key / 旧版裸文件名；R2 部分配置启动失败；本地 storage 回退上传 / 200 字节下载；CORS 白名单与默认关闭；全仓唯一 FastAPI 入口、`cloud-functions/requirements.txt` 依赖与 `edgeone.json` 配置、入口 app 暴露完整现有路由且与根 `main` 一致）。
+- `node --check backend/app/static/app.js` 通过（新增 R2 只读存储卡片）。
+- `cloud-functions/requirements.txt` 版本已按 EdgeOne Python 3.10 的 PyPI `Requires-Python` / cp310 wheel 元数据逐个核对（现有本地 backend 锁定版本中 FastAPI/Starlette/SQLAlchemy/uvicorn/pydantic-settings/python-multipart 的新版本要求 Python ≥3.11，故云函数单独锁定 3.10 可用版本：FastAPI 0.162.5、Starlette 1.7.0、SQLAlchemy 2.0.59、uvicorn 0.54.0、pydantic-settings 2.15.0、python-multipart 0.0.32 等）。
+- `client-mod/`、`server-mod/` 本轮未改动（保留 Phase3B/3C 已提交代码、jar 与既有测试基线）；后端 139 项旧测试（含阶段三服务端 lookup / 受控下载 / 客户端令牌 / OAuth / 存储迁移）全部在 148 中通过。
+- **本机未执行**：`edgeone pages dev` / 真实 EdgeOne 部署构建（本机未安装 EdgeOne CLI / 未登录控制台）、真实 Neon PostgreSQL 连接读写（无 Neon 项目凭据）、真实 Cloudflare R2 桶上传下载（无 R2 凭据；用 mock + 离线预签名生成测试）、真实浏览器跨域预签名 fetch；这些需按下节手动验收。
+
+### 27.8 部署后需要你手动验证的步骤
+
+1. 将本地提交推送到 GitHub（本轮不 push）；EdgeOne Pages 导入仓库，配置 27.2 环境变量，先执行 27.4 Neon 迁移；触发部署并查看构建日志：应识别 `cloud-functions/[[default]].py` 为 Python 云函数入口（仅一个入口，无 `/server` 等额外脏路由），依赖按 `cloud-functions/requirements.txt` Python 3.10 集合安装成功，`/api/health` 200。
+2. 网页可访问：`https://<域名>/admin/` 登录页正常加载 CSS/JS（由后端 `/admin` 静态资源提供，无 404）；配置 Microsoft OAuth 或临时测试环境 dev login 完成登录；作者 / 管理员 / 玩家页面、公开市场 `/api/market/models`、模型详情、授权 / 撤销、通知与既有接口正常。
+3. Neon：登录后创建 / 修改数据（上传模型、授权玩家、创建客户端令牌），刷新页面 / 触发新冷启动后数据仍在；Neon 控制台可查表；日志显示 `db=postgresql`；错误密码不会被日志 / 响应回显；停止或重启函数后数据不丢（不再使用 SQLite）。可用 `migrate-db` 再跑一次确认幂等。
+4. R2：上传一个合法 `.ysm`（建议先 <5MB 以避开 EdgeOne 6MB 请求体上限）与 PNG 封面；确认 R2 桶出现 `models/<uuid>.ysm` / `covers/<uuid>.png` 且桶无公开访问；网页 / 客户端下载能通过 307 预签名 URL 获取完整字节且 sha256 一致；客户端模组登录 / 同步授权模型成功（验证客户端令牌 / UUID 校验）；删除封面 / 删除模型并执行清理后 R2 对象被删除；登记一个外链模型并下载，确认返回原始外链 URL、未写入 R2。
+5. Forge 服务端模组（`server-mod` 0.3.0）：配置 `api_base_url` 指向线上域名、`api_key`；正版专服玩家进服触发 `/api/server/lookup/{uuid}` 并下载 `/api/server/models/{id}/download` 成功（后端代理流 200 原始字节，不能是 307/空文件），真实 YSM 自动下载 / 授权 / reload / 宽限期清理流程与 Phase3C 验收项不变；确认未泄漏 API Key。
+6. 安全 / 边界：未授权 UUID / 错误 API Key / 错误客户端令牌 / 跨域非白名单 Origin 被拒绝；检查 EdgeOne 环境变量中只存在服务端密钥、仓库 Git 中没有 `.env` / `.db` / `storage/` / 上传模型 / 真实凭据；后台存储设置显示 `r2://<bucket>` 只读且不能切换本地 `storage_root`；清理 `.env` 等本地敏感文件不进提交。
+7. 若需要上传 >6MB 模型：当前经 `POST /api/models/upload` 的流式转存会受 EdgeOne 单请求 6MB 平台限制，先将后台 `max_model_upload_bytes` 调到 ≤ 约 5MB 验证，或后续规划 R2 直传（预签名 PUT + 校验登记）方案；下载大模型已走预签名直连 R2，Forge 服务端模组代理下载注意函数 120s maxDuration 与网络速度。
+
+### 27.9 本轮改动文件（提交信息见最终汇报）
+
+- 入口 / 部署配置：新增 `cloud-functions/[[default]].py`、`cloud-functions/requirements.txt`、`edgeone.json`、`public/.gitkeep`、根 `main.py`；更新 `backend/requirements.txt`、`backend/.env.example`。
+- 后端：`app/config.py`（DATABASE_URL / UNPOOLED / pool / R2 / CORS 配置与规范化）、`app/database.py`（psycopg URL / Neon 池 / NullPool 迁移）、`app/main.py`（configure_app / app_lifespan / R2 启动跳过本地目录 / PG 不自动 DDL / CORS）、`app/schemas.py` 未变字段兼容、`app/routers/models.py` / `client.py` / `server.py` / `admin.py`（对象存储上传 / 下载 / 删除 / 管理设置）、`app/services/storage.py`（共享 YSGP 文件头校验）、`app/services/object_storage.py`（新增 StorageBackend / LocalObjectStorage / R2ObjectStorage）、`app/services/lifecycle.py` / `model_versions.py`（存储抽象删除）、`app/cli.py`（migrate-db）、`scripts/migrate_db.py`（新增）、`app/static/app.js`（R2 只读存储卡片）；新增 `tests/test_deployment_adaptation.py` 9 项。
+- 文档：`README.md` 顶部状态 + 本节第 27 节、`PROGRESS.md` 顶部部署适配条目。
+- 不提交任何 `.env` / 连接串 / 密钥 / 数据库 / 上传文件；`client-mod/` / `server-mod/` 未改。

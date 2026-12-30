@@ -102,6 +102,7 @@ def apply_version_retention(
     legacy_upload_dir,
     *,
     now=None,
+    storage=None,
 ) -> int:
     """按策略清理旧版本文件；版本记录永久保留，只标记 file_deleted_at。返回清理文件数。"""
 
@@ -149,7 +150,9 @@ def apply_version_retention(
         version.file_deleted_at = now
         path = version.local_path or ""
         if path and path not in in_use:
-            if path.replace("\\", "/").startswith(("models/", "covers/")):
+            if storage is not None:
+                storage.delete(path)
+            elif path.replace("\\", "/").startswith(("models/", "covers/")):
                 remove_stored_file(storage_root, path)
             else:
                 remove_stored_file(legacy_upload_dir, path)

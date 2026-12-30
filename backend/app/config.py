@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from pathlib import Path
 
@@ -9,6 +10,34 @@ from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
+DEFAULT_DATABASE_URL = f"sqlite:///{(BACKEND_DIR / 'data' / 'yes.db').as_posix()}"
+_POSTGRES_SCHEME_RE = re.compile(r"^postgres(?:ql)?(?:\+[A-Za-z0-9_]+)?://")
+
+
+def normalize_database_url(raw: str | None) -> str:
+    """把部署环境常见的数据库连接串规范为 SQLAlchemy 同步驱动 URL。
+
+    - 未配置 / 空字符串：回退本地 SQLite 默认路径（backend/data/yes.db）。
+    - ``postgres://``、``postgresql://``、``postgresql+asyncpg://`` 等统一转换为
+      ``postgresql+psycopg://``（本项目使用 SQLAlchemy 同步引擎 + psycopg 3；Neon pooled
+      与 direct 连接串都适用，查询参数与账号密码原样保留）。
+    - 相对路径 SQLite URL 锚定到 backend 目录，保证从仓库根目录执行 ``uvicorn main:app``
+      与在 backend 目录内启动指向同一个本地数据库文件。
+    """
+
+    text = (raw or "").strip()
+    if not text:
+        return DEFAULT_DATABASE_URL
+    if _POSTGRES_SCHEME_RE.match(text):
+        return _POSTGRES_SCHEME_RE.sub("postgresql+psycopg://", text, count=1)
+    if text.startswith("sqlite:///"):
+        remainder = text[len("sqlite:///"):]
+        if remainder and not remainder.startswith(":memory:"):
+            path_part, sep, query = remainder.partition("?")
+            if path_part and not re.match(r"^(?:[A-Za-z]:[\\/]|/|\\\\)", path_part):
+                absolute = (BACKEND_DIR / path_part).resolve().as_posix()
+                return f"sqlite:///{absolute}{sep}{query}"
+    return text
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
@@ -21,7 +50,16 @@ class Settings(BaseSettings):
 
     # --- 数据库 ---
     # 开发默认 SQLite；生产示例：postgresql+psycopg://user:pass@host:5432/yes
-    database_url: str = f"sqlite:///{(BACKEND_DIR / 'data' / 'yes.db').as_posix()}"
+    database_url: str = DEFAULT_DATABASE_URL
+    # 仅迁移脚本 / CLI 使用：Neon 控制台里的 Direct（非 pooled / 无 -pooler）连接串。
+    # 未设置时迁移回退到 DATABASE_URL。
+    database_url_unpooled: str = ""
+    # PostgreSQL / Neon 连接池：Serverless 实例使用小池、预检与定期回收；本地 SQLite 不使用。
+    database_pool_size: int = 2
+    database_max_overflow: int = 3
+    database_pool_recycle_seconds: int = 300
+    database_pool_timeout_seconds: int = 10
+    database_connect_timeout_seconds: int = 10
 
     # --- 认证 ---
     # 不提供任何硬编码默认密钥：未配置时为当前进程生成随机临时密钥（重启后旧 JWT 失效）
@@ -62,9 +100,58 @@ class Settings(BaseSettings):
     avatar_failure_ttl_seconds: int = 60
     avatar_timeout_seconds: float = 2.5
 
+    # --- EdgeOne / Cloudflare R2 对象存储（全部留空 = 本地 storage，开发默认）---
+    # 线上由 EdgeOne 环境变量注入；四个变量齐全才启用 R2，桶保持私有，下载使用短时预签名 URL
+    # 或受控代理流。部分配置视为部署错误，不静默回退本地磁盘。
+    r2_endpoint: str = ""
+    r2_access_key_id: str = ""
+    r2_secret_access_key: str = ""
+    r2_bucket: str = ""
+    r2_presign_ttl_seconds: int = 300
+    # 允许跨域访问后端的前端源（逗号分隔，如 https://app.example.com）；留空 = 仅同源，不添加 CORS 中间件
+    cors_allow_origins: str = ""
+
     @property
     def is_sqlite(self) -> bool:
-        return self.database_url.startswith("sqlite")
+        return self.sqlalchemy_database_url.startswith("sqlite")
+
+    @property
+    def sqlalchemy_database_url(self) -> str:
+        """应用运行时使用的规范化 URL（pooled Neon / SQLite）。"""
+
+        return normalize_database_url(self.database_url)
+
+    @property
+    def migration_database_url(self) -> str:
+        """迁移 / 建表使用的规范化 URL（优先 DATABASE_URL_UNPOOLED，否则回退 DATABASE_URL）。"""
+
+        return normalize_database_url(self.database_url_unpooled.strip() or self.database_url)
+
+    @property
+    def r2_enabled(self) -> bool:
+        return all(
+            value.strip()
+            for value in (
+                self.r2_endpoint,
+                self.r2_access_key_id,
+                self.r2_secret_access_key,
+                self.r2_bucket,
+            )
+        )
+
+    @property
+    def r2_partial(self) -> bool:
+        values = (
+            self.r2_endpoint,
+            self.r2_access_key_id,
+            self.r2_secret_access_key,
+            self.r2_bucket,
+        )
+        return any(value.strip() for value in values) and not self.r2_enabled
+
+    @property
+    def cors_origins(self) -> list[str]:
+        return [origin.strip().rstrip("/") for origin in self.cors_allow_origins.split(",") if origin.strip()]
 
     @property
     def using_default_secret(self) -> bool:

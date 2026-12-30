@@ -133,8 +133,19 @@ def read_settings(db: DbSession, _admin: AdminUser, settings: AppSettings) -> Se
 
 def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
     config = get_microsoft_oauth_config(db)
-    storage = get_storage_config(db, settings)
     retention = get_version_retention(db)
+    if settings.r2_enabled:
+        storage_bucket: str | None = settings.r2_bucket.strip()
+        storage_root = "r2"
+        storage_root_effective = f"r2://{storage_bucket}"
+        storage_available_bytes: int | None = None
+        storage_used_bytes = 0
+    else:
+        storage = get_storage_config(db, settings)
+        storage_root = storage.configured_root
+        storage_root_effective = str(storage.effective_root)
+        storage_available_bytes = storage.available_bytes
+        storage_used_bytes = storage.used_bytes
     return SettingsOut(
         auto_approve_authors=get_bool_setting(db, AUTO_APPROVE_AUTHORS, False),
         microsoft_oauth_enabled=config.enabled,
@@ -143,10 +154,10 @@ def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
         microsoft_redirect_uri=config.redirect_uri,
         microsoft_has_client_secret=config.has_client_secret,
         microsoft_oauth_ready=config.ready,
-        storage_root=storage.configured_root,
-        storage_root_effective=str(storage.effective_root),
-        storage_available_bytes=storage.available_bytes,
-        storage_used_bytes=storage.used_bytes,
+        storage_root=storage_root,
+        storage_root_effective=storage_root_effective,
+        storage_available_bytes=storage_available_bytes,
+        storage_used_bytes=storage_used_bytes,
         storage_legacy_file_count=count_legacy_upload_models(db),
         max_model_upload_bytes=get_model_upload_limit(db, settings),
         max_cover_upload_bytes=get_cover_upload_limit(db, settings),
@@ -214,6 +225,11 @@ def _apply_settings_update(payload: SettingsUpdate, db: DbSession, admin: User, 
 
     storage_value_to_store: str | None = None
     if payload.storage_root is not None:
+        if settings.r2_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="当前为 Cloudflare R2 存储模式（由 R2_* 环境变量管理），不支持修改本地 storage_root",
+            )
         try:
             target_root = validate_and_prepare_storage_root(payload.storage_root, settings)
         except StorageConfigError as exc:
@@ -288,6 +304,11 @@ def migrate_storage_root(
     admin: AdminUser,
     settings: AppSettings,
 ) -> StorageMigrationOut:
+    if settings.r2_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="当前为 Cloudflare R2 存储模式，不支持迁移本地 storage_root；外链模型仍保持原始 URL",
+        )
     try:
         result = migrate_storage(db, settings, payload.storage_root)
     except StorageConfigError as exc:

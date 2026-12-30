@@ -57,10 +57,32 @@ def cmd_init_db(args: argparse.Namespace, settings: Settings) -> int:
     engine, session_factory = _prepare(settings)
     try:
         with session_factory() as db:
-            config = get_storage_config(db, settings)
-            root = validate_and_prepare_storage_root(str(config.effective_root), settings)
             print("数据库已初始化，默认设置已写入。")
-            print(f"存储根目录：{root}（子目录 models/ covers/ tmp/ 已就绪）")
+            if settings.r2_enabled:
+                print(f"文件存储：Cloudflare R2（bucket={settings.r2_bucket.strip()}，本地 storage_root 不生效）")
+            else:
+                config = get_storage_config(db, settings)
+                root = validate_and_prepare_storage_root(str(config.effective_root), settings)
+                print(f"存储根目录：{root}（子目录 models/ covers/ tmp/ 已就绪）")
+        return 0
+    finally:
+        engine.dispose()
+
+
+def cmd_migrate_db(args: argparse.Namespace, settings: Settings) -> int:
+    """线上首次部署 / 升级建表：优先 DATABASE_URL_UNPOOLED（direct），否则回退 DATABASE_URL。
+
+    不使用应用运行时的 pooled 连接；使用 NullPool 一次性连接执行迁移后立即释放。
+    仅输出驱动 / 目标数据库类型，不打印连接串、用户名、密码或 Token。
+    """
+
+    migration_url = settings.migration_database_url
+    migration_settings = settings.model_copy(update={"database_url": migration_url})
+    engine = build_engine(migration_settings, migration=True)
+    try:
+        init_database(engine)
+        dialect = engine.dialect.name
+        print(f"数据库迁移完成（dialect={dialect}，migration_url={'unpooled/direct' if settings.database_url_unpooled.strip() else 'DATABASE_URL'}）。")
         return 0
     finally:
         engine.dispose()
@@ -141,6 +163,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init-db", help="建表并写入默认系统设置")
     p_init.set_defaults(func=cmd_init_db)
+
+    p_migrate = sub.add_parser(
+        "migrate-db",
+        help="线上迁移 / 建表：优先使用 DATABASE_URL_UNPOOLED（Neon direct），否则回退 DATABASE_URL",
+    )
+    p_migrate.set_defaults(func=cmd_migrate_db)
 
     p_admin = sub.add_parser("create-admin", help="创建初始管理员（role=admin, status=active）")
     p_admin.add_argument("--username", required=True, help="管理员用户名（3-32 位字母/数字/_.-）")

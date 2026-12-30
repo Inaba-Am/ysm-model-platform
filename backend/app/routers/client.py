@@ -19,8 +19,8 @@ from ..deps import AppSettings, ClientCurrent, DbSession
 from ..models import DEFAULT_MODEL_VERSION, Authorization, Model, utcnow
 from ..schemas import ClientModelOut, ClientSessionOut, ClientTokenInfoOut, UserOut
 from ..services.lifecycle import authorization_is_effective, model_is_downloadable
-from ..services.storage import resolve_stored_file
-from ..services.storage_config import get_storage_config
+from ..services.object_storage import get_object_storage
+from ..services.storage import StorageError
 
 logger = logging.getLogger(__name__)
 
@@ -134,15 +134,18 @@ def client_download_model(
         )
 
     stored = model.local_path or ""
-    storage_config = get_storage_config(db, settings)
-    target = resolve_stored_file(stored, storage_config.effective_root, settings.upload_dir)
-    if target is None:
+    storage = get_object_storage(db, settings)
+    suffix = Path(stored).suffix
+    try:
+        response = storage.download_response(
+            stored,
+            media_type="application/octet-stream",
+            filename=f"{model.name}{suffix}",
+            headers={"Cache-Control": "no-store"},
+        )
+    except StorageError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    if response is None:
         logger.error("client download file missing model_id=%s stored=%r", model.id, stored)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型文件不存在或已被移除")
-    suffix = Path(stored).suffix
-    return FileResponse(
-        path=target,
-        media_type="application/octet-stream",
-        filename=f"{model.name}{suffix}",
-        headers={"Cache-Control": "no-store"},
-    )
+    return response

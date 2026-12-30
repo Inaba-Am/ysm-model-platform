@@ -47,6 +47,7 @@ from ..services.model_versions import (
     ensure_current_version,
     sync_current_version_metadata,
 )
+from ..services.object_storage import get_object_storage
 from ..services.notifications import notify, notify_authorization
 from ..services.platform_policy import (
     get_cover_upload_limit,
@@ -62,18 +63,11 @@ from ..services.storage import (
     StorageError,
     UploadTooLargeError,
     hash_remote_file,
-    is_legacy_local_path,
-    remove_stored_file,
-    resolve_stored_file,
-    store_cover_upload,
-    store_model_upload,
 )
 from ..services.storage_config import (
     COVERS_DIR,
     MODELS_DIR,
     StorageConfigError,
-    ensure_storage_layout,
-    get_storage_config,
 )
 from ..utils import clean_model_description, clean_model_name, clean_model_version
 
@@ -262,13 +256,14 @@ def _commit_with_lifecycle(db: DbSession, *, action: str) -> None:
 
 
 def _run_retention(db: DbSession, model: Model, settings: AppSettings) -> None:
-    storage_config = get_storage_config(db, settings)
+    storage = get_object_storage(db, settings)
     apply_version_retention(
         db,
         model,
         get_version_retention(db),
-        storage_config.effective_root,
+        getattr(storage, "storage_root", None),
         settings.upload_dir,
+        storage=storage,
     )
     db.commit()
 
@@ -341,17 +336,16 @@ async def upload_model_file(
 ) -> ModelOut:
     cleaned = _parse_form_metadata(name=name, description=description, version=version)
     try:
-        storage_config = get_storage_config(db, settings)
-        ensure_storage_layout(storage_config.effective_root)
+        storage = get_object_storage(db, settings)
+        storage.prepare()
     except StorageConfigError as exc:
         await file.close()
         logger.error("upload storage unavailable: %s", exc)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"存储目录不可用：{exc}") from exc
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"存储不可用：{exc}") from exc
 
-    models_dir = storage_config.effective_root / MODELS_DIR
     limit = get_model_upload_limit(db, settings)
     try:
-        stored = await store_model_upload(file, models_dir, limit)
+        stored = await storage.store_model(file, limit)
     except UploadTooLargeError as exc:
         logger.warning("upload rejected author_id=%s reason=too_large", user.id)
         raise HTTPException(status_code=413, detail=str(exc)) from exc
@@ -390,7 +384,7 @@ async def upload_model_file(
     except Exception:
         db.rollback()
         logger.exception("保存上传模型记录失败 author_id=%s stored=%s", user.id, stored.stored_name)
-        remove_stored_file(storage_config.effective_root, relative_path)
+        storage.delete(relative_path)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="保存模型记录失败") from None
     db.refresh(model)
     logger.info(
@@ -660,15 +654,14 @@ async def update_model_file(
             await file.close()
             raise
     try:
-        storage_config = get_storage_config(db, settings)
-        ensure_storage_layout(storage_config.effective_root)
+        storage = get_object_storage(db, settings)
+        storage.prepare()
     except StorageConfigError as exc:
         await file.close()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"存储目录不可用：{exc}") from exc
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"存储不可用：{exc}") from exc
 
-    models_dir = storage_config.effective_root / MODELS_DIR
     try:
-        stored = await store_model_upload(file, models_dir, get_model_upload_limit(db, settings))
+        stored = await storage.store_model(file, get_model_upload_limit(db, settings))
     except UploadTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except InvalidUploadError as exc:
@@ -709,11 +702,11 @@ async def update_model_file(
         db.commit()
     except LifecycleError as exc:
         db.rollback()
-        remove_stored_file(storage_config.effective_root, relative_path)
+        storage.delete(relative_path)
         _raise_lifecycle(exc)
     except Exception:
         db.rollback()
-        remove_stored_file(storage_config.effective_root, relative_path)
+        storage.delete(relative_path)
         logger.exception("更新模型文件失败 model_id=%s", model_id)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="保存模型记录失败") from None
     db.refresh(model)
@@ -779,7 +772,7 @@ def list_model_versions(
 ) -> list[ModelVersionOut]:
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
-    storage_config = get_storage_config(db, settings)
+    storage = get_object_storage(db, settings)
     versions = db.scalars(
         select(ModelVersion).where(ModelVersion.model_id == model.id).order_by(ModelVersion.id.desc())
     ).all()
@@ -791,7 +784,7 @@ def list_model_versions(
             available = bool(
                 version.local_path
                 and version.file_deleted_at is None
-                and resolve_stored_file(version.local_path, storage_config.effective_root, settings.upload_dir)
+                and storage.exists(version.local_path)
             )
         out.append(
             ModelVersionOut(
@@ -833,16 +826,19 @@ def download_model_version(
         return RedirectResponse(url=version.download_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
     if version.file_deleted_at is not None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="该旧版本文件已按保留策略清理")
-    storage_config = get_storage_config(db, settings)
-    target = resolve_stored_file(version.local_path or "", storage_config.effective_root, settings.upload_dir)
-    if target is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="旧版本文件不存在或已被移除")
+    storage = get_object_storage(db, settings)
     suffix = Path(version.local_path or "").suffix or ".ysm"
-    return FileResponse(
-        path=target,
-        media_type="application/octet-stream",
-        filename=f"{version.name}-{version.version}{suffix}",
-    )
+    try:
+        response = storage.download_response(
+            version.local_path or "",
+            media_type="application/octet-stream",
+            filename=f"{version.name}-{version.version}{suffix}",
+        )
+    except StorageError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    if response is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="旧版本文件不存在或已被移除")
+    return response
 
 
 # ----------------------------- 封面 -----------------------------
@@ -860,14 +856,13 @@ async def upload_model_cover(
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
     try:
-        storage_config = get_storage_config(db, settings)
-        ensure_storage_layout(storage_config.effective_root)
+        storage = get_object_storage(db, settings)
+        storage.prepare()
     except StorageConfigError as exc:
         await file.close()
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"存储目录不可用：{exc}") from exc
-    covers_dir = storage_config.effective_root / COVERS_DIR
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"存储不可用：{exc}") from exc
     try:
-        stored = await store_cover_upload(file, covers_dir, get_cover_upload_limit(db, settings))
+        stored = await storage.store_cover(file, get_cover_upload_limit(db, settings))
     except UploadTooLargeError as exc:
         raise HTTPException(status_code=413, detail=str(exc)) from exc
     except InvalidUploadError as exc:
@@ -890,11 +885,11 @@ async def upload_model_cover(
         db.commit()
     except Exception:
         db.rollback()
-        remove_stored_file(storage_config.effective_root, relative_path)
+        storage.delete(relative_path)
         logger.exception("保存模型封面失败 model_id=%s", model_id)
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="保存模型封面失败") from None
     if old_cover and old_cover != relative_path:
-        remove_stored_file(storage_config.effective_root, old_cover)
+        storage.delete(old_cover)
     db.refresh(model)
     logger.info("model cover updated id=%s operator_id=%s", model.id, user.id)
     return _to_model_out(request, db, model)
@@ -923,8 +918,8 @@ def delete_model_cover(
         model.updated_at = utcnow()
         sync_current_version_metadata(db, model)
         db.commit()
-        storage_config = get_storage_config(db, settings)
-        remove_stored_file(storage_config.effective_root, old_cover)
+        storage = get_object_storage(db, settings)
+        storage.delete(old_cover)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -944,16 +939,19 @@ def get_model_cover(
         if not placeholder.is_file():
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="暂无封面")
         return FileResponse(placeholder, media_type="image/svg+xml")
-    storage_config = get_storage_config(db, settings)
-    target = resolve_stored_file(model.cover_image_path, storage_config.effective_root, settings.upload_dir)
-    if target is None:
+    storage = get_object_storage(db, settings)
+    suffix = Path(model.cover_image_path or "").suffix.lower()
+    try:
+        response = storage.download_response(
+            model.cover_image_path,
+            media_type=COVER_MEDIA_TYPES.get(suffix, "application/octet-stream"),
+            headers={"Cache-Control": "private, max-age=60"},
+        )
+    except StorageError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    if response is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="封面文件不存在或已被移除")
-    suffix = Path(model.cover_image_path).suffix.lower()
-    return FileResponse(
-        target,
-        media_type=COVER_MEDIA_TYPES.get(suffix, "application/octet-stream"),
-        headers={"Cache-Control": "private, max-age=60"},
-    )
+    return response
 
 
 # ----------------------------- 授权管理 -----------------------------
@@ -1154,14 +1152,17 @@ def download_model(
         return RedirectResponse(url=model.download_url, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
     stored = model.local_path or ""
-    storage_config = get_storage_config(db, settings)
-    target = resolve_stored_file(stored, storage_config.effective_root, settings.upload_dir)
-    if target is None:
+    storage = get_object_storage(db, settings)
+    suffix = Path(stored).suffix
+    try:
+        response = storage.download_response(
+            stored,
+            media_type="application/octet-stream",
+            filename=f"{model.name}{suffix}",
+        )
+    except StorageError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from None
+    if response is None:
         logger.error("uploaded model file missing model_id=%s stored=%r", model.id, stored)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="模型文件不存在或已被移除")
-    suffix = Path(stored).suffix
-    return FileResponse(
-        path=target,
-        media_type="application/octet-stream",
-        filename=f"{model.name}{suffix}",
-    )
+    return response

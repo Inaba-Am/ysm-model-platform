@@ -634,3 +634,43 @@ def test_only_one_edgeone_fastapi_entry_literal_and_cloud_function_exposes_exist
     assert isinstance(local_module.app, FastAPI)
     assert set(local_module.app.openapi()["paths"]) == schema_paths
     assert {getattr(route, "path", "") for route in local_module.app.routes} == paths
+
+
+def test_edgeone_requirements_pin_boto3_botocore_and_bundle_docs_runtime_fallback():
+    cloud_requirements = (REPO_ROOT / "cloud-functions" / "requirements.txt").read_text(encoding="utf-8")
+    requirement_lines = [
+        line.strip() for line in cloud_requirements.splitlines() if line.strip() and not line.strip().startswith("#")
+    ]
+    for expected in ("boto3==1.35.99", "botocore==1.35.99", "s3transfer==0.10.4"):
+        assert expected in requirement_lines, expected
+    assert not any(line.startswith("boto3==") and line != "boto3==1.35.99" for line in requirement_lines)
+    assert not any(line.startswith("botocore==") and line != "botocore==1.35.99" for line in requirement_lines)
+    local_requirements = (REPO_ROOT / "backend" / "requirements.txt").read_text(encoding="utf-8")
+    for expected in ("boto3==1.35.99", "botocore==1.35.99", "s3transfer==0.10.4"):
+        assert expected in local_requirements
+
+    edgeone = json.loads((REPO_ROOT / "edgeone.json").read_text(encoding="utf-8"))
+    includes = edgeone["cloudFunctions"]["python"]["includeFiles"]
+    assert "cloud-functions/vendor/**" in includes
+    vendor_root = REPO_ROOT / "cloud-functions" / "vendor"
+    botocore_docs = vendor_root / "botocore_extra" / "docs"
+    boto3_docs = vendor_root / "boto3_extra" / "docs"
+    for relative in (
+        "__init__.py",
+        "docstring.py",
+        "service.py",
+        "bcdoc/__init__.py",
+        "bcdoc/docstringparser.py",
+        "bcdoc/restdoc.py",
+        "bcdoc/style.py",
+    ):
+        assert (botocore_docs / relative).is_file(), relative
+    for relative in ("__init__.py", "docstring.py", "resource.py", "service.py"):
+        assert (boto3_docs / relative).is_file(), relative
+    # translator.py 仅用于 Sphinx 文档构建并依赖 docutils/sphinx，不进入运行时 fallback
+    assert not (botocore_docs / "translator.py").exists()
+    assert (vendor_root / "botocore_extra" / "README.txt").is_file()
+    assert (vendor_root / "boto3_extra" / "README.txt").is_file()
+    entry = (REPO_ROOT / "cloud-functions" / "[[default]].py").read_text(encoding="utf-8")
+    assert "_ensure_optional_dependency_docs()" in entry
+    assert '("botocore", "botocore_extra"), ("boto3", "boto3_extra")' in entry

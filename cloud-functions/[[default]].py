@@ -42,6 +42,59 @@ def _candidate_roots() -> list[Path]:
     return roots
 
 
+def _ensure_optional_dependency_docs() -> None:
+    """EdgeOne 依赖打包可能裁剪 boto3/botocore 的 docs 子包；缺失时挂载随函数打包的 1.35.99 运行库副本。
+
+    正常情况下安装的包自带 docs 时直接返回；只有 ImportError 时才启用
+    vendor/botocore_extra 或 vendor/boto3_extra（这些目录本身不含包的 __init__.py，
+    不会覆盖完整包，只追加到对应包的 __path__ 供 ``import <pkg>.docs`` 解析）。
+    """
+
+    for package_name, vendor_dirname in (("botocore", "botocore_extra"), ("boto3", "boto3_extra")):
+        try:
+            spec = importlib.util.find_spec(package_name)
+        except (ImportError, ValueError, AttributeError):
+            continue
+        if spec is None or spec.submodule_search_locations is None:
+            continue
+        loaded_package = sys.modules.get(package_name)
+        search_locations = (
+            list(loaded_package.__path__)
+            if loaded_package is not None and hasattr(loaded_package, "__path__")
+            else list(spec.submodule_search_locations)
+        )
+        if any((Path(location) / "docs" / "__init__.py").is_file() for location in search_locations):
+            continue
+        vendor_path: str | None = None
+        for root in _candidate_roots():
+            found = False
+            for rel in (("vendor", vendor_dirname), ("cloud-functions", "vendor", vendor_dirname)):
+                candidate = root.joinpath(*rel)
+                if not (candidate / "docs" / "__init__.py").is_file():
+                    continue
+                vendor_path = str(candidate)
+                found = True
+                break
+            if found:
+                break
+        if vendor_path is None:
+            continue
+        if loaded_package is not None:
+            if hasattr(loaded_package, "__path__") and vendor_path not in loaded_package.__path__:
+                loaded_package.__path__.append(vendor_path)
+            continue
+        # boto3 的 __init__ 会在导入时立刻访问 boto3.docs；必须在执行包体前把 vendor
+        # 目录放入模块 __path__，因此手动 module_from_spec + exec_module 预加载。
+        spec.submodule_search_locations = list(search_locations) + [vendor_path]
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[package_name] = module
+        try:
+            spec.loader.exec_module(module)
+        except Exception:
+            sys.modules.pop(package_name, None)
+            raise
+
+
 def _load_backend_main():
     roots = _candidate_roots()
     for root in roots:
@@ -60,6 +113,8 @@ def _load_backend_main():
     )
 
 
+
+_ensure_optional_dependency_docs()
 _backend_main = _load_backend_main()
 
 

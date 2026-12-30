@@ -5,7 +5,8 @@
       "maxDuration": 120,
       "includeFiles": [
         "backend/app/**",
-        "cloud-functions/backend/app/**"
+        "cloud-functions/backend/app/**",
+        "cloud-functions/vendor/**"
       ]
     }
   }

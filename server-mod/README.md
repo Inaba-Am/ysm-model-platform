@@ -82,7 +82,7 @@ gradlew.bat build
 | `reload_timeout_seconds` | `30` | 等待 YSM 重载完成反馈超时（5..300 秒）；超时只记录错误 / 降级，不崩服、不误记授权 |
 | `auto_cleanup_enabled` | `true` | Phase 3C 自动清理开关。`false` 时定时检查 / 进服退出 / `cleanup run` 均不删除任何模型（零引用模型可仍显示待清理但不会执行；`cleanup_on_server_stop` 也不会绕过）；`keep_unreferenced_models=true` 时零引用模型不进入待清理并永不自动删除 |
 | `cleanup_grace_days` | `3` | 引用数变为 0 后进入 `pending_cleanup` 的宽限期（天，默认 3，允许 0..3650，支持小数如 `0.001` ≈ 86 秒用于测试；**不会在引用归零同一刻立即删除**，必须到期后由清理检查执行） |
-| `cleanup_check_interval_hours` | `6` | 定时清理检查间隔（小时，默认 6，允许 0.0001..168，支持小数用于测试）；另在玩家进服 / 退出（`PlayerLoggedInEvent` / `PlayerLoggedOutEvent`）、`/ysmplatform cleanup run`、手动 sync / lookup 更新引用后按需触发检查 |
+| `cleanup_check_interval_hours` | `6` | 定时清理检查间隔（小时，默认 6，允许 0.0001..168，支持小数用于测试）；另有玩家进服 / 退出（`PlayerLoggedInEvent` / `PlayerLoggedOutEvent`）、管理员 `/ysmplatform cleanup run`、配置 reload 重排定时器、以及开启 `cleanup_on_server_stop` 时的正常停服触发已到期清理。`lookup` / `sync` / `rescan` 只更新引用、待清理标记或宽限期，不直接执行清理删除 |
 | `cleanup_on_server_stop` | `false` | 服务器正常停止（`ServerStoppingEvent`）时是否执行一次**已到期**清理（默认 false）；只处理宽限期已到期的平台管理模型，仍要求引用为 0 / 残留在线可清 / 路径合法；停止时清理不调用 YSM reload（下次启动扫描生效），仍遵循 `auto_cleanup_enabled` 和 `keep_unreferenced_models` |
 
 > 三个 Phase 3B 核心开关默认 `true`（独立服开箱即用）；API Key 未配置时仍不会发起任何请求 / 下载。非法值回退默认并产生不含 Key 原文的配置提示；`reload` 遇到 TOML 格式错误保留旧配置 / 旧查询服务。

@@ -634,7 +634,7 @@ cd backend
 9. **阶段二客户端基础与阶段三 Paper/Spigot 服务端插件均已实现；原阶段三客户端广播取消 / 降级**：`client-mod/` 只做 Forge 1.20.1 仅客户端基础（见第 15–18 节）；原阶段三「单人 / 局域网客户端广播 + YSM 网络协议适配」不再作为主线，不再研究、不实现、不发送 YSM 网络数据包 / 频道，禁止臆造 YSM 协议、频道名或 payload（原因见第 20 节）；阶段三 `server-plugin/` 只做正版在线服务器的 API Key lookup / 提示 / 管理员命令（见第 21 节与 `STAGE3_RESEARCH.md`）；仍没有 YSM 协议适配（`ysm-adapter`）、任何自有或 YSM 频道 / payload、客户端广播或联机同步指令；原阶段四 Forge 服务端模组降为远期可选社区扩展。OAuth 仅解决网页登录时的正版身份验证；服务端插件通过 `X-API-Key` 按 UUID lookup，与客户端令牌 / 网页 JWT 分离。
 10. 其余限制：外链自动哈希存在 SSRF 面（可关闭 `REMOTE_HASH_ENABLED`）、外链 URL 的后缀 / 文件头 / 大小 / 哈希校验留待客户端阶段、上传未重新解码图片像素（封面只做文件头魔数 + 扩展名校验）、Web 令牌存 localStorage（生产请加 HTTPS / CSP）。模型 `.ysm` 预检只校验 YSGP 头 / 基础结构，不验证内部加密完整性，也不解密或执行模型。
 11. **存储迁移范围与耗时**：迁移覆盖 DB 中 `source_type=upload` 且未处于 deleted/purged 的模型记录；外链模型不迁移；`covers/` 现已用于封面业务、`tmp/` 仍为预留，未登记在 models 表的孤立旧文件不会被自动搬运或删除。后台迁移在单个管理员 HTTP 请求内同步执行，大文件 / 慢磁盘可能耗时较长，必要时请用独立脚本在维护窗口执行并适当调大反向代理超时。迁移成功后旧副本保留会暂时占用双份空间，确认无误后由运维清理。
-12. **增量生命周期**：7 天缓冲 / 清理窗口当前为常量（`BUFFER_DAYS=7`、`PURGE_DAYS=7`）；后台清理任务默认每 300 秒运行，应用停机期间不会执行，重启或管理员手动 `POST /api/admin/cleanup/run` 补齐；版本记录永久保留，清理只删旧文件并标记；软删除 / 撤销 / 已清理模型保留墓碑行与审计记录。通知仅站内（无邮件 / 短信 / Webhook）。
+12. **增量生命周期**：7 天缓冲 / 清理窗口当前为常量（`BUFFER_DAYS=7`、`PURGE_DAYS=7`）；后台清理任务默认每 300 秒运行，应用停机期间不会执行，重启或管理员手动 `POST /api/admin/cleanup/run` 补齐；**EdgeOne Serverless 上后台循环只随实例存活、不可靠（默认 300s 超过 maxDuration 120s），7 天队列实际到期推进靠管理员手动触发清理接口，读取时的到期判断只做访问拒绝，详见 27.10**；版本记录永久保留，清理只删旧文件并标记；软删除 / 撤销 / 已清理模型保留墓碑行与审计记录。通知仅站内（无邮件 / 短信 / Webhook）。
 13. **阶段二客户端更新替换规则（已实现并自动化验证）**：先下载到平台管理目录内 `.tmp/*.part` 临时文件 → 校验类型（YSGP 文件头）/ 大小 / SHA-256 → 全部通过才原子替换 → 任一失败删除临时文件并保留旧模型与旧清单 → 本地每个模型只留当前生效版本（改名时删除旧文件名文件）→ 已有模型更新后提示“重启游戏后生效” → 撤销 / 删除只清理平台管理目录中清单记录过的文件，不碰玩家自己放在 YSM 目录里的文件 → 新模型 / 更新 / 清理只给明确聊天栏提示（**不自动执行任何 `/ysm` 指令、不自动重载 YSM、不自动切换模型**；提示里的 `/ysm model reload` 只是给玩家的文字建议）。服务端桥接插件已由阶段三实现（仅查询 / 提示，不含客户端 payload）；仍不存在 `ysm-adapter`、YSM 协议 / 广播代码；公开市场仅平台 Web 市场，不含支付 / 交易。
 
 ## 13. 参考资料
@@ -1436,7 +1436,7 @@ command-templates: []                       # 默认不执行任何外部命令�
 | `BOOTSTRAP_ADMIN_MINECRAFT_UUID` | 可选 | 生产可设首个管理员正版 UUID（也可后台指定） | 首次 Microsoft OAuth 登录自动管理员 |
 | `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖） | 可调；受 EdgeOne 请求体约 6MB 限制，当前流式上传模型请 ≤ 约 5–6MB | 外链哈希也受模型上限约束 |
 | `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | true / 30 | 默认；serverless 可适当调低超时 | 登记外链时是否后端拉取计算 SHA-256 |
-| `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 可设 false 或依赖管理员手动清理；Serverless 后台循环只随实例存活 | 模型 / 授权生命周期清理 |
+| `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 可设 false 或依赖管理员手动清理；EdgeOne Serverless 后台循环只随实例存活、默认 300s 超过 maxDuration 120s，不可依赖（见 27.10） | 模型 / 授权生命周期清理 |
 | `MICROSOFT_*` OAuth 配置 | 管理后台数据库 `system_settings` | 管理后台填写，不提交环境变量 | 不是本部署新增环境变量；重定向 URI 指向线上域名 `/api/auth/microsoft/callback` |
 | `AVATAR_*`、`APP_NAME`、`LOG_LEVEL` | 既有默认 | 可选 | 保持原功能 |
 
@@ -1531,6 +1531,16 @@ DATABASE_URL_UNPOOLED="postgresql://<user>:<password>@<direct-host>/<database>?s
 - 后端：`app/config.py`（DATABASE_URL / UNPOOLED / pool / R2 / CORS 配置与规范化）、`app/database.py`（psycopg URL / Neon 池 / NullPool 迁移）、`app/main.py`（configure_app / app_lifespan / R2 启动跳过本地目录 / PG 不自动 DDL / CORS）、`app/schemas.py` 未变字段兼容、`app/routers/models.py` / `client.py` / `server.py` / `admin.py`（对象存储上传 / 下载 / 删除 / 管理设置）、`app/services/storage.py`（共享 YSGP 文件头校验）、`app/services/object_storage.py`（新增 StorageBackend / LocalObjectStorage / R2ObjectStorage）、`app/services/lifecycle.py` / `model_versions.py`（存储抽象删除）、`app/cli.py`（migrate-db）、`scripts/migrate_db.py`（新增）、`app/static/app.js`（R2 只读存储卡片）；新增 `tests/test_deployment_adaptation.py` 9 项。
 - 文档：`README.md` 顶部状态 + 本节第 27 节、`PROGRESS.md` 顶部部署适配条目。
 - 不提交任何 `.env` / 连接串 / 密钥 / 数据库 / 上传文件；`client-mod/` / `server-mod/` 未改。
+
+### 27.10 EdgeOne 无原生定时触发时「7 天待删除队列 / 通知」的实际到期机制
+
+- **当前配置事实**：`edgeone.json` 只有 `outputDirectory`、`cloudFunctions.python.maxDuration`、`cloudFunctions.python.includeFiles`，**没有 `schedules` 或任何平台定时触发器配置**；本项目没有实现 EdgeOne 原生 schedule，也没有外部定时任务代码。
+- **`run_cleanup()` 的全部调用入口只有两个**：
+  1. `backend/app/main.py` 的 lifespan 后台任务 `_cleanup_loop`：应用实例启动后先 `asyncio.sleep(CLEANUP_INTERVAL_SECONDS)`（默认 300 秒），再在线程池调用 `run_cleanup()`，之后循环；受 `CLEANUP_BACKGROUND_ENABLED`（默认 `true`）控制。该 asyncio 任务只在当前函数进程存活且未被冻结时推进；EdgeOne Serverless 按请求执行、单次函数 `maxDuration=120s`，默认 300 秒间隔在单次调用内到不了，请求结束后实例也可能被冻结 / 回收，因此**在 EdgeOne 上不能依赖这个循环保证到期清理**（调小间隔也只在该实例持续存活期间有效，仍不是平台级定时任务）。
+  2. 管理员手动接口 `POST /api/admin/cleanup/run`：后台 `/admin/` 的「删除 / 撤销队列」页「立即执行到期清理（物理删除）」按钮触发；要求管理员登录，并提交强确认请求体（`confirm=true`、`acknowledge_immediate=true`、`confirm_text` 为 `清理` / `立即清理` / `cleanup`）。这是当前 EdgeOne 上可靠推进到期状态 / 通知 / 文件清理的实际方式。
+- **惰性检查只做“访问拒绝”，不会推进到期状态**：`authorization_is_effective()` 与 `model_is_downloadable()` 在查询 / 客户端同步 / 下载等读取路径比较 `revoke_after` / `delete_after` 与当前时间；已到期的 `pending_revoke` 授权 / `pending_delete` 模型会立即对这些接口表现为不可用（不再出现在可用授权列表、不能下载等）。但读取时**不会**把数据库状态改成 `revoked` / `deleted` / `purged`、不会发送到期通知、不会删除模型 / 封面 / 旧版本文件、不会执行版本保留清理。`GET /api/admin/queues` 仅按当前状态查询并显示 `execute_after` / `purge_after` / 历史，同样不调用 `run_cleanup()`。
+- **通知实际何时产生**：进入 7 天缓冲时，`request_model_delete` / `request_authorization_revoke` 会立即发“将在 7 天后删除 / 撤销”的通知；真正的到期通知（`model_deleted`、`authorization_revoked` 等）只在 `run_cleanup()` 实际推进已到期项时创建并发送。管理员未手动触发清理前，即使当前时间已超过 `execute_after`，队列中的项仍可能保持 `pending_delete` / `pending_revoke`（文件仍保留在后端存储，但下载 / 可用性检查已按时限拒绝），用户不会收到“已到期删除 / 已撤销”的通知。
+- **当前 EdgeOne 线上操作步骤**：管理员登录 `/admin/` → 打开「删除 / 撤销队列」→ 在到期后点击「立即执行到期清理（物理删除）」并完成确认（或直接带管理员 JWT 调用 `POST /api/admin/cleanup/run`）。一次执行会统一处理所有已到期 7 天缓冲（撤销 / 删除状态、到期通知、物理清理到期文件、已撤销授权标记清理、旧版本保留策略）以及立即删除项；尚未到期的缓冲项不受影响。若需要无人值守的定时到期，需要另行提供外部定时触发（当前仓库未实现、未配置），不能依赖 `edgeone.json` 的 `schedules`（不存在该配置）。
 
 ## 28. 收尾修改：账号硬删除 + API Key 删除 + 关闭测试登录前确保真实管理员可登录（2026-12-30）
 

@@ -69,7 +69,7 @@ public final class SettingsStore {
         DEFAULTS.put(ServerSettings.KEY_AUTO_CLEANUP_ENABLED, ServerSettings.DEFAULT_AUTO_CLEANUP_ENABLED);
         COMMENTS.put(
                 ServerSettings.KEY_AUTO_CLEANUP_ENABLED,
-                "无人授权平台管理模型自动清理开关（默认 true）。false 时不标记/不执行自动删除（定时检查与 /ysmplatform cleanup run 均不删除），已下载模型保留。只追踪本服务器来过/查询过的玩家，不代表全站注册用户。");
+                "无人授权平台管理模型自动清理开关（默认 true）。false 时不执行自动删除（定时检查、玩家进服/退出、停服清理与 /ysmplatform cleanup run 均不删除任何模型；零引用模型仍可能进入 pending_cleanup 供查看但不会删除），已下载模型保留。只追踪本服务器来过/查询过的玩家，不代表全站注册用户。");
         DEFAULTS.put(ServerSettings.KEY_CLEANUP_GRACE_DAYS, ServerSettings.DEFAULT_CLEANUP_GRACE_DAYS);
         COMMENTS.put(
                 ServerSettings.KEY_CLEANUP_GRACE_DAYS,

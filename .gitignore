@@ -53,3 +53,8 @@ secrets/
 api_keys*.json
 api_keys*.txt
 client_secret*
+
+# --- 阶段三 Forge 服务端模组：Gradle 构建产物与本地运行目录 ---
+server-mod/build/
+server-mod/.gradle/
+server-mod/run/

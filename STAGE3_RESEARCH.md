@@ -1,7 +1,6 @@
 # 阶段三调研：Forge 1.20.1 服务端模组 / 兼容层（路线纠正后）
 
-> 调研日期：2026-12-30。**本文只做调研与路线记录，不包含服务端模组实现。**
-> 路线纠正：原「Paper/Spigot 1.20.1 服务端插件（`server-plugin/`）」路线**已取消并废弃**（该目录是上一轮已提交的历史代码，不再继续开发，详见 `README.md` 与 `PROGRESS.md`）；阶段三改为 **Forge 1.20.1 服务端 + YSM 2.6.5 模组 + 本平台 Forge 服务端模组 / 兼容层**，先调研再决定最小实现。
+> 调研日期：2026-12-30；**Phase 3A 实施后更新**：原「Paper/Spigot 1.20.1 服务端插件（`server-plugin/`）」路线**已取消并物理删除**（独立清理提交 `28b2a66`；仅由它使用的后端 `include=version` 增量与测试已回退）；阶段三现为 **Forge 1.20.1 服务端 + YSM 2.6.5 模组 + 本平台 Forge 服务端模组 `server-mod/`（modId `ysm_platform_server` 0.1.0，Forge 47.3.0 基线）**，**Phase 3A MVP 已实现**（仅进服查询 / 缓存 / 安全日志 / 可选仅提示在线 OP / `/ysmplatform lookup|status|reload`；不下载 / 不放置服务端模型、不执行 `/ysm`、不改 `client-mod/`、不开自定义通道、不伪造 YSM 协议、不做 DRM）。下文第 1–2 节为调研结论，第 3 / 5 节标注实际实现与后续可选，第 6 节为用户已确认答复与仍待手动验收项，第 8 节为 Phase 3A 实现与验证记录。
 >
 > 安全模型：**防小人不防君子，不做 DRM / 不做强控**。平台负责按正版 UUID 查询授权、客户端凭独立客户端令牌下载授权模型并落到本地 YSM 目录提示；模型一旦到服务端或客户端本地，服主 / 玩家如何复制、分发、修改，平台不做 DRM。平台自身 API 权限（lookup 必须 `X-API-Key`、非公开模型不通过公开接口泄露、客户端令牌 UUID 校验）继续保留。
 >
@@ -13,7 +12,7 @@
 2. **YSM 2.6.5 Forge 1.20.1 存在原生服务端模型同步**：官方 Modrinth 项目说明写明“玩家进入服务器时，服务端会自动把模型同步到玩家电脑”；服务端启动会生成 `config/yes_steve_model/`（含 `custom/`、`auth/`、`cache/` 等），把模型放到服务端 `config/yes_steve_model/custom/`（无需授权）或 `config/yes_steve_model/auth/`（需 `/ysm auth` 授权）后，由 YSM 服务端扫描、准备缓存并原生分发给客户端；**其他客户端不需要手动预先放置同一个 `.ysm` 才能看到使用该模型的玩家**（前提是 YSM 服务端同步正常工作且客户端安装 YSM）。如果模型只存在于某玩家本地目录（例如阶段二客户端把模型下到自己的 `config/yes_steve_model/custom/ysm-platform/<uuid>/`），YSM 默认是**服务端 → 客户端**下发，不会把本地模型自动上传到服务端；其他没装该模型的客户端无法看到该模型（除非服主也把它放到服务端 YSM 目录或客户端各自已有）。
 3. **原生同步 2.6.5 专服存在未关闭的可靠性问题**：官方 issue #444（2026-10-03 创建，仍 open）报告 YSM `2.6.5-forge+mc1.20.1` 在专用服务器上出现“索引传成功、`cache/server` 已生成，但客户端 `cache/client` 0 文件、永久卡在同步中”，在 Linux 容器与本地 Windows 服务端均复现，根因尚未公布。该 issue 环境是 `online-mode=false`，但机制相同，正版在线服也必须实机验证。**因此不能把“服务端原生同步”当成平台保证**；降级方案见第 5 节。
 4. **YSM 有服务端命令，但没有发现适合平台自动调用的安全“单玩家刷新 / 提示”命令**：`/ysm model reload`（OP ≥ 2）会重扫全部模型并向在线玩家分发变更，是全局操作；`/ysm auth`（OP ≥ 2）修改 YSM 自身的模型授权；`/ysm model set`（OP ≥ 2，可选 `ignore_auth`）会强制切换玩家模型（平台明确不做自动切模）。`/ysm ping` 无权限要求但只做版本检查且仅玩家可执行。**结论：平台模组 MVP 默认不自动执行任何 `/ysm` 指令**；后续如允许，只能由服主显式配置，且优先考虑仅“模型新增/更新后重载”之类的显式开关，默认关闭。
-5. **可选“服务端下载 / 准备授权模型到 YSM 目录”目前缺少后端接口**：现有 `GET /api/users/lookup/{uuid}`（`X-API-Key`）只返回 `{id,name[,version]}` 元数据，不返回下载地址 / 文件内容；现有下载接口分别要求用户 JWT 或客户端令牌，**服务端模组的 API Key 不能直接下载**。如要做可选服务端准备，需要后端新增“仅 API Key + 目标 UUID 的有效授权”下载契约，并做哈希 / 大小 / 原子写 / 路径白名单；本阶段只调研，不实现。最小 MVP 建议先做 **进服查询 + 管理记录 / 可选管理员通知**，不下载、不改 YSM 目录、不执行 `/ysm`。
+5. **可选“服务端下载 / 准备授权模型到 YSM 目录”目前缺少后端接口，Phase 3A 不做**：现有 `GET /api/users/lookup/{uuid}`（`X-API-Key`）只返回 `{id,name}` 元数据（Paper 时期的 `include=version` 已随清理回退），不返回下载地址 / 文件内容；现有下载接口分别要求用户 JWT 或客户端令牌，**服务端模组的 API Key 不能直接下载**。如未来要做可选服务端准备，需要后端新增“仅 API Key + 目标 UUID 的有效授权”受控下载契约，并做哈希 / 大小 / 原子写 / 路径白名单；默认关闭、由服主显式确认写 `custom/` 的风险，平台不自动 `/ysm auth`，`/ysm model reload` 仅可作为未来显式配置且默认关闭，本阶段不实现。**已实施的 Phase 3A 最小 MVP** = 服务端进服查询 / TTL 缓存 / 安全日志 / 可选仅提示在线 OP / 管理员命令与状态；不下载、不改 YSM 目录、不执行 `/ysm`、不改 `client-mod/`、不开自定义通道。
 
 ## 1. Forge 1.20.1 服务端模组构建与运行要求
 
@@ -103,38 +102,46 @@
 
 ## 3. 本平台 Forge 服务端模组最小职责与可行性
 
-### 3.1 模块定位与配置建议（调研结论，尚未创建代码）
+### 3.1 模块定位与配置（✅ Phase 3A 已按此实现）
 
-- 建议独立新模块目录 `server-mod/`（或 `forge-server-mod/`，最终名待确认），modId `ysm_platform_server`，jar 独立版本（如 `ysm-platform-server-0.1.0.jar`），只装服务端 `mods/`；旧 `server-plugin/` 已废弃，不复用其 Paper API / `plugin.yml` / Bukkit 代码。
-- 构建沿用 `client-mod` 的 ForgeGradle 6.0.54 + Gradle 8.8 + JDK 17 + foojay；`mods.toml` 为 Forge 1.20.1 格式；`displayTest="IGNORE_SERVER_VERSION"`；主类 `@Mod("ysm_platform_server")`；仅服务端逻辑，不引用客户端类；配置用 `ForgeConfigSpec`（`ModConfig.Type.COMMON` 或 `SERVER`；正式 1.20.1 实际 API 名称 / 注册方式应在实现前用 Forge 47.3.0 编译核对，不凭记忆写）。建议配置项：
-  - `api-base-url`（默认空 = 关闭查询）、`api-key`（默认空；仅存服务端配置，日志 / 命令 / 异常永不明文打印）；
-  - `lookup-timeout-seconds`（默认 3~5）、`cache-seconds`（默认 300）、`failure-cache-seconds`（默认 15）、`max-concurrent-requests`（默认 2）、`max-queued-requests`（默认 32）；
-  - `log-level`、`notify-admins` / `log-authorized-summary`（默认安全值）；
-  - 可选扩展项全部默认关闭：`download-authorized-models: false`（服务端准备到 YSM 目录，需要后端新接口）、`auto-run-ysm-reload: false`（显式服主开关，默认不执行任何 `/ysm` 指令）、`enable-client-notify-channel: false`（自有通道，需要客户端模组升级）。
-- API Key 仅用于服务端 → 平台后端 lookup（`X-API-Key`）；**绝不**把 API Key、客户端令牌、网页 JWT 发给客户端或其他玩家；客户端令牌仍只在客户端本地会话文件，用于 `/api/client/*`。
+- **实际模块**：`server-mod/`，modId `ysm_platform_server`，版本 `0.1.0`，jar `server-mod/build/libs/ysm-platform-server-mod-0.1.0.jar`（约 53 KB），只装服务端 `mods/`；旧 `server-plugin/` 已物理删除，没有复用其任何 Paper/Bukkit 代码。构建：ForgeGradle 6.0.54 + Gradle 8.8 + JDK 17（foojay 0.7.0）+ official mappings 1.20.1 + Forge 1.20.1-47.3.0 + `reobfJar`；**47.3.0 为基线与冒烟版本；47.4.x 仅兼容说明 / 可选验证，未在本轮验证**。`gradle.properties` 无本机 JDK 路径；`JAVA_HOME` 或仓库外用户级 `org.gradle.java.home` + README JDK17 说明。
+- `META-INF/mods.toml`：modId `ysm_platform_server`、version `0.1.0`、`displayTest="IGNORE_SERVER_VERSION"`、依赖 forge `[47,)` / minecraft `[1.20.1,1.21)`；`pack.mcmeta` pack_format 15；主类 `@Mod("ysm_platform_server")` 仅当 `FMLEnvironment.dist == Dist.DEDICATED_SERVER` 时注册 FORGE EVENT_BUS 与运行时，物理客户端 / 集成服务器仅打印禁用说明、不读配置 / 不查询 / 不开通道。主代码不引用任何客户端类或 YSM 类。
+- **实际配置**（不是 ForgeConfigSpec；为支持 `/ysmplatform reload` 使用 Forge 自带 NightConfig TOML 读写 `FMLPaths.CONFIGDIR/ysm_platform_server.toml`，首次生成含中文注释默认文件；缺失键追加不覆盖既有值；坏值回退默认并产生不含 Key 值的配置提示；坏 TOML 异常只含异常类名，不回显含 Key 的行）：
+  - `api_base_url = ""`（默认空 = 关闭后端查询；http/https 绝对地址，可带路径前缀，拒绝 userinfo / query / fragment）；
+  - `api_key = ""`（默认空；只保存在文件与 `X-API-Key` 请求头；含空白 / 控制字符则拒绝并禁用远程查询；日志 / 命令 / 状态 / 异常 / `toString` 永不打印，`toString` 固定 `apiKey='***'`）；
+  - `lookup_timeout_seconds = 3`（1..60）、`cache_seconds = 300`（0..86400）、`failure_cache_seconds = 15`（0..3600）；
+  - `max_concurrent_requests = 2`（1..16）、`max_queued_requests = 32`（0..1024）；
+  - `notify_ops = true`（成功后仅向在线 OP（权限等级 ≥2）发一行摘要；失败不通知；普通玩家 / 非 OP 不收；不广播）；
+  - `require_online_mode = true`（**正版在线检查开关，默认安全**：`MinecraftServer#usesAuthentication()` 为 false 且开关 true → 启动 / reload WARN 明确 `online-mode=false` / `不支持离线 UUID，仅正版在线` / `已拒绝自动查询与管理员查询（不会伪造玩家 UUID）`，自动查询 / 管理员 lookup / status 探测全部拒绝；仅测试环境可显式 false，会额外警告不推荐）。
+  - 没有实现 `download-authorized-models` / `auto-run-ysm-reload` / `enable-client-notify-channel` 等可选开关——这些功能本阶段不存在，不会用“看似可配置但实际不生效”的键误导服主。
+- API Key 仅用于服务端 → 平台后端 lookup（`X-API-Key`）；**绝不**把 API Key、客户端令牌、网页 JWT 发给客户端或其他玩家；客户端令牌仍只在客户端本地会话文件，用于 `/api/client/*`；服务端不直读平台数据库。
 
-### 3.2 进服查询（MVP 核心，可行且沿用已验证契约）
+### 3.2 进服查询与管理员命令（✅ Phase 3A 已按此实现，仅普通 lookup）
 
-- 监听 Forge 服务端玩家登录事件：`net.minecraftforge.event.entity.player.PlayerEvent.PlayerLoggedInEvent`（`@Mod.EventBusSubscriber(modid=..., bus=Mod.EventBusSubscriber.Bus.FORGE)` 或 `MinecraftForge.EVENT_BUS.addListener(...)`；`event.getEntity()` 实例判断 `ServerPlayer`）。事件只在逻辑服务端触发；从 `ServerPlayer#getUUID()` 读取服务端会话 UUID（`online-mode=true` 下由正版验证生成），玩家名用 `getGameProfile().getName()` / `getScoreboardName()`；**不读取任何客户端自报 UUID**。
-- 若 `api-base-url` / `api-key` 未配置：静默不查询（安全默认）；记录一次脱敏启动摘要。
-- 异步：使用 JDK 17 `java.net.http.HttpClient`（或共享 `ExecutorService` 守护线程池）在后台线程执行 `GET {api-base-url}/api/users/lookup/{uuid}?include=version`，请求头 `X-API-Key`、`Accept: application/json`；**禁止在服务端主线程 / 事件线程阻塞 HTTP**。回调切回 `MinecraftServer#execute(...)` 或 `server.execute(...)` 再操作玩家 / 命令；玩家已离线则丢弃结果。Forge/Minecraft 1.20.1 自带 Gson，可用于解析 JSON（无需引入第三方 HTTP/JSON 重依赖；如要 shade 库需评估 mod 体积与重定位）。
-- 超时 / 缓存 / 失败降级：沿用此前已验证策略——单次请求超时；成功 TTL 缓存、失败短缓存（避免后端故障反复请求）；同 UUID in-flight 合并；固定并发线程池 + 有界队列限流；响应体大小上限（如 1 MiB）；校验返回 `uuid` 与请求一致；解析 `id/name/version`（旧后端缺失 `version` 视为空）；所有失败只写安全 WARN（不含 Key / 原始响应体），限流 / 同 UUID 日志节流；**不踢人、不阻止进服、不向其他玩家广播**；不能把异常抛到服务端主线程导致崩服。
-- 查询结果用途（MVP）：服务端日志（安全摘要 / 调试级别）、管理员命令查询、可选仅通知管理员 / OP（游戏内聊天或控制台），**不自动把查询结果改成 YSM 授权或模型选择**。玩家本人提示仍可由现有客户端模组（它有自己令牌与下载流）完成，服务端不向非管理员广播他人授权信息。
-- 管理员命令（本平台自己的命令，如 `/ysmplatform status|reload|lookup <player>`；用 Forge `RegisterCommandsEvent` + Brigadier，权限等级建议 OP ≥ 2/3；不占用 / 不模拟 `/ysm` 命令）：状态查看（后端可达性 / API Key 已配置脱敏 / 缓存统计 / YSM 是否检测到、YSM 版本）、手动重载配置、按在线玩家实时查询；输出不含 API Key。是否保留可选外部命令模板待确认——建议 MVP 不提供通用命令模板，避免误触发 `/ysm`。
+- 监听 Forge `PlayerEvent.PlayerLoggedInEvent`（`@Mod` 实例在 `MinecraftForge.EVENT_BUS` 注册 `@SubscribeEvent`，仅专用服务器；`event.getEntity() instanceof ServerPlayer`）。事件只在逻辑服务端触发；从 `ServerPlayer#getUUID()` 读取服务端会话 UUID（`online-mode=true` 下由正版验证生成），玩家名用 `getGameProfile().getName()`；**不读取任何客户端自报 UUID**。`ServerAboutToStartEvent` 初始化配置 / 运行时并生成默认配置；`ServerStoppingEvent` 关闭运行时与 HTTP 线程池。
+- 若 `api_base_url` / `api_key` 未配置：启动日志输出脱敏摘要（`后端查询=未启用（...）`），进服静默不查询；若离线守卫拒绝：不查询、不伪造 UUID、只记录一次明确 WARN。
+- 异步：JDK 17 `java.net.http.HttpClient` + 守护线程池在后台执行 `GET {api_base_url}/api/users/lookup/{uuid}`（**普通 lookup，不带 `include=version`；后端增量已随 Paper 清理回退**），请求头 `X-API-Key`、`Accept: application/json`、`User-Agent: ysm-platform-server-mod/0.1.0 (Forge 1.20.1)`；**禁止在服务端主线程 / 事件线程阻塞 HTTP**。回调切回 `MinecraftServer#execute(...)` 后再执行 OP 通知 / 命令回复；命令执行者回复用 `CommandSourceStack#sendSuccess(..., false)` 仅给执行者。
+- 超时 / 缓存 / 失败降级：JDK `HttpClient` 连接与请求超时 = `lookup_timeout_seconds`；**不跟随重定向（`Redirect.NEVER`）**；响应体上限 1 MiB；成功 TTL `cache_seconds`、可缓存失败短 TTL `failure_cache_seconds`、同 UUID `CompletableFuture` in-flight 合并、固定并发线程池 + 有界队列（容量 0 `SynchronousQueue`）拒绝即 `RATE_LIMITED` 不缓存拒绝、`probe()` 使用 nil UUID 实时且不写缓存、`close()` 完成为 `SHUTDOWN`、清缓存、shutdownNow；统计 requests / successes / failures / cacheHits / deduplicated / rejected。Gson 严格校验返回 `uuid` 等于请求、`models` 数组、正整数 id、非空名称（忽略额外字段；后端当前只返回 id/name）；所有失败只写安全 WARN（不含 Key / 原始响应体），限流 / 回调异常同 UUID 60 秒日志节流；**不踢人、不阻止进服、不向普通玩家或 OP 发失败消息**；异常不会抛到服务端主线程。
+- 结果用途（Phase 3A）：DEBUG 进服查询摘要日志；`notify_ops=true` 时切主线程仅向在线 OP（权限等级 ≥2）发送 `[YSM 平台] 玩家 <名>（<uuid>）进服查询成功：已授权 N 个模型：...`（0 个提示当前没有已授权模型；模型名清理 `§` / 控制字符并截断，最多展示 8 个；不发给普通玩家、不广播）；管理员命令查询；**不自动把查询结果改成 YSM 授权或模型选择**；不发任何自定义网络通道 / 客户端通知。
+- 管理员命令（实际 `BrigadierCommands` + `AdminCommandHandler`）：`/ysmplatform` 注册 `.requires(source -> source.hasPermission(2))`，处理器再次校验权限等级 ≥2（无权限拒绝且零操作），控制台权限足够。子命令：
+  - `/ysmplatform lookup <在线玩家名>`（`StringArgumentType.word`）：在线守卫未通过 → 明确拒绝 `online-mode=false` / `不支持离线 UUID，仅正版在线`；玩家不在线 / 后端未启用 → 提示；否则 `lookup(uuid,true)` 强制实时刷新，完成后主线程只回复执行者：玩家名 / UUID / 耗时 / `已授权模型（N 个）：` / ` - #id 名称`；空模型 / 失败安全提示；不通知其他 OP、不含 Key。
+  - `/ysmplatform status`：版本 / 正版在线校验结果（通过 / 未通过 / 检查已关闭）/ 后端查询开关 / API 地址 / API Key 仅“已配置（已脱敏，不显示）/未配置”/ 超时缓存并发队列通知 OP / 缓存条目与统计 / 配置提示；通过且后端启用时异步 `probe()` 回报 `后端探测：可达，API Key 有效（HTTP 200，耗时 ... ms）` 或 `后端探测：失败 —— <安全原因>（耗时 ... ms）。已降级：不踢人、不阻止进服。`；离线校验未通过拒绝探测。
+  - `/ysmplatform reload`：重读 TOML、重评在线守卫、重建服务并关闭旧服务 / 清缓存；格式或应用异常保留旧配置 / 旧服务并回复失败；成功回复脱敏摘要、缓存已清空、警告与配置提示。
+- **没有实现**通用外部命令模板、可选 YSM 检测 / 版本、`ModList` 诊断等未确认项；不执行任何 `/ysm` 指令、不自动切模、不改 YSM 配置 / 授权 / 目录、不注册频道。
 
 ### 3.3 可选：服务端下载 / 准备授权模型到 YSM 模型目录
 
 - **需求描述**：玩家进服由服务端查询其被授权模型，然后服务端把这些模型文件下载 / 准备到服务端 YSM 模型目录，让 YSM 原生同步给客户端；**只下载该玩家被授权模型，不批量拉全站**。
 - **技术可行性（分层判断）**：
   1. **写文件到 YSM 服务端目录本身可行**：YSM 2.6.5 服务端扫描工作目录 `config/yes_steve_model/custom/` 与 `auth/` 下 `.ysm`（或含 `ysm.json` 的文件夹格式）；平台上传模型是 `.ysm`，可写入其中一个目录。写入需用临时文件 + 大小 / SHA-256 校验（平台返回 / 平台模型元数据）后原子改名，文件名 / 路径做白名单消毒（只允许受控相对路径与 `.ysm`，防目录穿越）；不覆盖服主自己放的未知文件，或只在带平台前缀 / 受管子目录内写；注意磁盘 / 带宽 / 模型大小（平台默认上传上限 20MB 可配置）与并发下载限流。
-  2. **当前后端契约不足**：`GET /api/users/lookup/{uuid}` 只返回 `{id,name[,version]}`；`GET /api/models/{id}/download` 要求管理员 / 作者 / 已验证授权玩家的 **用户 JWT**；`GET /api/client/models/mine` / `/api/client/models/{id}/download` 要求 **客户端令牌 + X-Minecraft-UUID**；没有 API Key 可用的服务端下载接口。服务端模组不能拿客户端令牌 / JWT，也不能直读平台数据库。要做可选准备，**必须先扩展后端**，例如：
+  2. **当前后端契约不足**：`GET /api/users/lookup/{uuid}` 只返回 `{id,name}`（Paper 时期的 `include=version` 已随清理回退）；`GET /api/models/{id}/download` 要求管理员 / 作者 / 已验证授权玩家的 **用户 JWT**；`GET /api/client/models/mine` / `/api/client/models/{id}/download` 要求 **客户端令牌 + X-Minecraft-UUID**；没有 API Key 可用的服务端下载接口。服务端模组不能拿客户端令牌 / JWT，也不能直读平台数据库。要做可选准备，**必须先扩展后端**，例如：
      - 新 API：服务端 API Key 鉴权的批量 / 单模型下载，入参目标正版 UUID + 模型 id（或 lookup 扩展返回受控下载凭据）；后端每次校验 `authorizations` 有效（active / 未到期 pending_revoke）+ 模型可用（active / taken_down / 未到期 pending_delete）+ 不泄露给未授权；返回 `sha256_hash,file_size,source_type` 与受控下载流 / 短时下载 token；外链模型是否允许平台代下载要单独政策（SSRF / 流量 / 外链变更）；限流、审计日志（只记录 uuid/model id，不记录 Key）。不能让普通用户或匿名拿到该 API Key 能力。
      - 风险：API Key 是服务器级凭证，持有者理论上可查 / 拉任意它知道 UUID 的授权模型（现有 lookup 已是任意 UUID 可查）；这是“服主可信”的边界，**不是 DRM**。若需更细粒度可后续做 per-server key 绑定/白名单，但不属于本阶段最小范围。
   3. **YSM 授权与可见性**：写入 `config/yes_steve_model/custom/` 的模型**无需 YSM 授权**，服务端会把资源同步给所有连入的 YSM 客户端，任何 YSM 玩家都可能选择 / 使用（不仅是平台授权玩家）——这直接符合“防小人不防君子”，但会绕过平台授权作为使用限制。写入 `config/yes_steve_model/auth/` 时，使用还要求 YSM `/ysm auth` 授权；平台授权不会自动变成 YSM auth，若自动调用 `/ysm auth` 属于平台边界禁止的“自动执行 `/ysm` 指令”（除非后续显式服主配置且验证）。因此，**写入 custom 还是 auth、是否自动授权、是否自动 reload，必须由服主明确决策**，不能平台默认悄悄做。
   4. **生效时机**：YSM 服务端启动时已扫描模型；运行中新增文件不会自动出现在 YSM 已加载模型列表（除非 YSM 有文件监听，未见依据）。需要服主手动 `/ysm model reload` 或重启服务器；平台模组**不能默认自动执行 `/ysm model reload`**。如果未来加可选开关，只应在服主显式开启后、在文件落盘成功后做节流（例如同一批变更合并、debounce）调用，且接受全局重载 / 在线玩家同步的带宽与卡顿风险；默认永远不执行。
   5. **平台 model id ↔ YSM model_id 映射**：平台模型 id 是数据库数字 id，YSM 模型 ID 来自服务端相对路径 / 文件名（不同 YSM 版本 / 路径规则可能不同）；写入文件名要避免冲突，授权命令 / 日志映射需用 YSM 实际扫描结果验证；不要凭猜测拼 `/ysm auth ...` 的模型 ID。MVP 不依赖此映射。
   6. **原生同步不可靠风险**：见第 2.3 节 issue #444；即使服务端文件 / 缓存就绪，客户端仍可能卡同步。该可选功能必须先在目标正版在线 Forge 47.x + YSM 2.6.5 + 多真实客户端环境验证原生同步（含 Windows / Linux 服务端），否则只能作为“文件已准备”不保证客户端可见，不能承诺同服可见。
-- **建议**：**本阶段 / 下一阶段 MVP 先不做服务端自动下载准备**；如做，作为默认关闭的可选扩展（先补后端受控下载 API + 实机验证）。服务端模组最小职责优先是查询 / 记录 / 管理员通知 / 状态命令。
+- **已确认策略（Phase 3A 不实现，未来可选默认关闭）**：服务端自动下载 / 放置准备本阶段与 Phase 3A MVP 均不做；如未来要做，必须**默认关闭、由服主显式开启并确认写 `custom/` 下模型可能被本服 YSM 玩家拿到 / 使用的风险**，先补后端受控下载 API + 实机验证；平台不自动执行 `/ysm auth`，`/ysm model reload` 仅可作为未来显式配置且默认关闭，本阶段不实现。Phase 3A 实际只做查询 / 缓存 / 安全日志 / 可选仅提示在线 OP / 管理员命令与状态。
 
 ### 3.4 可选：通过本平台自有通道通知已装客户端模组的玩家触发同步
 
@@ -162,17 +169,17 @@
 
 ## 5. 若 YSM 原生同步不可行 / 不可靠：降级方案与建议路径
 
-### 5.1 推荐的最小实现路径（下一阶段先做）
+### 5.1 最小实现路径（Phase 3A 已实施；Phase 3B 仍为可选未实现）
 
-**Phase 3A（建议 MVP，不依赖 YSM 原生同步成功，不改客户端、不改 YSM 目录）**：
+**Phase 3A（✅ 已实现于 `server-mod/` 0.1.0，2026-12-30；不依赖 YSM 原生同步成功，不改客户端、不改 YSM 目录）**：
 1. 新建 Forge 1.20.1 服务端模组 `server-mod/`（独立 modId / universal jar / JDK17 / ForgeGradle 6.0.54 / Gradle 8.8），`displayTest="IGNORE_SERVER_VERSION"`；仅服务端逻辑，不引用客户端类。
 2. 配置 `api-base-url`、`api-key` 等默认安全项；监听 `PlayerEvent.PlayerLoggedInEvent`，取 `ServerPlayer#getUUID()`（`online-mode=true` 服务端可信）。
-3. 异步 HTTP `GET /api/users/lookup/{uuid}?include=version` + `X-API-Key`；超时 / TTL 缓存 / 失败短缓存 / 同 UUID 去重 / 并发限流 / 响应校验 / 失败安全降级（不踢人、不卡主线程、不刷屏、无 Key 日志）。
+3. 异步 HTTP `GET /api/users/lookup/{uuid}`（普通 lookup，无 `include=version`）+ `X-API-Key`；超时 / TTL 缓存 / 失败短缓存 / 同 UUID 去重 / 并发限流 / 响应校验 / 失败安全降级（不踢人、不卡主线程、不刷屏、无 Key 日志）。
 4. 结果只用于：受权限管理员命令查询、查询日志 / 在线状态统计、可选仅向管理员 / OP 提示；**不自动执行任何 `/ysm` 指令、不自动切模、不改 YSM 配置 / 授权 / 目录、不广播**。
-5. 可选检测 `ModList.get().isLoaded("yes_steve_model")` 并在状态 / 日志提示 YSM 版本（仅诊断，不调用内部 API）；`status` / `reload` / `lookup <player>` 管理员命令（本平台命令，用户可配置权限等级）。
-6. 单元测试：配置读取 / 脱敏、HTTP mock 成功 / 失败 / 超时 / 缓存 / 去重 / 限流、事件处理（可信 UUID、异步不阻塞主线程、玩家离线丢弃）、权限命令；构建 jar；专用 Forge `runServer` 或临时 Forge 专服 + 真实后端冒烟（无 YSM / 装 YSM 两种加载状态均不崩）。
+5. `status` / `reload` / `lookup <player>` 管理员命令（本平台命令，OP 权限等级 ≥2；未实现可选 YSM 检测 / 版本诊断；未实现通用外部命令模板）。
+6. 单元测试（39 项：配置 7 / HTTP lookup 13 / 命令 9 / 运行时与离线守卫 10）+ clean build 成功；真实 Forge 1.20.1-47.3.0 专用服务器 `runServer` 冒烟 + RCON 执行控制台命令通过（详见第 8 节）。
 
-**Phase 3B（可选，需确认；不阻塞 3A）**：
+**Phase 3B（可选，用户已确认本阶段不做、默认关闭；不阻塞 3A）**：
 - B1. 服务端模型准备：先补后端 API Key 受控下载契约与测试 → 服务端模组默认关闭的 `download-authorized-models` → 临时文件校验 / 原子写 / 只写平台受管子目录 / 仅下载该 UUID 有效授权模型 → 服主选择写 `custom` 或 `auth`；默认不自动 `/ysm auth`；`/ysm model reload` 默认不自动，仅服主显式开启或手动 / 重启；必须在正版在线 Forge + YSM 2.6.5 多真实客户端验证原生同步（issue #444 回归）。
 - B2. 自有客户端通道：仅在需要即时触发 / 状态提示时，升级 `client-mod` 与新增服务端模组 SimpleChannel（版本化、只触发同步、无令牌），重新跑客户端测试与真实双端验收；不是 MVP 必需。
 
@@ -185,15 +192,25 @@
   - 其他客户端自己也安装 / 下载同模型到本地；或使用 YSM 原生方式（服主在服务端放模型后手动 `/ysm model reload` / 重启、必要时手动 `/ysm auth`）。
 - 平台不承诺“同服互相可见”作为授权控制或强制功能；**同服可见性不是平台防泄露的保证**，只是 YSM 原生行为与服主配置的结果。
 
-## 6. 仍需产品 / 业务确认的问题
+## 6. 用户确认答复与仍待手动验收项
 
-1. **是否确认以 `server-mod/`（建议 modId `ysm_platform_server`）作为新阶段三模块，旧 `server-plugin/` 保留为已废弃历史快照（本轮只标文档，不删除代码）还是另开代码清理提交删除？** 本轮按“只做文档 + 调研”未动已提交的 `server-plugin/` 代码，也未回退后端 `include=version` 增量（对现有接口向后兼容、测试全通过；如要彻底回退需另行确认）。
-2. **Forge 版本基线**：建议 47.3.0（与 `client-mod` 一致）为基线，另在 47.4.x（YSM issue 用的 47.4.23）验证；是否接受？
-3. **YSM 版本策略**：阶段三先钉 2.6.5 稳定版（目录 `config/yes_steve_model/custom|auth`、旧配置）；是否要同时评估 3.0 快照？本次建议不混用不稳定快照。
-4. **MVP 范围**：是否接受 Phase 3A 只做“查询 / 记录 / 管理员通知 / 状态命令”，不做服务端模型下载、不自动执行 `/ysm`、不改 `client-mod`？若要求服务端自动把授权模型准备到 YSM 目录，需要确认新增后端 API 及安全策略（见 3.3）。
-5. **若做 Phase 3B 服务端模型准备**：选择写 `custom/`（无需 YSM 授权，所有 YSM 玩家可用，最符合“防小人不防君子”但绕过平台授权的使用限制）还是 `auth/`（需 `/ysm auth`，平台不自动执行，由服主手动或显式允许配置命令）？是否允许可配置的自动 `/ysm model reload`（默认关闭）？
-6. **客户端自有通道**：是否需要服务端主动通知已装 `client-mod` 的玩家触发同步（需升级客户端模组 / 重新验收），还是 MVP 只依赖客户端现有进服同步（推荐，不改客户端）？
-7. **原生同步验收环境**：是否有可用的正版在线 Forge 1.20.1 专服 + 两台真实客户端（含 Windows / Linux 服务端与 YSM 2.6.5）用于验证 issue #444 与同服可见性？没有该环境前，服务端模型准备 / 同服可见性不能宣称验证通过。
+### 6.1 已确认答复（2026-12-30，已落实）
+
+1. **旧 Paper 路线**：`server-plugin/` **物理删除**（独立清理提交 `28b2a66`，`git rm -r server-plugin/`，不重写 git 历史）；后端 `include=version` 增量仅由旧 Paper 插件使用，无其他调用方，已回退（恢复原 `{uuid,models:[{id,name}]}` 契约并删除仅测该增量的 3 项测试）。
+2. **模块名 / modId**：使用 `server-mod/`，modId `ysm_platform_server`（已实现，版本 0.1.0）。
+3. **Forge 基线**：Forge **47.3.0**（与客户端一致）；47.4.x 仅做兼容说明 / 可选验证，不阻塞（本轮未验证 47.4.x）。
+4. **MVP 范围**：接受 **Phase 3A**——只做服务端查询 / 缓存 / 日志 / 管理员命令与状态；不下载 / 不放置服务端模型；不自动执行 `/ysm`；本阶段不改 `client-mod/`；不做自定义通道 / 客户端广播；不伪造 YSM 协议；不做 DRM。
+5. **后续可选服务端模型准备**：MVP 不做。以后若做，**默认关闭**、需服主显式开启并确认写 `custom/` 下模型可能被本服拥有 YSM 的玩家拿到 / 使用的风险；平台不自动执行 `/ysm auth`；`/ysm model reload` 仅可作为未来显式配置且默认关闭，本阶段不实现。
+6. **自有通道通知**：MVP 不做；只依赖已装客户端模组现有进服同步逻辑。
+7. **真实环境验收**：当前没有多台真实客户端 + 专服验收环境；YSM 原生同步与 issue #444 风险记录为“**待真实环境手动验收**”，不阻塞 Phase 3A MVP。
+
+### 6.2 仍待手动验收 / 未验证项
+
+- 真实正版玩家图形客户端进入 Forge 专用服务器触发 `PlayerEvent.PlayerLoggedInEvent` 后的后端查询日志与在线 OP 聊天栏摘要（事件 / 异步 / 主线程投递由单元测试覆盖；本机仅跑无头专用服务器 RCON 冒烟）。
+- 真实 Forge 专服 + 真实 FastAPI 后端的 API Key 探测（`status` 200/401/后端停止降级）与在线玩家 `lookup <player>` 端到端（HTTP 行为由 mock HTTP 测试覆盖；Forge 冒烟只覆盖默认空配置）。
+- Forge 47.4.x 兼容性（可选，不阻塞）。
+- YSM 2.6.5 专用服务器原生同步 + 多台真实客户端 + issue #444 回归（记录为待真实验收；Phase 3A 不依赖原生同步、不写 YSM 目录、不执行 `/ysm`）。
+- 后续可选服务端模型准备 / 自有客户端通道均未实现、不在本阶段验收；真实 Microsoft OAuth 与阶段二图形客户端 + YSM 手动验收仍按原清单。
 
 ## 7. 参考来源与证据等级
 
@@ -209,6 +226,15 @@
 | 本仓库 `client-mod/build.gradle`、`src/main/resources/META-INF/mods.toml`、`YsmClient.java` | 仓库已实测基线：ForgeGradle 6.0.54 / Gradle 8.8 / JDK17 / Forge 47.3.0 / 客户端 `IGNORESERVERONLY`，可直接作为新服务端模块构建参考 |
 | 本仓库 `backend/app/routers/users.py`、`client.py`、`client_tokens.py`、`deauth` 守卫与测试 | 现有后端 lookup / 下载权限契约：API Key 只能 lookup 元数据，不能下载；服务端准备模型需新增受控接口 |
 
-### 本阶段未做的事（合规声明）
+## 8. Phase 3A 实施与验证记录（2026-12-30）
 
-- 未创建 `server-mod/` 或任何 Forge 服务端模组代码；未修改 `client-mod/`；未修改 `backend/` 业务代码 / 数据；未继续写 `server-plugin/` 代码；未删除已提交的 `server-plugin/`；未研究或记录任何 YSM 网络数据包 / 频道 / payload 格式；未伪造 YSM 协议；未执行任何真实 `/ysm` 指令；未做支付 / 订单 / 抽成；未 push。
+- **清理**：独立清理提交 `28b2a66`（`chore: remove deprecated Paper plugin and revert lookup version increment`）删除 `server-plugin/` 27 个跟踪文件与本地构建产物；回退 `backend/app/routers/users.py` / `schemas.py` 的 `include=version`；删除 `backend/tests/test_stage3_plugin_lookup.py`。后端全量回归 **135 passed, 46 warnings**（原 138 − 3；阶段一 / 二、账号 UUID 部分唯一索引 / 恢复测试全部保留）。
+- **实现**：新增 `server-mod/`（`ysm_platform_server` 0.1.0，Forge 1.20.1-47.3.0 / JDK17 / ForgeGradle 6.0.54 / Gradle 8.8）：`YsmPlatformServerMod`（`@Mod`，仅 dedicated；监听 `ServerAboutToStartEvent` / `ServerStoppingEvent` / `RegisterCommandsEvent` / `PlayerEvent.PlayerLoggedInEvent`）、`ForgeServerHost`（`MinecraftServer#usesAuthentication/execute/getPlayerList`、`ServerPlayer#hasPermissions/sendSystemMessage`）、`BrigadierCommands`、`Slf4jPlatformLog`、`config/ServerSettings` + `SettingsStore`（NightConfig TOML）、`core/LookupService`（JDK HttpClient + Gson 严格解析 / 缓存 / 去重 / 限流 / 关闭）、`core/PlatformRuntime`（在线守卫 / 进服查询 / OP 提示 / reload / 摘要脱敏）、`core/AdminCommandHandler`（lookup/status/reload 权限与输出）、`core/TextSanitizer`。详见 `server-mod/README.md`。
+- **边界落实检查**：`server-mod/src/main` 无任何客户端类（`net.minecraft.client.*`）引用、无 YSM 类 / 包引用、无 `SimpleChannel` / `NetworkRegistry` / `sendPluginMessage` / 频道注册、无 `/ysm` 命令调用、无模型文件下载 / 写入 / 放置代码、无 `client-mod/` 修改；只引用平台自己的 `/api/users/lookup/{uuid}` 与 API Key。
+- **测试 / 构建**：`server-mod` `mc_gradle clean` + `build` **BUILD SUCCESSFUL**，JUnit **39 passed**（0 failed / 0 errors / 0 skipped：`ServerSettingsTest` 7、`LookupServiceTest` 13、`AdminCommandHandlerTest` 9、`PlatformRuntimeTest` 10）；`client-mod` `cleanTest` + `test` **BUILD SUCCESSFUL**、**51 passed + 1 skipped**（未改）；后端 **135 passed, 46 warnings**；`node --check backend/app/static/app.js` 通过。产物 `server-mod/build/libs/ysm-platform-server-mod-0.1.0.jar`（约 53 KB）。`server-mod/gradle.properties` 无本机 JDK 路径；JDK17 说明写入 `server-mod/README.md` / `README.md` / `SPEC.md`。
+- **真实 Forge 专用服务器冒烟**：`gradlew runServer`（Forge 1.20.1-47.3.0，Java 17，`online-mode=true`，临时 `server-mod/run/server`，用后清理并忽略）成功启动；日志出现 `ysm_platform_server v0.1.0 专用服务器模组已加载（Phase 3A：仅查询/缓存/日志/管理员命令）` 与配置摘要 `ysm_platform_server 配置：后端查询=未启用（未配置 api_base_url 与 api_key），超时=3s，成功缓存=300s，失败短缓存=15s，并发=2，队列=32，notify_ops=true，正版在线检查=开启`；首次生成 `config/ysm_platform_server.toml`（全部默认键 + 中文注释，Key 空）。因 `gradlew runServer` 不转发 stdin，临时启用 RCON 验证命令：`/ysmplatform status` → 正版在线校验通过 / 后端未启用 / API Key 未配置 / 缓存 0 / 统计 0；`/ysmplatform reload` → 配置已重载、缓存已清空；`/ysmplatform lookup Steve` → 该玩家当前不在线；`stop` 正常停服；输出不含 Key。
+- **仍待手动验证**：见第 6.2 节（真实正版玩家进服查询 / OP 摘要、真实后端 Forge 专服端到端、Forge 47.4.x 可选、YSM 2.6.5 原生同步 + 多客户端 issue #444、后续可选功能不在本阶段）。
+
+### 本阶段合规声明
+
+- 已创建 `server-mod/` 并实现 Phase 3A；已按确认删除 `server-plugin/` 并回退后端 `include=version`；未修改 `client-mod/`；未修改阶段一 / 二既有业务功能（仅按清理要求回退 Paper 增量）；未下载 / 放置服务端模型、未执行任何 `/ysm` 指令、未注册任何自定义网络通道 / payload、未研究或记录 YSM 网络数据包 / 频道 / payload 格式、未伪造 YSM 协议、未做 DRM、未做支付 / 订单 / 抽成；未 push。

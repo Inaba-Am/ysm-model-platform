@@ -1,0 +1,319 @@
+package com.yesmodel.platform.server.core;
+
+import static com.yesmodel.platform.server.core.TestSupport.PLAYER;
+import static com.yesmodel.platform.server.core.TestSupport.SECRET;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.yesmodel.platform.server.config.ServerSettings;
+import com.yesmodel.platform.server.config.SettingsStore;
+import com.yesmodel.platform.server.core.TestSupport.CapturingLog;
+import com.yesmodel.platform.server.core.TestSupport.FakeGateway;
+import com.yesmodel.platform.server.core.TestSupport.FakeHost;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+class AdminCommandHandlerTest {
+    @TempDir
+    Path tempDir;
+
+    private static final class RecordingFactory implements PlatformRuntime.GatewayFactory {
+        final List<FakeGateway> gateways = new ArrayList<>();
+
+        @Override
+        public LookupGateway create(ServerSettings settings, PlatformLog log) {
+            FakeGateway gateway = new FakeGateway();
+            gateway.remoteEnabled = settings.remoteEnabled();
+            gateways.add(gateway);
+            return gateway;
+        }
+    }
+
+    private static final class Sender implements CommandResponder {
+        final boolean permission;
+        final List<String> messages = new ArrayList<>();
+
+        Sender(boolean permission) {
+            this.permission = permission;
+        }
+
+        @Override
+        public boolean hasPermission(int level) {
+            return permission && level <= 2;
+        }
+
+        @Override
+        public void reply(String message) {
+            messages.add(message);
+        }
+
+        String joined() {
+            return String.join("\n", messages);
+        }
+    }
+
+    private Path writeConfig(String content) throws Exception {
+        Path path = tempDir.resolve("config").resolve("ysm_platform_server.toml");
+        Files.createDirectories(path.getParent());
+        Files.writeString(path, content, StandardCharsets.UTF_8);
+        return path;
+    }
+
+    private static String remoteConfig(String extra) {
+        return "api_base_url = \"http://127.0.0.1:8765\"\n"
+                + "api_key = \"" + SECRET + "\"\n"
+                + "cache_seconds = 60\n"
+                + "failure_cache_seconds = 0\n"
+                + (extra == null ? "" : extra);
+    }
+
+    private static final class Fixture {
+        final FakeHost host = new FakeHost();
+        final CapturingLog log = new CapturingLog();
+        final RecordingFactory factory = new RecordingFactory();
+        final PlatformRuntime runtime;
+        final AdminCommandHandler handler;
+
+        Fixture(Path path) {
+            runtime = new PlatformRuntime(new SettingsStore(path), log, host, factory);
+            runtime.initialize();
+            handler = new AdminCommandHandler(runtime);
+        }
+
+        FakeGateway gateway() {
+            return factory.gateways.get(factory.gateways.size() - 1);
+        }
+    }
+
+    @Test
+    void deniesAllCommandsWithoutOpPermissionAndDoesNothing() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        fixture.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        Sender denied = new Sender(false);
+        fixture.handler.lookup(denied, "Steve");
+        fixture.handler.status(denied);
+        fixture.handler.reload(denied);
+        assertEquals(3, denied.messages.size());
+        for (String line : denied.messages) {
+            assertTrue(line.contains("没有权限"));
+            assertTrue(line.contains("OP"));
+        }
+        assertEquals(0, fixture.gateway().lookupCalls.size());
+        assertEquals(0, fixture.gateway().probeCalls);
+        assertEquals(1, fixture.factory.gateways.size(), "reload must not run without permission");
+        assertFalse(denied.joined().contains(SECRET));
+    }
+
+    @Test
+    void lookupValidatesRuntimePlayerAndBackendState() throws Exception {
+        // Not initialized yet
+        Path path = writeConfig(remoteConfig(""));
+        FakeHost host = new FakeHost();
+        RecordingFactory factory = new RecordingFactory();
+        PlatformRuntime runtime = new PlatformRuntime(new SettingsStore(path), new CapturingLog(), host, factory);
+        AdminCommandHandler handler = new AdminCommandHandler(runtime);
+        Sender sender = new Sender(true);
+        handler.lookup(sender, "Steve");
+        assertTrue(sender.joined().contains("尚未初始化"));
+
+        // Remote disabled by default config
+        Path emptyPath = tempDir.resolve("default").resolve("ysm_platform_server.toml");
+        Fixture disabled = new Fixture(emptyPath);
+        disabled.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        Sender disabledSender = new Sender(true);
+        disabled.handler.lookup(disabledSender, "Steve");
+        assertTrue(disabledSender.joined().contains("后端查询未启用"));
+        assertEquals(0, disabled.gateway().lookupCalls.size());
+
+        // Online player missing
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        Sender missing = new Sender(true);
+        fixture.handler.lookup(missing, "Ghost");
+        assertTrue(missing.joined().contains("不在线"));
+        assertEquals(0, fixture.gateway().lookupCalls.size());
+
+        // Blank player name usage
+        Sender blank = new Sender(true);
+        fixture.handler.lookup(blank, "  ");
+        assertTrue(blank.joined().contains("用法"));
+        assertEquals(0, fixture.gateway().lookupCalls.size());
+    }
+
+    @Test
+    void offlineServerRefusesLookupAndStatusProbeWithExplicitWarning() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("require_online_mode = true\n")));
+        fixture.host.onlineMode = false;
+        fixture.runtime.reload(); // re-evaluate online-mode guard with updated file/host state
+        fixture.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        assertFalse(fixture.runtime.isOnlineModeAccepted());
+        Sender sender = new Sender(true);
+        fixture.handler.lookup(sender, "Steve");
+        String lookupText = sender.joined();
+        assertTrue(lookupText.contains("已拒绝查询"));
+        assertTrue(lookupText.contains("online-mode=false"));
+        assertTrue(lookupText.contains("不支持离线 UUID，仅正版在线"));
+        assertFalse(lookupText.contains(SECRET));
+        assertEquals(0, fixture.gateway().lookupCalls.size());
+
+        Sender statusSender = new Sender(true);
+        fixture.handler.status(statusSender);
+        String statusText = statusSender.joined();
+        assertTrue(statusText.contains("正版在线校验：未通过"));
+        assertTrue(statusText.contains("不支持离线 UUID，仅正版在线"));
+        assertTrue(statusText.contains("已拒绝自动查询与后端探测"));
+        assertEquals(0, fixture.gateway().probeCalls);
+        assertFalse(statusText.contains(SECRET));
+        assertFalse(statusText.contains("后端探测：可达"));
+    }
+
+    @Test
+    void lookupSuccessIsDeliveredAfterFutureCompletesWithSanitizedModelsAndNoSecret() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        fixture.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        CompletableFuture<LookupResult> pending = new CompletableFuture<>();
+        fixture.gateway().lookupHandler = uuid -> pending;
+        Sender sender = new Sender(true);
+        fixture.handler.lookup(sender, "steve");
+        assertEquals(List.of(PLAYER), fixture.gateway().lookupCalls);
+        assertEquals(List.of(Boolean.TRUE), fixture.gateway().forceFlags);
+        assertTrue(sender.joined().contains("正在查询玩家 Steve"));
+        assertFalse(sender.joined().contains("授权查询成功"));
+        pending.complete(LookupResult.success(List.of(
+                new AuthorizedModel(11L, "星穹列车\u00a7c\n升级包"),
+                new AuthorizedModel(12L, "旧后端模型")), 1L));
+        String output = sender.joined();
+        assertTrue(output.contains("授权查询成功"));
+        assertTrue(output.contains("Steve"));
+        assertTrue(output.contains(PLAYER.toString()));
+        assertTrue(output.contains("已授权模型（2 个）"));
+        assertTrue(output.contains("#11 星穹列车c 升级包"));
+        assertTrue(output.contains("#12 旧后端模型"));
+        assertFalse(output.contains("\u00a7"));
+        for (String line : sender.messages) {
+            assertFalse(line.contains("\n"));
+        }
+        assertFalse(output.contains(SECRET));
+        assertEquals(0, fixture.host.notifyOpsCalls, "manual admin lookup must not broadcast to ops");
+    }
+
+    @Test
+    void lookupEmptyAndFailureAreReportedSafely() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        fixture.host.addPlayer(new OnlinePlayer("Steve", PLAYER));
+        fixture.gateway().lookupHandler = uuid -> CompletableFuture.completedFuture(LookupResult.success(List.of(), 1L));
+        Sender empty = new Sender(true);
+        fixture.handler.lookup(empty, "Steve");
+        assertTrue(empty.joined().contains("已授权模型（0 个）"));
+        assertTrue(empty.joined().contains("无有效授权模型"));
+
+        fixture.gateway().lookupHandler = uuid -> CompletableFuture.completedFuture(
+                LookupResult.failure(LookupResult.Status.TIMEOUT, "后端响应超时", 0, 1L));
+        Sender failed = new Sender(true);
+        fixture.handler.lookup(failed, "Steve");
+        String output = failed.joined();
+        assertTrue(output.contains("查询失败：后端响应超时"));
+        assertTrue(output.contains("已降级"));
+        assertFalse(output.contains(SECRET));
+    }
+
+    @Test
+    void statusShowsStateStatsAndAsyncProbeSuccessWithoutLeakingKey() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("notify_ops = false\n")));
+        fixture.gateway().stats = new LookupStats(5, 4, 1, 2, 1, 0);
+        fixture.gateway().cached = 3;
+        CompletableFuture<LookupResult> probe = new CompletableFuture<>();
+        fixture.gateway().probeFuture = probe;
+        Sender sender = new Sender(true);
+        fixture.handler.status(sender);
+        String before = sender.joined();
+        assertTrue(before.contains("ysm_platform_server 0.1.0"));
+        assertTrue(before.contains("正版在线校验：通过"));
+        assertTrue(before.contains("后端查询：已启用"));
+        assertTrue(before.contains("API 地址：http://127.0.0.1:8765"));
+        assertTrue(before.contains("API Key：已配置（已脱敏，不显示）"));
+        assertTrue(before.contains("通知 OP：关闭"));
+        assertTrue(before.contains("缓存条目：3"));
+        assertTrue(before.contains("请求 5 / 成功 4 / 失败 1 / 缓存命中 2 / 并发去重 1 / 限流丢弃 0"));
+        assertTrue(before.contains("正在探测后端可达性"));
+        assertFalse(before.contains("后端探测：可达"));
+        assertFalse(before.contains(SECRET));
+        assertEquals(1, fixture.gateway().probeCalls);
+
+        probe.complete(LookupResult.success(List.of(), 1L));
+        String after = sender.joined();
+        assertTrue(after.contains("后端探测：可达，API Key 有效"));
+        assertFalse(after.contains(SECRET));
+    }
+
+    @Test
+    void statusProbeFailureShowsDegradedState() throws Exception {
+        Fixture fixture = new Fixture(writeConfig(remoteConfig("")));
+        fixture.gateway().probeFuture = CompletableFuture.completedFuture(LookupResult.failure(
+                LookupResult.Status.UNAUTHORIZED, "后端鉴权失败（HTTP 401），请检查 api_key 是否正确且未禁用", 401, 1L));
+        Sender sender = new Sender(true);
+        fixture.handler.status(sender);
+        String output = sender.joined();
+        assertTrue(output.contains("后端探测：失败"));
+        assertTrue(output.contains("HTTP 401"));
+        assertTrue(output.contains("已降级：不踢人、不阻止进服"));
+        assertFalse(output.contains(SECRET));
+    }
+
+    @Test
+    void statusWhenRemoteDisabledDoesNotProbeAndRedactsInvalidKey() throws Exception {
+        String badSecret = "ysm_leaky_invalid key";
+        Path path = writeConfig("api_base_url = \"http://127.0.0.1:8765\"\napi_key = \"" + badSecret + "\"\n");
+        Fixture fixture = new Fixture(path);
+        Sender sender = new Sender(true);
+        fixture.handler.status(sender);
+        String output = sender.joined();
+        assertTrue(output.contains("后端查询：未启用"));
+        assertTrue(output.contains("API Key：未配置"));
+        assertTrue(output.contains("配置提示：api_key 含空白或控制字符"));
+        assertEquals(0, fixture.gateway().probeCalls);
+        assertFalse(output.contains("ysm_leaky"));
+        assertFalse(output.contains(badSecret));
+        assertFalse(output.contains(SECRET));
+    }
+
+    @Test
+    void reloadForwardsRuntimeReportAndKeepsOldConfigOnFailure() throws Exception {
+        Path path = writeConfig(remoteConfig(""));
+        Fixture fixture = new Fixture(path);
+        FakeGateway first = fixture.gateway();
+        Files.writeString(
+                path,
+                "api_base_url = \"http://127.0.0.1:8765\"\n"
+                        + "api_key = \"" + SECRET + "\"\n"
+                        + "lookup_timeout_seconds = 4\n"
+                        + "cache_seconds = 0\n",
+                StandardCharsets.UTF_8);
+        Sender ok = new Sender(true);
+        fixture.handler.reload(ok);
+        assertTrue(ok.joined().contains("配置已重载"));
+        assertTrue(ok.joined().contains("缓存已清空"));
+        assertTrue(first.closed.get());
+        assertEquals(2, fixture.factory.gateways.size());
+        FakeGateway second = fixture.gateway();
+        assertSame(second, fixture.runtime.gateway());
+        assertEquals(4, fixture.runtime.settings().lookupTimeoutSeconds());
+        assertFalse(ok.joined().contains(SECRET));
+
+        Files.writeString(path, "api_key = \"" + SECRET + "\nbroken [[[ toml", StandardCharsets.UTF_8);
+        Sender failed = new Sender(true);
+        fixture.handler.reload(failed);
+        assertTrue(failed.joined().contains("重载失败"));
+        assertTrue(failed.joined().contains("已保留原配置"));
+        assertFalse(failed.joined().contains(SECRET));
+        assertSame(second, fixture.runtime.gateway());
+        assertEquals(4, fixture.runtime.settings().lookupTimeoutSeconds());
+    }
+}

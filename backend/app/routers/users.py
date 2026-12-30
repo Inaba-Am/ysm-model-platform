@@ -1,16 +1,16 @@
-"""供阶段三服务端插件使用的玩家授权查询接口（只读、X-API-Key 鉴权、不泄露敏感字段）。"""
+"""供服务端插件（后续阶段）使用的玩家授权查询接口。"""
 
 from __future__ import annotations
 
 import logging
-from typing import Annotated, Literal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import and_, or_, select
 
 from ..deps import DbSession, require_api_key
 from ..models import ApiKey, Authorization, Model, utcnow
-from ..schemas import LookupDetailOut, LookupModelDetailOut, LookupModelOut, LookupOut
+from ..schemas import LookupModelOut, LookupOut
 from ..utils import normalize_minecraft_uuid
 
 logger = logging.getLogger(__name__)
@@ -18,16 +18,12 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/users", tags=["玩家查询"])
 
 
-@router.get("/lookup/{minecraft_uuid}", response_model=None)
+@router.get("/lookup/{minecraft_uuid}", response_model=LookupOut)
 def lookup_user_models(
     minecraft_uuid: str,
     db: DbSession,
     _api_key: Annotated[ApiKey, Depends(require_api_key)],
-    include: Annotated[
-        Literal["version"] | None,
-        Query(description="阶段三插件可选增量：include=version 时每个模型额外返回 version；不传时保持原 {id,name} 契约"),
-    ] = None,
-) -> LookupOut | LookupDetailOut:
+) -> LookupOut:
     try:
         canonical = normalize_minecraft_uuid(minecraft_uuid)
     except ValueError as exc:
@@ -48,23 +44,6 @@ def lookup_user_models(
             or_(Model.delete_after.is_(None), Model.delete_after > now),
         ),
     )
-    if include == "version":
-        detail_rows = db.execute(
-            select(Model.id, Model.name, Model.version)
-            .join(Authorization, Authorization.model_id == Model.id)
-            .where(Authorization.player_uuid == canonical, auth_available, model_available)
-            .distinct()
-            .order_by(Model.id.asc())
-        ).all()
-        logger.debug("lookup uuid=%s models=%s include=version", canonical, len(detail_rows))
-        return LookupDetailOut(
-            uuid=canonical,
-            models=[
-                LookupModelDetailOut(id=row.id, name=row.name, version=row.version or "")
-                for row in detail_rows
-            ],
-        )
-
     rows = db.execute(
         select(Model.id, Model.name)
         .join(Authorization, Authorization.model_id == Model.id)

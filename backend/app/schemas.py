@@ -424,20 +424,9 @@ class LookupModelOut(BaseModel):
     name: str
 
 
-class LookupModelDetailOut(LookupModelOut):
-    """阶段三服务端插件可选字段：显式请求 include=version 时才返回。"""
-
-    version: str
-
-
 class LookupOut(BaseModel):
     uuid: str
     models: list[LookupModelOut]
-
-
-class LookupDetailOut(BaseModel):
-    uuid: str
-    models: list[LookupModelDetailOut]
 
 
 # ----------------------------- 管理后台 -----------------------------

@@ -53,9 +53,3 @@ secrets/
 api_keys*.json
 api_keys*.txt
 client_secret*
-
-# --- 阶段三服务端插件：Gradle / Maven 构建产物与本地运行目录 ---
-server-plugin/build/
-server-plugin/.gradle/
-server-plugin/target/
-server-plugin/run/

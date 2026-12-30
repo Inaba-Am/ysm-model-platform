@@ -7,6 +7,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import shutil
+import subprocess
+import sys
 from datetime import timedelta
 from pathlib import Path
 
@@ -523,7 +526,7 @@ def test_cors_allows_configured_frontend_origins_and_is_off_for_same_origin_defa
         assert "access-control-allow-origin" not in denied.headers
 
 
-def test_only_one_edgeone_fastapi_entry_literal_and_cloud_function_exposes_existing_routes(monkeypatch):
+def test_only_one_edgeone_fastapi_entry_literal_and_cloud_function_exposes_existing_routes(monkeypatch, workdir):
     ignored_parts = {".venv", ".test_runs", "__pycache__", "build", "run", ".gradle", "node_modules", ".tools", ".smoke"}
     # 拆分字面量，避免测试文件本身被 EdgeOne 入口扫描误识别为额外的入口
     literal = "app = " + "FastAPI("
@@ -545,9 +548,28 @@ def test_only_one_edgeone_fastapi_entry_literal_and_cloud_function_exposes_exist
         assert dependency in requirements
     edgeone = json.loads((REPO_ROOT / "edgeone.json").read_text(encoding="utf-8"))
     includes = edgeone["cloudFunctions"]["python"]["includeFiles"]
-    assert "backend/app/static/**" in includes
-    assert any("backend/app" in item and item.endswith(".py") for item in includes)
+    assert "backend/app/**" in includes
+    assert "cloud-functions/backend/app/**" in includes
     assert edgeone["cloudFunctions"]["python"]["maxDuration"] == 120
+
+    # EdgeOne Python 运行时只自动打包 cloud-functions/ 内的辅助模块；校验部署镜像与 backend/app 完全一致
+    source_app = REPO_ROOT / "backend" / "app"
+    mirror_app = REPO_ROOT / "cloud-functions" / "backend" / "app"
+    source_files = {
+        path.relative_to(source_app)
+        for path in source_app.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix not in {".pyc", ".pyo"}
+    }
+    mirror_files = {
+        path.relative_to(mirror_app)
+        for path in mirror_app.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix not in {".pyc", ".pyo"}
+    }
+    assert mirror_files == source_files
+    for rel in source_files:
+        assert (mirror_app / rel).read_bytes() == (source_app / rel).read_bytes(), str(rel)
+    for static_name in ("index.html", "app.js", "styles.css", "cover-placeholder.svg"):
+        assert (mirror_app / "static" / static_name).is_file()
 
     spec = importlib.util.spec_from_file_location("yes_edgeone_default_entry", entry_path)
     assert spec and spec.loader
@@ -569,6 +591,36 @@ def test_only_one_edgeone_fastapi_entry_literal_and_cloud_function_exposes_exist
     assert "/admin" in paths
     assert module.app.state.settings is not None
     assert module.app.state.session_factory is not None
+
+    # 模拟 EdgeOne 构建产物：cloud-functions 根内容被铺到函数根（[[default]].py 在根，backend/app 作为辅助模块）
+    package_root = workdir / "edgeone_package"
+    shutil.copytree(REPO_ROOT / "cloud-functions", package_root, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+    packaged_entry = package_root / "[[default]].py"
+    assert (package_root / "backend" / "app" / "main.py").is_file()
+    assert (package_root / "backend" / "app" / "static" / "index.html").is_file()
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import importlib.util, pathlib, sys; "
+                "p = pathlib.Path('[[default]].py'); "
+                "spec = importlib.util.spec_from_file_location('edgeone_packaged_entry', p); "
+                "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); "
+                "paths = {getattr(r, 'path', '') for r in m.app.routes}; "
+                "assert '/admin' in paths; "
+                "assert '/api/health' in set(m.app.openapi()['paths']); "
+                "assert pathlib.Path(m._backend_main.STATIC_DIR).resolve().parts[-3:] == ('backend', 'app', 'static'); "
+                "print('PACKAGED_ENTRY_OK')"
+            ),
+        ],
+        cwd=package_root,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert probe.returncode == 0, probe.stdout + "\n" + probe.stderr
+    assert "PACKAGED_ENTRY_OK" in probe.stdout
 
     root_main = (REPO_ROOT / "main.py").read_text(encoding="utf-8")
     assert literal not in root_main

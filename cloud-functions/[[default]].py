@@ -4,7 +4,9 @@
 入口文件。实际业务实现仍位于 backend/app/，本地开发与 EdgeOne 共用同一套装配函数，
 不在云函数中重写业务逻辑。
 
-部署时 edgeone.json 的 python.includeFiles 会把 backend/app 复制到构建产物；
+EdgeOne 只自动打包 cloud-functions/ 目录内的辅助模块；本目录下的 backend/app 是与
+backend/app 同步的部署镜像（scripts/sync_edgeone_backend.py），同时 edgeone.json 的
+includeFiles 显式包含 backend/app/** 与 cloud-functions/backend/app/**（含静态资源）。
 本入口在常见构建目录布局中定位 backend/app/main.py，并兼容被扁平为 app/main.py 的情况。
 """
 
@@ -23,9 +25,12 @@ def _candidate_roots() -> list[Path]:
     roots: list[Path] = []
     for candidate in (
         SCRIPT_DIR,
+        SCRIPT_DIR / "cloud-functions",
         SCRIPT_DIR.parent,
+        SCRIPT_DIR.parent / "cloud-functions",
         SCRIPT_DIR.parent.parent,
         Path.cwd(),
+        Path.cwd() / "cloud-functions",
         Path.cwd().parent,
     ):
         try:
@@ -56,6 +61,25 @@ def _load_backend_main():
 
 
 _backend_main = _load_backend_main()
+
+
+def _ensure_static_dir() -> None:
+    default = Path(getattr(_backend_main, "STATIC_DIR", ""))
+    if default.is_dir():
+        return
+    for root in _candidate_roots():
+        for rel in (
+            ("backend", "app", "static"),
+            ("cloud-functions", "backend", "app", "static"),
+            ("app", "static"),
+        ):
+            candidate = root.joinpath(*rel)
+            if candidate.is_dir():
+                _backend_main.STATIC_DIR = candidate
+                return
+
+
+_ensure_static_dir()
 
 app = FastAPI(
     title=_backend_main.APP_TITLE,

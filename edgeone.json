@@ -4,10 +4,8 @@
     "python": {
       "maxDuration": 120,
       "includeFiles": [
-        "backend/app/*.py",
-        "backend/app/routers/*.py",
-        "backend/app/services/*.py",
-        "backend/app/static/**"
+        "backend/app/**",
+        "cloud-functions/backend/app/**"
       ]
     }
   }

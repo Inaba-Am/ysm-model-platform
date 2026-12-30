@@ -1,0 +1,737 @@
+"""Pydantic 请求/响应模型。"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Annotated, Literal
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer, field_validator
+
+from .utils import (
+    clean_model_description,
+    clean_model_name,
+    clean_model_version,
+    is_valid_http_url,
+    normalize_minecraft_uuid,
+    normalize_sha256,
+    normalize_username,
+)
+
+
+def _serialize_utc(dt: datetime) -> str:
+    """SQLite 取出的时间不带时区；统一标记为 UTC，前端才能正确换算本地时间。"""
+
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
+UtcDateTime = Annotated[datetime, PlainSerializer(_serialize_utc, return_type=str, when_used="json")]
+
+
+# ----------------------------- 删除 / 清空二次确认 -----------------------------
+
+
+class ConfirmationRequest(BaseModel):
+    """所有删除 / 撤销 / 物理清理接口的统一后端确认载荷。
+
+    confirm: 已阅读确认弹窗并勾选确认；
+    confirm_text: 对象名称 / ID 输入确认（模型 / 账号 / 清理口令）；
+    acknowledge_immediate: 当操作是立即执行、立即撤销或物理清理时必须为 true。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    confirm: bool = False
+    confirm_text: Annotated[str | None, Field(max_length=255)] = None
+    acknowledge_immediate: bool = False
+
+
+# ----------------------------- 认证 -----------------------------
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: Annotated[str, Field(min_length=1, max_length=64)]
+    password: Annotated[str, Field(min_length=1, max_length=256)]
+
+
+class UserOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    display_name: str | None = None
+    bio: str | None = None
+    minecraft_uuid: str | None
+    minecraft_name: str | None = None
+    minecraft_verified: bool = False
+    minecraft_uuid_suffix: str | None = None
+    # 正版验证标识：minecraft_name · UUID 后 6 位；不随 display_name 修改
+    verified_badge: str | None = None
+    avatar_url: str | None = None
+    role: str
+    status: str
+    created_at: UtcDateTime
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    # 兼容只读取 token 字段的调用方；与 access_token 完全相同
+    token: str
+    token_type: str = "bearer"
+    expires_in: int
+    user: UserOut
+
+
+# ----------------------------- 独立客户端令牌（网页管理） -----------------------------
+
+
+class ClientTokenCreate(BaseModel):
+    """生成客户端令牌：label 可空，默认“客户端令牌”。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: Annotated[str | None, Field(max_length=64)] = None
+
+
+class ClientTokenOut(BaseModel):
+    """客户端令牌元数据：绝不含明文令牌 / 哈希；列表、撤销、重新生成时复用。"""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    label: str
+    prefix: str
+    minecraft_uuid: str
+    status: str
+    is_active: bool = False
+    created_at: UtcDateTime
+    last_used_at: UtcDateTime | None = None
+    revoked_at: UtcDateTime | None = None
+
+
+class ClientTokenCreatedOut(ClientTokenOut):
+    """生成 / 重新生成响应：明文 token 只在这里返回一次。"""
+
+    token: str
+
+
+# ----------------------------- 客户端模组专用接口 -----------------------------
+
+
+class ClientTokenInfoOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    label: str
+    prefix: str
+    minecraft_uuid: str
+    status: str
+    created_at: UtcDateTime
+    last_used_at: UtcDateTime | None = None
+
+
+class ClientSessionOut(BaseModel):
+    """GET /api/client/me：客户端令牌校验通过后的账号 + 令牌摘要。"""
+
+    user: UserOut
+    token: ClientTokenInfoOut
+
+
+class ClientModelOut(BaseModel):
+    """GET /api/client/models/mine：当前已验证 UUID 的有效授权模型。"""
+
+    id: int
+    name: str
+    version: str
+    source_type: str
+    file_size: int
+    sha256_hash: str
+    # 受控下载地址（/api/client/models/{id}/download）；外链 URL 不在此处暴露
+    download_url: str
+    updated_at: UtcDateTime
+
+
+# ----------------------------- 模型 -----------------------------
+
+
+class UrlModelCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    url: str = Field(validation_alias=AliasChoices("url", "download_url"))
+    sha256_hash: str | None = None
+    file_size: int | None = Field(default=None, ge=0)
+    description: str = ""
+    version: str = "未标注"
+    # 阶段一增量：必填公开 / 不公开
+    is_public: bool
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        return clean_model_name(value)
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, value: str) -> str:
+        return clean_model_description(value)
+
+    @field_validator("version")
+    @classmethod
+    def _version_label(cls, value: str) -> str:
+        return clean_model_version(value)
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str) -> str:
+        value = value.strip()
+        if not is_valid_http_url(value):
+            raise ValueError("url 必须是合法的 http/https 地址（不超过 2048 字符）")
+        return value
+
+    @field_validator("sha256_hash")
+    @classmethod
+    def _sha(cls, value: str | None) -> str | None:
+        return None if value in (None, "") else normalize_sha256(value)
+
+
+class ModelUpdate(BaseModel):
+    """PATCH /api/models/{id}：元数据 + 外链更新（上传新文件走 /file）。"""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    name: str | None = None
+    description: str | None = None
+    version: str | None = None
+    is_public: bool | None = None
+    url: str | None = Field(default=None, validation_alias=AliasChoices("url", "download_url"))
+    sha256_hash: str | None = None
+    file_size: int | None = Field(default=None, ge=0)
+    # 公开 → 不公开时必须选择：keep 保留已有授权 / revoke 撤销已有授权
+    unpublish_authorization_action: Literal["keep", "revoke"] | None = None
+    unpublish_revoke_mode: Literal["immediate", "buffer"] = "immediate"
+    # 当 unpublish_authorization_action=revoke 时必填：后端二次确认
+    confirmation: ConfirmationRequest | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_name(value)
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_description(value)
+
+    @field_validator("version")
+    @classmethod
+    def _version_label(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_version(value)
+
+    @field_validator("url")
+    @classmethod
+    def _url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not is_valid_http_url(value):
+            raise ValueError("url 必须是合法的 http/https 地址（不超过 2048 字符）")
+        return value
+
+    @field_validator("sha256_hash")
+    @classmethod
+    def _sha(cls, value: str | None) -> str | None:
+        return None if value in (None, "") else normalize_sha256(value)
+
+
+class ModelOut(BaseModel):
+    id: int
+    author_id: int
+    author_name: str | None = None
+    author_display_name: str | None = None
+    author_minecraft_name: str | None = None
+    author_verified_badge: str | None = None
+    author_bio: str | None = None
+    author_avatar_url: str | None = None
+    name: str
+    description: str = ""
+    version: str = "未标注"
+    source_type: str
+    download_url: str | None
+    sha256_hash: str
+    file_size: int
+    is_public: bool = False
+    cover_image_path: str | None = None
+    cover_image_url: str = "/admin/cover-placeholder.svg"
+    status: str = "active"
+    delete_after: UtcDateTime | None = None
+    purge_after: UtcDateTime | None = None
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
+    authorization_count: int = 0
+
+
+class AdminModelOut(ModelOut):
+    author_username: str | None = None
+    author_deleted: bool = False
+    total_authorization_count: int = 0
+
+
+class AdminModelPageOut(BaseModel):
+    items: list[AdminModelOut]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class ModelVersionOut(BaseModel):
+    id: int
+    model_id: int
+    name: str
+    description: str
+    version: str
+    source_type: str
+    download_url: str | None
+    sha256_hash: str
+    file_size: int
+    is_public: bool
+    is_current: bool
+    file_available: bool
+    file_deleted_at: UtcDateTime | None
+    created_at: UtcDateTime
+
+
+class ModelTransferRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    author_id: int
+
+
+class ModelTakedownRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    revoke_authorizations: bool = False
+    revoke_mode: Literal["immediate", "buffer"] = "immediate"
+    # 管理员下架 / 撤销授权同样需要后端确认
+    confirmation: ConfirmationRequest | None = None
+
+
+class AuthorizedModelOut(BaseModel):
+    """GET /api/models/mine 的契约字段集合。"""
+
+    id: int
+    name: str
+    source_type: str
+    download_url: str
+    sha256_hash: str
+    file_size: int
+
+
+class AuthorizedModelCardOut(AuthorizedModelOut):
+    """「我的授权」卡片用：保留精确字段契约，同时附带可跳转的公开作者展示信息。"""
+
+    author_id: int
+    author_display_name: str | None = None
+    author_verified_badge: str | None = None
+
+
+class AuthorizationCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    minecraft_uuid: str = Field(validation_alias=AliasChoices("minecraft_uuid", "player_uuid"))
+
+    @field_validator("minecraft_uuid")
+    @classmethod
+    def _uuid(cls, value: str) -> str:
+        return normalize_minecraft_uuid(value)
+
+
+class AuthorizationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    model_id: int
+    player_uuid: str
+    user_id: int | None
+    source: str = "manual_uuid"
+    is_linked_user: bool = False
+    status: str = "active"
+    revoke_after: UtcDateTime | None = None
+    revoked_at: UtcDateTime | None = None
+    created_at: UtcDateTime
+
+
+# ----------------------------- 公开模型市场 -----------------------------
+
+
+class MarketModelOut(BaseModel):
+    id: int
+    author_id: int
+    name: str
+    description: str
+    version: str
+    author_name: str
+    author_display_name: str = ""
+    author_verified_badge: str | None = None
+    author_bio: str | None = None
+    author_avatar_url: str | None = None
+    cover_url: str
+    file_size: int
+    source_type: str
+    is_public: bool
+    is_authorized: bool = False
+    created_at: UtcDateTime
+    updated_at: UtcDateTime
+
+
+class MarketPageOut(BaseModel):
+    items: list[MarketModelOut]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class PublicAuthorOut(BaseModel):
+    """公开作者资料：仅公开身份与公开活跃模型，不返回 UUID / 登录名 / 密码 / 私有模型。"""
+
+    id: int
+    display_name: str
+    minecraft_name: str | None = None
+    verified_badge: str | None = None
+    minecraft_verified: bool = False
+    avatar_url: str | None = None
+    bio: str | None = None
+    models: list[MarketModelOut] = Field(default_factory=list)
+
+
+class ClaimResultOut(BaseModel):
+    authorization: AuthorizationOut
+    already_authorized: bool
+
+
+# ----------------------------- 查询接口 -----------------------------
+
+
+class LookupModelOut(BaseModel):
+    id: int
+    name: str
+
+
+class LookupOut(BaseModel):
+    uuid: str
+    models: list[LookupModelOut]
+
+
+class ServerLookupModelOut(BaseModel):
+    """服务端模组专用 lookup 的完整受控描述（仅 API Key 可访问；下载地址不进入公开 / 普通 lookup）。"""
+
+    id: int
+    name: str
+    version: str
+    source_type: str
+    file_size: int
+    sha256_hash: str
+    download_url: str
+    requires_api_key: bool
+
+
+class ServerLookupOut(BaseModel):
+    uuid: str
+    models: list[ServerLookupModelOut]
+
+
+# ----------------------------- 管理后台 -----------------------------
+
+
+class SettingsOut(BaseModel):
+    auto_approve_authors: bool
+    microsoft_oauth_enabled: bool
+    microsoft_client_id: str
+    microsoft_tenant_id: str
+    microsoft_redirect_uri: str
+    # 只暴露“是否已保存”，永不返回 Secret 明文或密文
+    microsoft_has_client_secret: bool
+    # enabled 且 Client ID / Tenant ID / Redirect URI 齐全时才算可用
+    microsoft_oauth_ready: bool
+    # 文件存储设置：configured 为用户保存值（默认 ./storage），effective 为实际解析的绝对路径
+    storage_root: str
+    storage_root_effective: str
+    storage_available_bytes: int | None
+    storage_used_bytes: int
+    # 旧版裸文件名 local_path 的数量；>0 时后台提示并提供迁移
+    storage_legacy_file_count: int
+    # 阶段一增量：上传限制与版本保留策略（生效值）
+    max_model_upload_bytes: int
+    max_cover_upload_bytes: int
+    model_version_retention_mode: str
+    model_version_retention_count: int
+    model_version_retention_days: int
+
+
+class SettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    auto_approve_authors: bool | None = None
+    microsoft_oauth_enabled: bool | None = None
+    microsoft_client_id: Annotated[str | None, Field(max_length=128)] = None
+    microsoft_tenant_id: Annotated[str | None, Field(max_length=128)] = None
+    microsoft_redirect_uri: Annotated[str | None, Field(max_length=512)] = None
+    # None=保持不变；空字符串或 microsoft_clear_client_secret=true 表示清除
+    microsoft_client_secret: Annotated[str | None, Field(max_length=1024)] = None
+    microsoft_clear_client_secret: bool = False
+    storage_root: Annotated[str | None, Field(max_length=1024)] = None
+    max_model_upload_bytes: Annotated[int | None, Field(ge=1, le=2 * 1024 * 1024 * 1024)] = None
+    max_cover_upload_bytes: Annotated[int | None, Field(ge=1, le=100 * 1024 * 1024)] = None
+    model_version_retention_mode: Literal["count", "days"] | None = None
+    model_version_retention_count: Annotated[int | None, Field(ge=0, le=100)] = None
+    model_version_retention_days: Annotated[int | None, Field(ge=0, le=3650)] = None
+
+
+class MicrosoftStatusOut(BaseModel):
+    enabled: bool
+
+
+class StorageMigrateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 为空时迁移到当前生效 storage_root（用于收养旧版 UPLOAD_DIR 文件）
+    storage_root: Annotated[str | None, Field(max_length=1024)] = None
+
+
+class StorageMigrationOut(BaseModel):
+    previous_root: str
+    new_root: str
+    files_total: int
+    files_copied: int
+    files_reused: int
+    legacy_migrated: int
+    bytes_copied: int
+    old_files_retained: bool
+    message: str
+
+
+class ApiKeyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: Annotated[str, Field(min_length=1, max_length=64)]
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("API Key 名称不能为空")
+        if any(ord(ch) < 32 for ch in value):
+            raise ValueError("API Key 名称不能包含控制字符")
+        return value
+
+
+class ApiKeyOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    prefix: str
+    enabled: bool
+    created_at: UtcDateTime
+
+
+class ApiKeyCreatedOut(ApiKeyOut):
+    # 明文只在创建响应中出现一次
+    api_key: str
+
+
+class ApiKeyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+# ----------------------------- 通知 -----------------------------
+
+
+class NotificationOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    type: str
+    title: str
+    message: str
+    model_id: int | None = None
+    authorization_id: int | None = None
+    created_at: UtcDateTime
+    read_at: UtcDateTime | None = None
+    is_read: bool = False
+
+
+class NotificationListOut(BaseModel):
+    items: list[NotificationOut]
+    total: int
+    unread_count: int
+
+
+class AdminNotificationOut(NotificationOut):
+    user_id: int | None = None
+    username: str | None = None
+    player_uuid: str | None = None
+
+
+class AdminNotificationListOut(BaseModel):
+    items: list[AdminNotificationOut]
+    total: int
+
+
+# ----------------------------- 管理员：用户 / 作者 -----------------------------
+
+
+class AdminUserAuthorizationOut(BaseModel):
+    id: int
+    model_id: int
+    model_name: str
+    status: str
+    created_at: UtcDateTime
+    revoke_after: UtcDateTime | None = None
+
+
+class AdminUserOut(BaseModel):
+    id: int
+    username: str
+    display_name: str | None = None
+    bio: str | None = None
+    minecraft_uuid: str | None
+    minecraft_name: str | None = None
+    minecraft_verified: bool = False
+    minecraft_uuid_suffix: str | None = None
+    verified_badge: str | None = None
+    avatar_url: str | None = None
+    role: str
+    status: str
+    created_at: UtcDateTime
+    deleted_at: UtcDateTime | None = None
+    model_count: int = 0
+    total_model_count: int = 0
+    authorized_models: list[AdminUserAuthorizationOut] = Field(default_factory=list)
+
+
+class AdminUserUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["player", "author", "admin"] | None = None
+    status: Literal["active", "disabled"] | None = None
+    # 只允许修改平台展示昵称；minecraft_name / UUID 由 OAuth 验证更新，不能手填
+    display_name: Annotated[str | None, Field(max_length=64)] = None
+
+
+class ProfileUpdate(BaseModel):
+    """仅当前登录用户可修改自己的 display_name / bio（禁止 UUID / minecraft_name / role）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: Annotated[str | None, Field(max_length=64)] = None
+    bio: Annotated[str | None, Field(max_length=1000)] = None
+
+
+class DevLoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 接受 admin / author / user 或 TestAdmin / TestAuthor / TestUser（大小写不敏感）
+    account: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class DevLoginAccountOut(BaseModel):
+    key: str
+    label: str
+    role: str
+    username: str
+
+
+class DevLoginOptionsOut(BaseModel):
+    enabled: bool
+    accounts: list[DevLoginAccountOut] = Field(default_factory=list)
+
+
+class DevSimulatedLoginRequest(BaseModel):
+    """仅 DEV_TEST_LOGIN_ENABLED=true：模拟微软验证登录（输入真实正版 UUID + 正版名）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    minecraft_uuid: Annotated[str, Field(min_length=1, max_length=64)]
+    minecraft_name: Annotated[str, Field(min_length=1, max_length=32)]
+
+
+class DevTestAccountUpdate(BaseModel):
+    """仅 DEV_TEST_LOGIN_ENABLED=true：管理员把测试账号绑定到真实正版 UUID / 正版名（标记已验证）。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    minecraft_uuid: Annotated[str | None, Field(max_length=64)] = None
+    minecraft_name: Annotated[str | None, Field(max_length=64)] = None
+
+
+class DevTestAccountOut(BaseModel):
+    """开发测试账号绑定信息（仅开发测试模式下由管理员接口返回）。"""
+
+    key: str
+    label: str
+    username: str
+    role: str
+    status: str
+    minecraft_uuid: str | None = None
+    minecraft_name: str | None = None
+    minecraft_verified: bool = False
+
+
+class ResetPasswordRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 不传则生成一次性的随机强密码，响应中只返回一次
+    new_password: Annotated[str | None, Field(min_length=8, max_length=128)] = None
+
+
+class ResetPasswordOut(BaseModel):
+    user_id: int
+    username: str
+    temporary_password: str
+
+
+# ----------------------------- 管理员：删除/撤销队列 -----------------------------
+
+
+class QueueItemOut(BaseModel):
+    kind: str
+    id: int
+    model_id: int | None = None
+    model_name: str | None = None
+    target: str | None = None
+    status: str
+    execute_after: UtcDateTime | None = None
+    purge_after: UtcDateTime | None = None
+    created_at: UtcDateTime | None = None
+    mode: str | None = None
+
+
+class DeletionQueueOut(BaseModel):
+    pending_model_deletions: list[QueueItemOut]
+    pending_authorization_revocations: list[QueueItemOut]
+    awaiting_purge_models: list[QueueItemOut]
+    awaiting_purge_authorizations: list[QueueItemOut]
+    history: list[QueueItemOut]
+
+
+class CleanupResultOut(BaseModel):
+    authorizations_revoked: int
+    models_deleted: int
+    models_purged: int
+    authorizations_purged: int
+    version_files_deleted: int
+
+
+class MessageOut(BaseModel):
+    detail: str

@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#080d1a">
+  <title>YES · 模型授权平台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23f6b84b'/%3E%3Cpath d='M18 18l14 16 14-16M32 34v14' stroke='%23211505' stroke-width='6' stroke-linecap='round' stroke-linejoin='round' fill='none'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/admin/styles.css?v=20261230">
+</head>
+<body>
+  <div class="bg-aurora" aria-hidden="true"><span class="orb orb-a"></span><span class="orb orb-b"></span><span class="orb orb-c"></span></div>
+  <div id="toast-root" class="toast-root" aria-live="polite"></div>
+
+  <!-- ============ 登录 / 注册 ============ -->
+  <section id="auth-screen" class="auth-screen">
+    <div class="auth-hero">
+      <div class="brand brand-lg">
+        <span class="brand-mark" aria-hidden="true">Y</span>
+        <span class="brand-text"><strong>YES</strong><small>MODEL PLATFORM</small></span>
+      </div>
+      <div class="hero-copy">
+        <span class="pill"><span class="pill-dot"></span>模型授权 · 正版验证 · Forge 服务端自动同步</span>
+        <h1>让每一件模型，<br>只交给<span class="grad-text">被授权的人</span>。</h1>
+        <p>为 Minecraft 1.20.1 Forge 与 YSM 生态打造的模型授权与分发平台。登记作品、按正版 UUID 精确授权，让每一份创作都有迹可循。</p>
+      </div>
+      <ul class="feature-grid">
+        <li><span class="feature-icon">01</span><div><strong>Microsoft OAuth 2.0</strong><small>授权码 + PKCE · Xbox / XSTS / Minecraft 认证链</small></div></li>
+        <li><span class="feature-icon">02</span><div><strong>双来源模型登记</strong><small>外链自动计算哈希 · 上传本体流式校验</small></div></li>
+        <li><span class="feature-icon">03</span><div><strong>正版 UUID 自动验证</strong><small>验证通过自动绑定并标记已验证 · 精确授权</small></div></li>
+        <li><span class="feature-icon">04</span><div><strong>服务端自动同步</strong><small>API Key 查询授权 · 下载校验 · YSM 原生授权与刷新 · 宽限期清理</small></div></li>
+      </ul>
+      <div class="hero-foot">
+        <span>Minecraft 1.20.1</span><i></i><span>Forge</span><i></i><span>YSM</span>
+      </div>
+    </div>
+
+    <div class="auth-panel">
+      <div class="auth-card">
+        <div class="auth-card-head">
+          <h2 id="auth-title">登录</h2>
+          <p id="auth-subtitle">使用 Microsoft 账号登录；首次登录自动创建账号并绑定正版 UUID。</p>
+        </div>
+        <div id="auth-notice" class="inline-notice hidden" role="status"></div>
+        <div id="dev-login-area" class="dev-login-area hidden">
+          <div class="auth-divider"><span>开发测试登录 · 仅 DEV_TEST_LOGIN_ENABLED=true</span></div>
+          <div id="dev-login-buttons" class="dev-login-grid"></div>
+          <p class="oauth-note">仅本地 / 自动化测试：点击 TestAdmin / TestAuthor / TestUser 快捷模拟登录；生产环境必须保持 DEV_TEST_LOGIN_ENABLED=false。</p>
+          <form id="dev-sim-login-form" class="dev-sim-form" novalidate>
+            <div class="auth-divider"><span>模拟微软验证登录 · 仅本地测试</span></div>
+            <div class="field">
+              <label for="dev-sim-uuid">Minecraft 正版 UUID（可先在游戏内 /ysmplatform status 查看）</label>
+              <input id="dev-sim-uuid" type="text" class="mono" maxlength="36" placeholder="例如 123e4567-e89b-12d3-a456-426614174000" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="dev-sim-name">Minecraft 正版玩家名</label>
+              <input id="dev-sim-name" type="text" maxlength="16" placeholder="例如 Steve" autocomplete="off" spellcheck="false">
+            </div>
+            <button type="button" id="dev-sim-login-btn" class="btn btn-ghost btn-block">模拟微软验证登录</button>
+            <p class="oauth-note">仅 DEV_TEST_LOGIN_ENABLED=true 的本地 / 测试环境：按 UUID 查找或创建“已验证”账号并登录，不请求微软 / Minecraft 服务；生产环境不显示，接口也返回 403。</p>
+          </form>
+        </div>
+        <div id="oauth-login-area" class="oauth-area hidden">
+          <p id="oauth-dev-hint" class="oauth-note hidden">本地 / 自动化测试模式：下方 Microsoft 登录仍可尝试，但 Mojang API 审批完成前真实登录最后一步可能返回 403；本地联调请优先使用上方开发测试登录 / 模拟微软验证登录。</p>
+          <div class="field oauth-role-field">
+            <label for="oauth-role">首次登录身份</label>
+            <select id="oauth-role" name="role">
+              <option value="player">玩家 · 查看并下载获授权的模型</option>
+              <option value="author">作者 · 登记模型并给玩家授权</option>
+            </select>
+            <p class="field-hint">仅首次登录创建账号时生效；已有账号保持原角色。作者如关闭自动审批，需要管理员审核。</p>
+          </div>
+          <button type="button" id="microsoft-login-btn" class="btn btn-microsoft btn-block btn-lg">
+            <svg viewBox="0 0 21 21" width="17" height="17" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+            使用 Microsoft 账号登录
+          </button>
+          <p class="oauth-note">跳转到微软官方完成授权，经 Xbox Live、XSTS 与 Minecraft Services 验证正版身份；首次登录自动创建账号并绑定 UUID。</p>
+          <ol class="oauth-chain">
+            <li>Microsoft 账号授权</li><li>Xbox Live</li><li>XSTS</li><li>Minecraft 正版档案</li>
+          </ol>
+        </div>
+        <p id="oauth-login-unavailable" class="oauth-unavailable hidden">Microsoft 登录暂未启用，请联系管理员在后台「系统设置 → Microsoft OAuth」配置。未启用时不会回退到本地密码登录。</p>
+        <p class="auth-footnote">生产环境只支持 Microsoft 账号登录；首次验证自动创建账号并绑定正版 UUID。初始化管理员请配置 BOOTSTRAP_ADMIN_MINECRAFT_UUID。</p>
+      </div>
+      <p class="auth-copyright">YES Model Platform · 模型授权 · 分发 · Forge 客户端同步</p>
+    </div>
+  </section>
+
+  <!-- ============ 公开作者资料 / 公开模型详情 ============ -->
+  <section id="public-screen" class="public-screen hidden">
+    <header class="public-header">
+      <a class="brand" href="/admin/">
+        <span class="brand-mark" aria-hidden="true">Y</span>
+        <span class="brand-text"><strong>YES</strong><small>MODEL PLATFORM</small></span>
+      </a>
+      <a href="/admin/" class="btn btn-sm btn-ghost">进入控制台 / 登录</a>
+    </header>
+    <main id="public-view-root" class="public-view-root" tabindex="-1"></main>
+    <footer class="public-footer">YES Model Platform · 作者公开资料仅展示公开模型与正版验证标识</footer>
+  </section>
+
+  <!-- ============ 控制台 ============ -->
+  <section id="app-screen" class="app-screen hidden">
+    <aside class="sidebar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">Y</span>
+        <span class="brand-text"><strong>YES</strong><small>MODEL PLATFORM</small></span>
+      </div>
+      <nav id="nav" class="nav" aria-label="主导航"></nav>
+      <div class="sidebar-foot">
+        <span class="status-dot" aria-hidden="true"></span>
+        <div><strong>后端服务</strong><small>在线 · Forge 1.20.1 服务端兼容</small></div>
+      </div>
+    </aside>
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-title">
+          <p id="page-eyebrow" class="eyebrow">工作台</p>
+          <h1 id="page-title">模型管理</h1>
+          <p id="page-subtitle" class="page-subtitle"></p>
+        </div>
+        <div class="topbar-user">
+          <div class="user-meta"><span id="user-name" class="user-name"></span><span id="user-role" class="role-tag"></span></div>
+          <div id="user-avatar" class="avatar" aria-hidden="true"></div>
+          <button type="button" id="logout-btn" class="icon-btn" title="退出登录" aria-label="退出登录">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+          </button>
+        </div>
+      </header>
+      <main id="view-root" class="view-root" tabindex="-1"></main>
+    </div>
+  </section>
+
+  <!-- ============ 登记模型 ============ -->
+  <div id="model-modal" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="model-modal-title">
+      <header class="modal-head">
+        <div><p class="eyebrow">登记模型</p><h2 id="model-modal-title">新增模型</h2></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <form id="model-form" class="modal-body" novalidate>
+        <div id="model-form-error" class="form-error hidden" role="alert"></div>
+        <div class="field">
+          <label for="model-name">模型名称</label>
+          <input id="model-name" name="name" type="text" maxlength="128" placeholder="例如：星穹列车 · 限定涂装" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label for="model-description">简介 / 详细介绍</label>
+          <textarea id="model-description" name="description" rows="3" maxlength="5000" placeholder="介绍模型的风格、适用场景与注意事项（可留空）"></textarea>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="model-version">模型版本（可填）</label>
+            <input id="model-version" name="version" type="text" maxlength="64" placeholder="例如：1.0.0；留空保存为“未标注”" autocomplete="off">
+          </div>
+          <fieldset class="field">
+            <legend>公开状态（必选）</legend>
+            <div class="radio-row">
+              <label class="radio-option"><input type="radio" name="is_public" value="true"><span>公开 · 进入市场，可自助领取</span></label>
+              <label class="radio-option"><input type="radio" name="is_public" value="false" checked><span>不公开 · 仅作者按 UUID 授权</span></label>
+            </div>
+          </fieldset>
+        </div>
+        <fieldset class="field">
+          <legend>来源类型</legend>
+          <div class="segmented">
+            <label class="segmented-option"><input type="radio" name="source_type" value="url" checked><span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>外链地址</span></label>
+            <label class="segmented-option"><input type="radio" name="source_type" value="upload"><span>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg>上传文件</span></label>
+          </div>
+        </fieldset>
+
+        <div id="fields-url" class="source-fields">
+          <div class="field">
+            <label for="model-url">下载地址（URL）</label>
+            <input id="model-url" name="url" type="url" placeholder="https://example.com/models/xxx.ysm" autocomplete="off" spellcheck="false">
+            <p class="field-hint">支持 http / https。只登记地址本身，玩家客户端下载时由后端返回该外链。</p>
+          </div>
+          <details class="advanced">
+            <summary>手动提供哈希与大小（可选）</summary>
+            <div class="advanced-body">
+              <p class="field-hint">默认由后端流式读取外链并自动计算 SHA-256 与文件大小。若外链对服务器不可达，可同时填写以下两项跳过抓取。</p>
+              <div class="advanced-grid">
+                <div class="field">
+                  <label for="model-sha">SHA-256</label>
+                  <input id="model-sha" name="sha256_hash" type="text" class="mono" placeholder="64 位十六进制" maxlength="64" pattern="[0-9a-fA-F]{64}" autocomplete="off" spellcheck="false">
+                </div>
+                <div class="field">
+                  <label for="model-size">文件大小（字节）</label>
+                  <input id="model-size" name="file_size" type="number" min="0" step="1" placeholder="自动计算">
+                </div>
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <div id="fields-upload" class="source-fields hidden">
+          <div class="field">
+            <label for="model-file">模型文件</label>
+            <label class="file-drop" for="model-file">
+              <input type="file" id="model-file" name="file" class="visually-hidden">
+              <span class="file-drop-icon"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></svg></span>
+              <span class="file-drop-text"><strong id="file-pick-label">点击选择 .ysm 文件</strong><small id="file-pick-meta">仅允许 .ysm（检查 YSGP 文件头）· 默认最大 20MB · SHA-256 在接收时自动计算</small></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="model-cover">封面图片（可选，单张）</label>
+          <div class="file-pick-row">
+            <input type="file" id="model-cover" class="visually-hidden" accept=".jpg,.jpeg,.png,.webp,image/png,image/jpeg,image/webp">
+            <label for="model-cover" class="btn btn-ghost file-pick-btn">选择封面图片</label>
+            <span id="model-cover-name" class="file-pick-name">未选择文件</span>
+          </div>
+          <p class="field-hint">仅 jpg / png / webp，检查文件头；默认最大 5MB，单独保存到 covers/ 目录。无图使用占位图。</p>
+        </div>
+
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal>取消</button>
+          <button type="submit" id="model-submit" class="btn btn-primary">登记并计算 SHA-256</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ 授权管理 ============ -->
+  <div id="authz-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="authz-title">
+      <header class="modal-head">
+        <div><p class="eyebrow">访问授权</p><h2 id="authz-title">授权管理</h2><p id="authz-sub" class="modal-sub"></p></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <form id="grant-form" class="grant-form" novalidate>
+          <div class="field grow">
+            <label for="grant-uuid">手动填写 Minecraft UUID 授权</label>
+            <input id="grant-uuid" type="text" class="mono" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx（也可不带连字符）" maxlength="40" autocomplete="off" spellcheck="false">
+          </div>
+            <button type="submit" id="grant-submit" class="btn btn-primary">手动授权</button>
+        </form>
+        <div id="grant-error" class="form-error hidden" role="alert"></div>
+        <p class="field-hint authz-hint">标准 36 位带连字符 Minecraft UUID；也支持 32 位无连字符自动规范化。不要求目标 UUID 已注册本平台账号：授权记录与账号解耦，玩家之后注册 / 登录时按 UUID 自动匹配。公开模型仍免费自助领取，本入口仅授予访问权限，不产生费用或交易。</p>
+        <div class="authz-section-head"><span>已授权 UUID（来源 / 平台账号绑定）</span><span id="authz-count" class="count-pill">0</span></div>
+        <div id="authz-list" class="authz-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 更新模型 ============ -->
+  <div id="edit-model-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="edit-model-title">
+      <header class="modal-head">
+        <div><p class="eyebrow">更新模型</p><h2 id="edit-model-title">更新模型</h2></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <form id="edit-model-form" class="modal-body" novalidate>
+        <div id="edit-model-error" class="form-error hidden" role="alert"></div>
+        <div class="field">
+          <label for="edit-model-name">模型名称</label>
+          <input id="edit-model-name" type="text" maxlength="128" required autocomplete="off">
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="edit-model-version">模型版本</label>
+            <input id="edit-model-version" type="text" maxlength="64" placeholder="留空保存为“未标注”" autocomplete="off">
+          </div>
+          <fieldset class="field">
+            <legend>公开状态</legend>
+            <div class="radio-row">
+              <label class="radio-option"><input type="radio" name="edit-is-public" value="true"><span>公开 · 进入市场</span></label>
+              <label class="radio-option"><input type="radio" name="edit-is-public" value="false"><span>不公开 · 仅按 UUID 授权</span></label>
+            </div>
+          </fieldset>
+        </div>
+        <div class="field">
+          <label for="edit-model-description">简介 / 详细介绍</label>
+          <textarea id="edit-model-description" rows="4" maxlength="5000"></textarea>
+        </div>
+        <fieldset class="field">
+          <legend>内容更新（可选）</legend>
+          <div class="radio-row">
+            <label class="radio-option"><input type="radio" name="edit-source" value="keep" checked><span>仅更新元数据</span></label>
+            <label class="radio-option"><input type="radio" name="edit-source" value="url"><span>更新为外链</span></label>
+            <label class="radio-option"><input type="radio" name="edit-source" value="upload"><span>重新上传 .ysm</span></label>
+          </div>
+        </fieldset>
+        <div id="edit-model-url-fields" class="source-fields">
+          <div class="field">
+            <label for="edit-model-url">新的外链地址（URL）</label>
+            <input id="edit-model-url" type="url" placeholder="https://example.com/models/new.ysm" autocomplete="off" spellcheck="false" disabled>
+            <p class="field-hint">外链无法在服务端强制检查 .ysm 后缀 / 文件头 / 实际大小，客户端阶段将再次校验。缺少哈希或大小时后端会流式读取外链计算。</p>
+          </div>
+          <div class="advanced-grid">
+            <div class="field">
+              <label for="edit-model-sha">SHA-256（可选，手动填写）</label>
+              <input id="edit-model-sha" type="text" class="mono" maxlength="64" placeholder="64 位十六进制" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="edit-model-size">文件大小（字节，可选）</label>
+              <input id="edit-model-size" type="number" min="0" step="1" placeholder="自动计算">
+            </div>
+          </div>
+        </div>
+        <div id="edit-model-file-fields" class="source-fields hidden">
+          <div class="field">
+            <label for="edit-model-file">重新上传模型文件（仅 .ysm）</label>
+            <input type="file" id="edit-model-file" accept=".ysm" disabled>
+            <p class="field-hint">上传成功后自动重算 SHA-256 / 文件大小 / updated_at，并生成新的当前版本；旧版本按保留策略保留文件。</p>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="edit-model-unpublish-action">取消公开时已有授权</label>
+            <select id="edit-model-unpublish-action">
+              <option value="keep">保留已有授权</option>
+              <option value="revoke">撤销已有授权</option>
+            </select>
+            <p class="field-hint">仅当模型从公开改为不公开时生效。</p>
+          </div>
+          <div class="field">
+            <label for="edit-model-unpublish-mode">撤销执行方式</label>
+            <select id="edit-model-unpublish-mode">
+              <option value="immediate">立即撤销并通知</option>
+              <option value="buffer">7 天缓冲撤销（可取消）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="edit-model-cover">更新封面（可选，单张 jpg / png / webp）</label>
+          <div class="file-pick-row">
+            <input type="file" id="edit-model-cover" class="visually-hidden" accept=".jpg,.jpeg,.png,.webp,image/png,image/jpeg,image/webp">
+            <label for="edit-model-cover" class="btn btn-ghost file-pick-btn">选择封面图片</label>
+            <span id="edit-model-cover-name" class="file-pick-name">未选择文件</span>
+          </div>
+          <label class="oauth-clear"><input type="checkbox" id="edit-model-remove-cover"> 移除当前封面（恢复占位图）</label>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal>取消</button>
+          <button type="submit" id="edit-model-submit" class="btn btn-primary">保存更新</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ 版本记录 ============ -->
+  <div id="versions-modal" class="modal-backdrop hidden">
+    <div class="modal modal-wide" role="dialog" aria-modal="true" aria-labelledby="versions-title">
+      <header class="modal-head">
+        <div><p class="eyebrow">版本历史</p><h2 id="versions-title">版本记录</h2></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <p class="field-hint">每次内容更新生成一个版本快照；版本记录永久保留。旧文件按后台配置的保留策略清理，清理后仍可查看历史记录。</p>
+        <div id="versions-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 修改账号 ============ -->
+  <div id="edit-user-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="edit-user-title">
+      <header class="modal-head">
+        <div><p class="eyebrow">管理员操作</p><h2 id="edit-user-title">修改账号</h2></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <form id="edit-user-form" class="modal-body" novalidate>
+        <div id="edit-user-error" class="form-error hidden" role="alert"></div>
+        <div class="field">
+          <label for="edit-user-username">用户名</label>
+          <input id="edit-user-username" type="text" readonly>
+        </div>
+        <div class="field">
+          <label for="edit-user-displayname">平台显示名称 display_name</label>
+          <input id="edit-user-displayname" type="text" maxlength="32" autocomplete="off" placeholder="2-32 个字符，用户可自行修改">
+        </div>
+        <div class="field">
+          <label>正版验证身份（不可修改）</label>
+          <div id="edit-user-identity" class="readonly-box"></div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="edit-user-role">角色</label>
+            <select id="edit-user-role">
+              <option value="player">玩家</option>
+              <option value="author">作者</option>
+              <option value="admin">管理员</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="edit-user-status">账号状态</label>
+            <select id="edit-user-status">
+              <option value="active">正常</option>
+              <option value="disabled">已禁用</option>
+              <option value="pending" disabled>待审批（请使用作者管理页审批按钮）</option>
+            </select>
+          </div>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" data-close-modal>取消</button>
+          <button type="submit" id="edit-user-submit" class="btn btn-primary">保存修改</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- ============ 临时密码 ============ -->
+  <div id="password-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="password-modal-title">
+      <header class="modal-head">
+        <div><p class="eyebrow">仅显示一次</p><h2 id="password-modal-title">临时密码</h2></div>
+        <button type="button" class="icon-btn" data-close-modal aria-label="关闭">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <div class="modal-body">
+        <p class="confirm-message">请立即复制并安全交给用户。关闭弹窗后服务器不会再显示该明文密码。</p>
+        <div class="secret-row"><code id="password-modal-value" class="secret-value"></code><button type="button" id="password-modal-copy" class="btn btn-primary" data-copy="">复制密码</button></div>
+        <div class="modal-actions"><button type="button" class="btn btn-ghost" data-close-modal>我已保存，关闭</button></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 确认弹窗 ============ -->
+  <div id="confirm-modal" class="modal-backdrop hidden">
+    <div class="modal modal-sm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+      <header class="modal-head"><div><p class="eyebrow">请确认</p><h2 id="confirm-title">确认操作</h2></div></header>
+      <div class="modal-body">
+        <p id="confirm-message" class="confirm-message"></p>
+        <div class="modal-actions">
+          <button type="button" id="confirm-cancel" class="btn btn-ghost">取消</button>
+          <button type="button" id="confirm-ok" class="btn btn-danger-solid">确认</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/admin/app.js?v=20261230" defer></script>
+</body>
+</html>

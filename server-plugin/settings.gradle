@@ -1,0 +1,12 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+    }
+}
+
+plugins {
+    // 自动获取 java.toolchain 所需的 JDK 17（本机已安装时直接复用，不写任何本机路径）。
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '0.7.0'
+}
+
+rootProject.name = 'ysm-platform-server'

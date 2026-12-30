@@ -459,6 +459,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
       nameHint = "",
       forceImmediate = false,
       confirmText = "确认删除",
+      immediateText = "我确认立即删除",
       cancelText = "取消",
       notice = "",
     } = options;
@@ -503,7 +504,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
           ${modeHtml}
           ${nameHtml}
           <label class="confirm-check"><input type="checkbox" data-confirm-read><span>我已阅读以上影响，确认执行此操作</span></label>
-          <label class="confirm-check is-danger hidden" data-confirm-immediate-wrap><input type="checkbox" data-confirm-immediate><span>我确认立即删除</span></label>
+          <label class="confirm-check is-danger hidden" data-confirm-immediate-wrap><input type="checkbox" data-confirm-immediate><span>${esc(immediateText)}</span></label>
           <div class="form-error hidden" data-confirm-error role="alert"></div>
           <div class="confirm-hint" data-confirm-hint></div>
           <div class="modal-actions">
@@ -539,7 +540,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         okBtn.disabled = !(readBox.checked && (!needImmediate || immediateBox.checked) && nameOk);
         let hint = "";
         if (behavior === "buffer") hint = opt && opt.hint ? opt.hint : "进入 7 天待删除，期间可取消";
-        else if (needImmediate) hint = "这是立即执行操作：立即生效并不可撤销；请勾选“我确认立即删除”。";
+        else if (needImmediate) hint = `这是立即执行操作：立即生效并不可撤销；请勾选“${immediateText}”。`;
         hintEl.textContent = hint;
         hintEl.classList.toggle("is-buffer", behavior === "buffer");
         hintEl.classList.toggle("is-immediate", behavior === "immediate");
@@ -1901,10 +1902,12 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         <td>${isDeleted ? '<span class="badge is-danger"><span class="badge-dot"></span>已软删除（可恢复）</span>' : u.status === "active" ? '<span class="badge is-success"><span class="badge-dot"></span>正常</span>' : u.status === "disabled" ? '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>' : `<span class="badge">${esc(userStatusLabel(u.status))}</span>`}</td>
         <td class="nowrap">${esc(fmtDate(u.created_at))}</td>
         <td><div class="table-actions">
-          ${isDeleted ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="restore-user" data-id="${esc(u.id)}">恢复账号</button>` : `<button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(u.id)}">修改</button>
+          ${isDeleted ? `<button type="button" class="btn btn-xs btn-success-soft" data-action="restore-user" data-id="${esc(u.id)}">恢复账号</button>
+          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="permanent-delete-user" data-id="${esc(u.id)}">永久删除</button>` : `<button type="button" class="btn btn-xs btn-soft" data-action="edit-user" data-id="${esc(u.id)}">修改</button>
           <button type="button" class="btn btn-xs ${active ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-user-status" data-id="${esc(u.id)}">${active ? "禁用" : "启用"}</button>
           ${state.devTestLoginEnabled ? `<button type="button" class="btn btn-xs btn-soft" data-action="reset-password" data-id="${esc(u.id)}">重置密码（开发）</button>` : ""}
-          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(u.id)}">软删除</button>`}
+          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="delete-user" data-id="${esc(u.id)}">软删除</button>
+          <button type="button" class="btn btn-xs btn-ghost-danger" data-action="permanent-delete-user" data-id="${esc(u.id)}">永久删除</button>`}
         </div></td>
       </tr>`;
     }).join("") : `<tr><td colspan="7"><div class="empty-inline">暂无用户</div></td></tr>`;
@@ -1915,13 +1918,13 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         <div class="stat-card"><div class="stat-icon is-rose">${icon("alert", 19)}</div><div class="stat-copy"><small>已禁用 / 已软删除</small><strong>${liveUsers.filter((u) => u.status === "disabled").length} / ${deletedUsers.length}</strong></div></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 display_name、minecraft_name 与 UUID 验证状态，取消授权、修改显示名、禁用或软删除账号；已软删除账号也在此列出，可由管理员恢复（软删除不再占用 UUID）</p></div>
+        <div class="panel-head"><h2>${icon("user", 17)}全部用户 <span class="count-badge">${users.length}</span></h2><p>管理员可查看 display_name、minecraft_name 与 UUID 验证状态，取消授权、修改显示名、禁用、软删除或永久删除账号；已软删除账号也在此列出，可恢复或永久删除（软删除不再占用 UUID）</p></div>
         <div class="table-wrap"><table class="data-table">
           <thead><tr><th>用户</th><th>Minecraft UUID</th><th>正版验证</th><th>已授权模型</th><th>状态</th><th>注册时间</th><th style="text-align:right">操作</th></tr></thead>
           <tbody>${rows}</tbody>
         </table></div>
       </div>
-      <div class="info-strip">${icon("info", 16)}<span>「不能删除最后一个管理员」：禁用 / 降级 / 软删除最后一个管理员会被拒绝；删除作者前必须先转移或下架其全部未处理模型。已软删除账号保留审计墓碑但不再占用 Minecraft UUID；可点「恢复账号」恢复为 active（若 UUID / 显示名已被其他未删除账号占用，UUID 冲突会拒绝并提示，显示名会自动加后缀）。</span></div>
+      <div class="info-strip">${icon("info", 16)}<span>「不能删除最后一个管理员」：禁用 / 降级 / 软删除 / 永久删除最后一个活跃管理员都会被拒绝；作者名下仍有未处理模型（或因审计外键保留的历史模型行）时禁止永久删除，需先转移作者。软删除保留数据库行 / 审计与通知，可恢复；永久删除会物理删除账号及其客户端令牌 / 通知，并释放用户名与 UUID（授权按 player_uuid 保留，之后同一 UUID 重新注册可能继承残留授权，请先在「已授权模型」中取消或撤销）。删除当前登录的管理员自己会立即退出登录，仅当还有其他活跃管理员时允许。</span></div>
     </div>`;
   }
   function findAdminAuthorization(authId) {
@@ -2037,6 +2040,47 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
       await reloadAdminUserView();
     } catch (err) {
       if (!err.handled) toast(err.message || "恢复账号失败", "error", 6000);
+      setBusy(btn, false);
+    }
+  }
+  async function handlePermanentDeleteUser(id, btn) {
+    const user = findKnownUser(id);
+    if (!user) return;
+    const isSelf = Boolean(state.user && Number(state.user.id) === Number(user.id));
+    const result = await confirmDestructive({
+      title: `永久删除账号「${displayName(user)}」？`,
+      notice: isSelf ? "警告：你正在永久删除当前登录的管理员账号（你自己）。操作成功后你的登录会立即失效并被退出，且不可恢复。" : "",
+      objectName: displayName(user),
+      objectId: `@${user.username} · 用户 #${user.id}`,
+      objectMeta: `角色：${ROLE_LABELS[user.role] || user.role} · 状态：${userStatusLabel(user.status)} · 名下模型：${user.model_count ?? 0} 个 · 已授权模型：${(user.authorized_models || []).length} 个${isSelf ? " · 当前登录账号（自己）" : ""}`,
+      authorizationCount: (user.authorized_models || []).length,
+      impacts: [
+        "永久删除（硬删除）：从 users 表物理删除该账号，不可恢复；用户名、显示名与该 Minecraft UUID 的占用立即释放，之后同一 UUID 可以重新注册 / 登录。",
+        "同时物理删除该账号的 client_tokens（旧客户端令牌立即失效，客户端请求返回 401）、站内通知与 OAuth 登录兑换码；不会产生外键残留错误。",
+        "模型授权记录按 player_uuid 保留（user_id 置空）：同一 UUID 重新注册后可能重新获得残留授权；如需彻底取消，请先在「已授权模型」中取消授权，或由作者 / 管理员在模型授权管理中撤销后再硬删除。",
+        "若该账号是最后一个活跃管理员，或名下仍有未处理模型 / 受外键保护的历史模型行，后端会拒绝；管理员可删除自己，但仅当还有其他活跃管理员，成功后将被立即退出登录。",
+        "不会删除模型文件、客户端本地文件或其他账号数据；软删除只是标记 deleted，本操作是真正的永久删除。",
+      ],
+      requireName: true,
+      nameCandidates: [user.username, user.minecraft_name, String(user.id)],
+      nameHint: `请输入用户名「${user.username}」或用户 ID「${user.id}」以确认永久删除`,
+      forceImmediate: true,
+      immediateText: "我确认永久删除，不可恢复",
+      confirmText: "确认永久删除账号",
+    });
+    if (!result) return;
+    setBusy(btn, true, "永久删除中…");
+    try {
+      await api(`/api/admin/users/${id}/permanent`, { method: "DELETE", body: result.confirmation });
+      toast(`账号 @${user.username} 已永久删除${isSelf ? "，当前登录已失效" : ""}`, "success", 5000);
+      if (isSelf) {
+        clearAuth();
+        showAuth();
+        return;
+      }
+      await reloadAdminUserView();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "永久删除账号失败", "error", 6500);
       setBusy(btn, false);
     }
   }
@@ -2368,7 +2412,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         <td><span class="key-prefix"><code>${esc(k.prefix)}••••••••</code></span></td>
         <td>${k.enabled ? '<span class="badge is-success"><span class="badge-dot"></span>启用中</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>'}</td>
         <td class="nowrap">${esc(fmtDate(k.created_at))}</td>
-        <td><div class="table-actions"><button type="button" class="btn btn-sm ${k.enabled ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-key" data-id="${esc(k.id)}">${k.enabled ? "禁用" : "重新启用"}</button></div></td>
+        <td><div class="table-actions"><button type="button" class="btn btn-sm ${k.enabled ? "btn-ghost-danger" : "btn-success-soft"}" data-action="toggle-key" data-id="${esc(k.id)}">${k.enabled ? "禁用" : "重新启用"}</button><button type="button" class="btn btn-sm btn-ghost-danger" data-action="delete-key" data-id="${esc(k.id)}">删除</button></div></td>
       </tr>`).join("")}</tbody>
     </table></div>` : `<div class="empty-inline">还没有生成任何 API Key。在上方填写名称即可签发第一把 Key。</div>`;
     $("view-root").innerHTML = `<div class="view view-enter">
@@ -2383,10 +2427,10 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         <div id="key-form-error" class="form-error hidden" role="alert" style="margin-top:12px"></div>
       </div>
       <div class="panel">
-        <div class="panel-head"><h2>${icon("lock", 17)}已签发的 Key <span class="count-badge">${keys.length}</span></h2><p>禁用后立即失效</p></div>
+        <div class="panel-head"><h2>${icon("lock", 17)}已签发的 Key <span class="count-badge">${keys.length}</span></h2><p>禁用或永久删除后立即失效</p></div>
         ${table}
       </div>
-      <div class="info-strip">${icon("info", 16)}<span>后续阶段的服务端插件调用 <code>GET /api/users/lookup/{uuid}</code> 时，需要在请求头携带 <code>X-API-Key: &lt;明文 Key&gt;</code>。本阶段仅提供 Key 管理与查询接口。</span></div>
+      <div class="info-strip">${icon("info", 16)}<span>服务端模组调用 <code>GET /api/server/lookup/{uuid}</code> 时需在请求头携带 <code>X-API-Key: &lt;明文 Key&gt;</code>。禁用会让 Key 临时失效并可重新启用；永久删除会从数据库移除不可恢复的哈希记录（启用中或已禁用均可删除），请确认后重新签发。</span></div>
     </div>`;
   }
 
@@ -2440,6 +2484,39 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     state.apiKeys = state.apiKeys.map((k) => (k.id === id ? updated : k));
     renderApiKeys();
     toast(next ? `已启用 API Key「${updated.name}」` : `已禁用 API Key「${updated.name}」，使用它的查询将立即失败`, next ? "success" : "info");
+  }
+
+  async function handleDeleteKey(id, btn) {
+    const key = state.apiKeys.find((k) => k.id === id);
+    if (!key) return;
+    const result = await confirmDestructive({
+      title: `永久删除 API Key「${key.name}」？`,
+      objectName: key.name,
+      objectId: `API Key #${key.id} · 前缀 ${key.prefix}••••••••`,
+      objectMeta: `状态：${key.enabled ? "启用中" : "已禁用"} · 创建时间：${fmtDate(key.created_at)}`,
+      impacts: [
+        "永久删除 API Key：数据库只保存不可逆哈希，删除后无法恢复或再次显示明文，列表中将不再出现该 Key。",
+        "立即失效：删除后所有携带该明文 Key 的服务端 lookup / 受控下载 / 旧查询请求都会返回 401；与当前是启用中还是已禁用无关。",
+        "不会自动删除其他 API Key；如仍需服务端访问，请重新生成新的 Key 并更新服务端模组配置。",
+      ],
+      requireName: true,
+      nameCandidates: [key.name, key.prefix, String(key.id)],
+      nameHint: `请输入 Key 名称「${key.name}」或 ID「${key.id}」以确认永久删除`,
+      forceImmediate: true,
+      immediateText: "我确认永久删除此 API Key，不可恢复",
+      confirmText: "确认永久删除 API Key",
+    });
+    if (!result) return;
+    setBusy(btn, true, "删除中…");
+    try {
+      await api(`/api/admin/api-keys/${id}`, { method: "DELETE", body: result.confirmation });
+      state.apiKeys = state.apiKeys.filter((k) => k.id !== id);
+      renderApiKeys();
+      toast(`API Key「${key.name}」已永久删除并立即失效`, "success", 5000);
+    } catch (err) {
+      if (!err.handled) toast(err.message || "删除 API Key 失败", "error", 6000);
+      setBusy(btn, false);
+    }
   }
 
   // ----------------------------- 系统设置 -----------------------------
@@ -2997,6 +3074,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     else if (action === "edit-user") openEditUserModal(id);
     else if (action === "toggle-user-status") await handleToggleUserStatus(id, btn);
     else if (action === "delete-user") await handleDeleteUser(id, btn);
+    else if (action === "permanent-delete-user") await handlePermanentDeleteUser(id, btn);
     else if (action === "restore-user") await handleRestoreUser(id, btn);
     else if (action === "reset-password") await handleResetPassword(id, btn);
     else if (action === "approve-author") await handleApproveAuthor(id, btn);
@@ -3006,6 +3084,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
       state.newApiKeyName = "";
       renderApiKeys();
     } else if (action === "toggle-key") await handleToggleKey(id, btn);
+    else if (action === "delete-key") await handleDeleteKey(id, btn);
     else if (action === "save-settings") await handleSaveSettings(btn);
     else if (action === "save-oauth-settings") await handleSaveOAuthSettings(btn);
     else if (action === "save-storage-settings") await handleSaveStorageSettings(btn);

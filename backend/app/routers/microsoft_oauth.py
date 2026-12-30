@@ -216,8 +216,15 @@ def _provision_oauth_user(
                 exclude_user_id=existing.id,
             )
         if is_bootstrap and existing.deleted_at is None and existing.status != "disabled":
+            promoted_now = existing.role != "admin" or existing.status != "active"
             existing.role = "admin"
             existing.status = "active"
+            if promoted_now:
+                logger.info(
+                    "bootstrap admin promoted existing account during OAuth login user_id=%s username=%s",
+                    existing.id,
+                    existing.username,
+                )
         # 历史按 UUID 预授权、尚未关联账号的记录，现在绑定到已验证账号
         db.execute(
             update(Authorization)
@@ -280,8 +287,15 @@ def _provision_oauth_user(
         )
         if raced is not None:
             if is_bootstrap and raced.deleted_at is None and raced.status != "disabled":
+                promoted_now = raced.role != "admin" or raced.status != "active"
                 raced.role = "admin"
                 raced.status = "active"
+                if promoted_now:
+                    logger.info(
+                        "bootstrap admin promoted existing account during OAuth race user_id=%s username=%s",
+                        raced.id,
+                        raced.username,
+                    )
                 db.commit()
             if raced.status != "active":
                 raise OAuthFlowError("author_pending", "作者账号正在等待管理员审批，通过后即可使用 Microsoft 账号登录") from None

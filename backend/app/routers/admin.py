@@ -104,7 +104,13 @@ from ..services.storage_migration import (
     count_upload_models,
     migrate_storage,
 )
-from ..services.accounts import AccountRestoreError, restore_soft_deleted_user
+from ..services.accounts import (
+    AccountHardDeleteError,
+    AccountRestoreError,
+    assert_hard_delete_allowed,
+    hard_delete_user,
+    restore_soft_deleted_user,
+)
 from .models import _to_model_out as _base_model_out
 from ..utils import clean_display_name
 
@@ -558,6 +564,57 @@ def soft_delete_user(
     user.status = "deleted"
     db.commit()
     logger.info("admin soft deleted user user_id=%s operator_id=%s", user.id, admin.id)
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.delete("/users/{user_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def permanently_delete_user(
+    user_id: int,
+    db: DbSession,
+    admin: AdminUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
+) -> Response:
+    """永久删除（硬删除）账号：物理删除 users 行并清理关联个人数据，不可恢复。
+
+    仅管理员可执行；必须同时提交名称 / ID 确认与即时操作勾选。最后一个活跃管理员、
+    名下仍有模型（含受 RESTRICT 外键保护的历史模型行）都会被拒绝；允许管理员在仍有
+    其他活跃管理员时删除自己（前端会额外警告并在成功后退出登录）。
+    """
+
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="用户不存在或已永久删除")
+    try:
+        assert_hard_delete_allowed(db, user)
+    except AccountHardDeleteError as exc:
+        detail = {"code": exc.code, "message": exc.message}
+        detail.update(exc.extra)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
+    ensure_confirmation(
+        confirmation,
+        action="永久删除账号（不可恢复）",
+        object_names=(user.username, user.minecraft_name, user.id),
+        require_name=True,
+        require_immediate=True,
+        name_hint=f"用户名「{user.username}」或用户 ID「{user.id}」",
+    )
+    try:
+        summary = hard_delete_user(db, user)
+    except AccountHardDeleteError as exc:
+        detail = {"code": exc.code, "message": exc.message}
+        detail.update(exc.extra)
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail) from None
+    logger.info(
+        "admin permanently deleted user user_id=%s operator_id=%s self_delete=%s "
+        "client_tokens=%s notifications=%s oauth_codes=%s authorizations_unlinked=%s",
+        user_id,
+        admin.id,
+        user_id == admin.id,
+        summary["client_tokens_deleted"],
+        summary["notifications_deleted"],
+        summary["oauth_codes_deleted"],
+        summary["authorizations_unlinked"],
+    )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
@@ -1116,3 +1173,38 @@ def update_api_key(key_id: int, payload: ApiKeyUpdate, db: DbSession, admin: Adm
         "api key updated id=%s enabled=%s operator_id=%s", record.id, record.enabled, admin.id
     )
     return record
+
+
+@router.delete("/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_api_key(
+    key_id: int,
+    db: DbSession,
+    admin: AdminUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
+) -> Response:
+    """永久删除 API Key（启用中或已禁用均可）：数据库仅存哈希，删除后立即失效且不可恢复。"""
+
+    record = db.get(ApiKey, key_id)
+    if record is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API Key 不存在")
+    ensure_confirmation(
+        confirmation,
+        action="永久删除 API Key（不可恢复）",
+        object_names=(record.name, record.prefix, record.id),
+        require_name=True,
+        require_immediate=True,
+        name_hint=f"Key 名称「{record.name}」或 ID「{record.id}」",
+    )
+    record_id = record.id
+    record_name = record.name
+    was_enabled = record.enabled
+    db.delete(record)
+    db.commit()
+    logger.info(
+        "api key permanently deleted id=%s name=%s was_enabled=%s operator_id=%s",
+        record_id,
+        record_name,
+        was_enabled,
+        admin.id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)

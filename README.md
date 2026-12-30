@@ -1,5 +1,7 @@
 # YSM 模型授权与分发平台
 
+> **收尾修改已完成（2026-12-30，本地提交不 push）**：后端增量新增**账号永久删除（硬删除）**、**API Key 永久删除**、**真实管理员提升与关闭开发测试登录**。账号硬删除接口 `DELETE /api/admin/users/{user_id}/permanent`（仅管理员，强二次确认：勾选永久删除 + 输入用户名 / Minecraft 名 / 用户 ID；真正物理删除 users 行并清理 client_tokens、通知、OAuth 兑换码，授权按 player_uuid 保留、user_id 置空；最后一个活跃管理员 / 作者仍有模型（含受 RESTRICT 审计外键保护的历史模型行）拒绝；管理员可删自己但仅当还有其他活跃管理员，前端额外警告并在成功后退出登录；软删除与恢复保留）。API Key 永久删除接口 `DELETE /api/admin/api-keys/{key_id}`（仅管理员，强二次确认；启用中 / 已禁用均可删除，立即失效、列表消失、后续请求 401）。`BOOTSTRAP_ADMIN_MINECRAFT_UUID` 现在除首次创建外，还会在 OAuth 登录成功时提升同 UUID 已存在活跃账号，并在应用启动时对已存在 active/已验证账号执行管理员提升；新增安全一次性修复命令 `python -m app.cli promote-admin --minecraft-uuid <uuid>` / `scripts/promote_admin.py`。本地 ignored `.env` 已置 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`；本地 SQLite 活跃账号 `ambiel_f6bf60`（显示名 / 正版名 `Ambiel`，已验证 UUID）已是 admin，测试账号数据与开关代码保留，OAuth 配置未改动。后端全量回归 **157 passed, 52 warnings**；新增/扩展测试见第 28 节。
+
 > **部署适配已完成（2026-12-30，本地提交不 push）**：后端增量适配 **EdgeOne Pages Python 云函数 + Neon PostgreSQL + Cloudflare R2**。唯一 FastAPI 云函数入口 `cloud-functions/[[default]].py`（根级 catch-all，保留现有 `/api/*` 与 `/admin` 路径）、云函数依赖 `cloud-functions/requirements.txt`（Python 3.10 兼容锁定）、`edgeone.json`（`maxDuration=120` + `includeFiles` 打包 `backend/app` 源码与静态资源）；本地 `uvicorn main:app --reload`（仓库根目录，SQLite + 本地 `backend/storage/`）。数据库读取 `DATABASE_URL`：未设置回退 SQLite，`postgres://` / `postgresql://` / `postgresql+asyncpg://` 自动规范为 `postgresql+psycopg://`，Neon pooled 用于应用运行时、`DATABASE_URL_UNPOOLED` 用于 `python -m app.cli migrate-db` / `backend/scripts/migrate_db.py` 一次性建表迁移；PostgreSQL 连接池小池 + `pool_pre_ping` + 定期回收 + 连接超时，非 SQLite 启动不执行 DDL。存储抽象 `app/services/object_storage.py`：本地 `LocalObjectStorage` 为默认；四个 `R2_*` 环境变量齐全时切换私有桶 `R2ObjectStorage`（boto3 `endpoint_url=R2_ENDPOINT`、`region_name="auto"`、流式 `upload_fileobj`、校验后保存对象 key 至数据库、普通下载 307 短时预签名 URL、Forge 服务端模组受控下载由后端代理流返回 200 原始字节）；外链模型仍只存 URL；R2 模式不访问本地存储目录，缺项启动失败不静默回退。现有阶段一/二/三功能与 `client-mod/`、`server-mod/` 逻辑不变；后端全量回归 **148 passed, 46 warnings**（原 139 + 9 项部署适配测试）。完整部署步骤、环境变量清单、Neon 迁移、R2 私有桶/CORS 与本地/线上差异见第 27 节；详见 `PROGRESS.md` 顶部部署适配条目。
 
 面向 Minecraft 1.20.1 Forge + YSM 生态的模型授权平台。已实现**阶段一后端与 Web 后台**（含 Microsoft OAuth 2.0、存储安全迁移、公开市场、封面、版本、软删除 / 7 天缓冲、站内通知与管理员补充）、**阶段二 Forge 1.20.1 客户端基础模组**（`client-mod/` 0.2.0，保持不变：独立客户端令牌 / 个人授权模型下载 / 校验替换 / 只提示不执行 YSM 指令；见 `client-mod/README.md`）与**阶段三 Forge 1.20.1 服务端模组 Phase 3B + 3C**（`server-mod/` **0.3.0**，modId `ysm_platform_server`：仅专用服务器；服务端可信 UUID + 平台 API Key 进服查询 → 自动下载 / 校验 / 原子放置平台管理模型到服务端 YSM `auth/ysm-platform/` → 自动以服务端控制台权限调用 YSM 2.6.5 原生 `ysm auth <玩家> add|remove "<model_id>"` 与批量合并 `ysm model reload`；作者更新自动替换刷新；**Phase 3C 无人授权平台管理模型宽限期自动清理**：只追踪本服来过 / 查询过的已知玩家，引用归零 → `pending_cleanup`（默认 3 天宽限）→ 到期再次确认无引用 / 无在线授权残留后删除平台管理副本与 YSM auth 残留并合并一次 reload；`cleanup status|run|cancel`；不碰服主手动文件 / 授权 / 客户端 / 后端源文件；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道；见 [server-mod/README.md](server-mod/README.md)、[STAGE3_RESEARCH.md](STAGE3_RESEARCH.md) 与第 25、26 节）。**Paper/Spigot 服务端插件路线已取消并物理删除（`server-plugin/` 于清理提交 `28b2a66` 删除，后端 `include=version` 增量已回退）。**
@@ -1529,3 +1531,67 @@ DATABASE_URL_UNPOOLED="postgresql://<user>:<password>@<direct-host>/<database>?s
 - 后端：`app/config.py`（DATABASE_URL / UNPOOLED / pool / R2 / CORS 配置与规范化）、`app/database.py`（psycopg URL / Neon 池 / NullPool 迁移）、`app/main.py`（configure_app / app_lifespan / R2 启动跳过本地目录 / PG 不自动 DDL / CORS）、`app/schemas.py` 未变字段兼容、`app/routers/models.py` / `client.py` / `server.py` / `admin.py`（对象存储上传 / 下载 / 删除 / 管理设置）、`app/services/storage.py`（共享 YSGP 文件头校验）、`app/services/object_storage.py`（新增 StorageBackend / LocalObjectStorage / R2ObjectStorage）、`app/services/lifecycle.py` / `model_versions.py`（存储抽象删除）、`app/cli.py`（migrate-db）、`scripts/migrate_db.py`（新增）、`app/static/app.js`（R2 只读存储卡片）；新增 `tests/test_deployment_adaptation.py` 9 项。
 - 文档：`README.md` 顶部状态 + 本节第 27 节、`PROGRESS.md` 顶部部署适配条目。
 - 不提交任何 `.env` / 连接串 / 密钥 / 数据库 / 上传文件；`client-mod/` / `server-mod/` 未改。
+
+## 28. 收尾修改：账号硬删除 + API Key 删除 + 关闭测试登录前确保真实管理员可登录（2026-12-30）
+
+### 28.1 账号永久删除（硬删除）
+
+- 保留现有 **软删除**（`DELETE /api/admin/users/{user_id}`）：仅标记 `deleted_at` / `status=deleted`，数据库行、用户名 / UUID 墓碑、审计与通知保留，可点「恢复账号」；活跃账号原有操作不变。
+- 新增 **永久删除**：`DELETE /api/admin/users/{user_id}/permanent`，仅管理员（`require_admin`，非管理员带完整确认也返回 403）。后台「用户管理」活跃账号行同时提供「软删除」与「永久删除」；已软删除账号行同时提供「恢复账号」与「永久删除」。
+- 强二次确认（后端 `ensure_confirmation` 再次校验，不能只靠 UI）：`ConfirmationRequest` 必须同时满足：
+  - `confirm=true`；
+  - `acknowledge_immediate=true`（前端专用红色勾选框文案 `我确认永久删除，不可恢复`；缺少返回 422 `confirmation_immediate_required`）；
+  - `confirm_text` 精确匹配目标 `username`、`minecraft_name` 或用户数字 `id`（不区分大小写均允许；不匹配返回 422 `confirmation_text_mismatch`）。
+- 保护规则（在二次确认前检查，后端服务内再次校验；失败返回 409）：
+  - **最后一个活跃管理员**：目标为 `role=admin`、`status=active`、`deleted_at IS NULL` 且排除目标后无其他活跃管理员 → 拒绝 `last_admin`（“不能永久删除最后一个活跃管理员”）。现有禁用 / 降级 / 软删除最后一个管理员的保护保留（`update_user` / `soft_delete_user`）。
+  - **作者 / 任意账号名下仍有模型**：`models.author_id` 是 `ON DELETE RESTRICT` 审计外键。存在 `active` / `pending_delete` 等未处理模型（状态不在 `taken_down/deleted/purged`）→ 409 `author_has_models`，`count` 为未处理数量，提示先转移作者或下架模型（沿用删除作者前必须处理其模型规则）。即使模型已 `taken_down` / `deleted` / `purged`，其历史行仍保留 `author_id` 外键，无法物理删除账号行 → 同样拒绝 `author_has_models` 并提示先转移这些历史模型的作者；不会抛出 500 外键错误或删除模型 / 版本 / 授权审计数据。
+  - **管理员删除自己**：前端确认弹窗显示红色 notice 明确警告“正在永久删除当前登录的管理员账号（你自己）……成功后立即退出且不可恢复”，并要求同样强确认；其他活跃管理员存在时后端允许成功，成功后前端清除本地登录态并回到登录页；若自己是最后一个活跃管理员则按 `last_admin` 409 拒绝。
+- 硬删除行为（`services/accounts.py::hard_delete_user`，同一事务内显式清理后物理删除 `users` 行）：
+  - 真正 `DELETE FROM users WHERE id=...`，不再占用 **用户名**、**Minecraft UUID**（活跃部分唯一索引 `uq_users_minecraft_uuid_active` + `username` 唯一约束）或显示名；之后同一正版 UUID 可以重新通过 Microsoft OAuth / 开发模拟验证注册并登录，同一用户名也可复用。
+  - 物理删除该账号的 **client_tokens**（旧客户端令牌立即失效 → `/api/client/*` 返回 401）、**站内通知**（`notifications.user_id == target.id` 的记录，或 `user_id IS NULL AND player_uuid == target.minecraft_uuid` 的按 UUID 预投递记录；不会回填给未来同 UUID 新账号，也不会误删另一活跃账号同 UUID 通知）、**OAuth 登录兑换码**（`oauth_login_codes.user_id`）；其他账号通知不受影响。
+  - `authorizations.user_id` 显式置 `NULL`（避免 `SET NULL` 外键 / ORM 残留错误），**授权记录按 `player_uuid` 保留**：这是平台既有“按正版 UUID 授权”设计。硬删除后同一 UUID 重新注册的新账号会按 UUID 自动关联 / 继承这些残留有效授权；如需彻底取消，应在硬删除前先在管理员用户列表的「已授权模型」点「取消授权」（或由作者 / 管理员在模型授权管理中撤销），硬删除后仍可由模型作者 / 管理员通过模型授权管理撤销残留记录。不会因残留授权行报错。
+  - 不删除任何模型文件 / 版本 / 其他账号数据；模型授权 / 授权撤销审计不级联删除。`models.author_id` 有外键占用时按上述规则拒绝。
+  - 旧网页 JWT 失效：删除后 `users` 行不存在 → `/api/auth/me` 等返回 401；SQLite 新 schema 的 `users` 表使用 `AUTOINCREMENT`（SQLAlchemy `sqlite_autoincrement=True`），PostgreSQL 使用序列，均不会在硬删除后复用旧 `users.id`，同一 UUID 重新注册得到新 `id`，旧 JWT 的 `sub` 不会命中新账号；旧客户端令牌已被物理删除且哈希不再存在，始终 401。
+  - 管理员操作日志只记录 `user_id` / `operator_id` / 是否自删 / 各类清理计数，不记录密码 / 令牌 / 密钥。
+- 前端：用户表格活跃行和已软删除行均显示「永久删除」；确认弹窗复用 `confirmDestructive`，新增可配置 `immediateText`（硬删除为“我确认永久删除，不可恢复”），影响范围明确列出物理删除、令牌 / 通知失效、UUID / 用户名释放、残留授权说明、自己删除警告；API 成功后若删除的是当前登录账号立即 `clearAuth()` + `showAuth()`。
+
+### 28.2 API Key 永久删除
+
+- 新增 `DELETE /api/admin/api-keys/{key_id}`（仅管理员；非管理员 403；不存在 404），保留 `PATCH /api/admin/api-keys/{key_id}` 禁用 / 重新启用。
+- 强二次确认：`ConfirmationRequest` 必须 `confirm=true`、`acknowledge_immediate=true`、`confirm_text` 匹配 Key 名称 / Key 前缀 / 数字 ID；缺确认 / 缺勾选 / 不匹配分别 422。前端确认弹窗红色勾选文案为“我确认永久删除此 API Key，不可恢复”，明确说明数据库只保存不可逆哈希、删除后不可恢复 / 立即失效 / 列表不再显示 / 明文已不存在。
+- 启用中或已禁用 Key 均可删除；删除为物理删除 `api_keys` 行（204 空响应），列表不再显示；后续携带该 Key 调用 `/api/users/lookup/*`、`/api/server/lookup/*`、`/api/server/models/{id}/download` 等受 API Key 保护接口均返回 **401**。不会影响其他 API Key；如仍需要访问需重新生成新 Key。
+- 前端 API Key 列表每行在「禁用 / 重新启用」旁新增「删除」按钮；成功后从 `state.apiKeys` 移除并重新渲染，toast 提示已永久删除并立即失效。
+
+### 28.3 关闭测试登录前确保真实管理员可登录 / `BOOTSTRAP_ADMIN_MINECRAFT_UUID`
+
+- `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 统一规范为 36 位小写 UUID（支持无连字符 / 大小写混用配置）：
+  - 首次 Microsoft OAuth 登录的新正版 UUID 账号：直接创建为 `role=admin`、`status=active`（既有行为）。
+  - **已存在账号**：OAuth 登录成功时若该 UUID 对应已存在、未软删除、已验证、非 `disabled` 的账号，即使当前是 `player` / 普通作者 / 待审批作者，也提升为 `role=admin`、`status=active` 并记录日志 `bootstrap admin promoted existing account during OAuth login ...`；复用同一账号（保留原 user_id、用户名、显示名、模型、授权、已有令牌），不会重复创建账号。
+  - **启动自愈**：应用 lifespan 在 `init_database` / `ensure_default_settings` 后，对 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 指向的**已存在、已验证、未软删除、status=active** 账号执行同样的管理员提升并记录 `bootstrap admin promoted existing active account at startup ...`；不会创建新账号，不会提升 `disabled` / `deleted` / `pending` 账号（待审批作者需先审批或走 OAuth 登录提升语义）。
+  - 不修改 `password_hash`、不修改 Microsoft OAuth 配置（Client ID / Tenant / Redirect URI / 加密 Secret 原样保留）；已保存的 OAuth 配置只在数据库 `system_settings`，关闭测试登录不会清除。
+- **安全一次性管理员提升 / 数据库修复脚本**：
+  - CLI：`python -m app.cli promote-admin --minecraft-uuid <uuid>`（省略 `--minecraft-uuid` 则读取环境变量 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`）；封装脚本：`backend/scripts/promote_admin.py --minecraft-uuid <uuid>`。
+  - 行为：只提升 `minecraft_uuid` 匹配、`minecraft_verified_at` 非空、`deleted_at IS NULL` 且 `status=active` 的现有账号；已是管理员幂等输出“已经是管理员”；账号不存在 / 未验证 / 非 active 输出安全错误并返回 1，绝不创建 / 恢复 / 修改其他账号或角色；输出仅 username / user_id / 角色变化，不打印连接串或密钥。
+  - 线上修复优先使用 Neon Direct：设置 `DATABASE_URL_UNPOOLED`（未设置回退 `DATABASE_URL`）后运行 `backend/scripts/promote_admin.py`，使用一次性 `NullPool` 连接；本地 SQLite 直接运行同一脚本即可。
+- **本机已完成的实际配置 / 数据检查**：
+  - 本地 ignored `backend/.env` 已改为 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`（未提交 `.env`；其他变量与秘密未改动、未打印）。`.env.example` 已更新说明（示例占位 UUID，不含真实凭据）。
+  - 本地 SQLite 实际数据检查：存在活跃已验证账号 `id=8 username=ambiel_f6bf60`、`minecraft_name=Ambiel`、`display_name=Ambiel`、`minecraft_uuid=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`、`role=admin`、`status=active`；`scripts/promote_admin.py` 实跑输出“账号 ambiel_f6bf60（user_id=8）已经是管理员，无需修改。”；另有旧软删除账号 `id=5 username=ambiel` 墓碑保留（未删除测试 / 历史数据）。测试账号数据（admin / test_author / test_player 等）未删除，开发登录开关代码保留（运行时默认关闭）。
+  - 本地 SQLite `system_settings` OAuth 配置检查：`microsoft_oauth_enabled=true`、`microsoft_redirect_uri=http://127.0.0.1:8000/api/auth/microsoft/callback`、Client ID / Tenant 仍存在、未清除或重写；关闭测试登录不丢失 OAuth 配置。
+- **生产模式登录页确认**（`DEV_TEST_LOGIN_ENABLED=false`，自动化测试覆盖）：
+  - `/api/auth/microsoft/status` 返回 `{"enabled": true}`（配置完整启用时）；`/api/auth/dev-login/options` 返回 `{"enabled": false, "accounts": []}`；
+  - `/api/auth/login`（本地密码）403；`/api/auth/dev-login`（TestAdmin / TestUser 快捷登录）403；`/api/auth/dev-login/simulate-microsoft`（模拟微软验证）403；`/api/admin/dev-test-accounts` 及相关修改接口 403。
+  - `/admin/` 登录页：`#dev-login-area` 静态带 `hidden` 且 JS `renderAuthOptions` 在 dev=false 时保持隐藏并把 `#dev-login-buttons` 置空，因此不显示 TestAdmin / TestAuthor / TestUser 快捷按钮，也不显示其内的“模拟微软验证登录”表单；页面无 `login-form` / `register-form` / `login-username` / `login-password` 用户名密码表单；仅显示 `#oauth-login-area` / `#microsoft-login-btn` Microsoft 登录（以及启用 OAuth 的角色选择）。若 OAuth 未配置，仅显示“暂未启用，请联系管理员”提示，不回退密码 / 测试登录。
+- **关闭测试登录后管理员如何登录 / 真实 OAuth 验收前检查清单**：
+  1. 环境变量确认：`DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`（本地 `.env` 已改；EdgeOne / 其他部署必须在控制台环境变量同步设为 false，并配置 `SECRET_KEY`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2` 等）；保留现有数据库与 OAuth 配置，不删除测试账号数据 / 开关代码。
+  2. 后台 Microsoft OAuth：以管理员身份确认「系统设置 → Microsoft OAuth 配置」已启用、Client ID / Tenant ID / Redirect URI 已保存（可选 Client Secret 若 Azure 应用注册为机密 Web 客户端则保留）。Redirect URI 必须与 Azure 应用注册「身份验证 → 重定向 URI」逐字符一致：本地测试用 `http://127.0.0.1:8000/api/auth/microsoft/callback`（或 `http://localhost:8000/api/auth/microsoft/callback`，取决于实际访问地址且必须与配置一致），线上用 `https://<你的 EdgeOne 域名>/api/auth/microsoft/callback`；不使用查询参数 / 片段，非本机必须 https。
+  3. 确保真实管理员：在关闭测试登录前已设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2` 并重启 / 重新部署（启动自愈），或运行一次性修复：`cd backend; $env:DATABASE_URL_UNPOOLED="postgresql://...direct..."; .\.venv\Scripts\python.exe scripts\promote_admin.py --minecraft-uuid f6bf60f6-3856-4afd-a8e4-1249e8210bb2`（本地 SQLite 直接 `python scripts\promote_admin.py`）。若该活跃真实 UUID 账号尚是 player，脚本会改为 admin；若不存在，先让本人用 Microsoft 登录一次，账号会按 bootstrap 直接创建为 admin。
+  4. 清除旧开发登录缓存的浏览器 token（可选：退出登录 / 清除站点 localStorage），打开 `/admin/`：只应看到 Microsoft 登录按钮 / 角色选择，不应看到任何 Test* 按钮、“模拟微软验证登录”或用户名密码框；确认 `GET /api/auth/dev-login/options` 为 enabled=false，旧 `/api/auth/dev-login` / `/api/auth/login` 返回 403。
+  5. 点击「使用 Microsoft 账号登录」，在微软官方页面用该真实账号登录并完成 Xbox Live / XSTS / Minecraft Services 验证；回调 `/api/auth/microsoft/callback` 后应跳转 `/admin/?oauth=success` 并由前端调用 `/api/auth/microsoft/exchange` 获得 JWT。检查 `GET /api/auth/me` 返回该账号 `role=admin`、UUID 为 `f6bf60f6-3856-4afd-a8e4-1249e8210bb2`、`minecraft_verified=true`；应能打开后台「用户管理 / 系统设置」等管理员页面并成功调用 `/api/admin/*`（如 `/api/admin/settings` 200）。如登录成功但仍非管理员，重新确认环境变量 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 已生效（重启 / 重新部署）或重跑 `promote_admin.py` 后重新登录。
+  6. 验证 OAuth 配置未丢失：后台系统设置仍显示原 Client ID / Tenant / Redirect URI / 是否已保存 Secret；不因关闭 `DEV_TEST_LOGIN_ENABLED` 或硬删除 / 清理账号而清除 `system_settings`。真实微软 / Minecraft 服务最后一步受 Mojang API 审批等外部条件影响时，按现有 OAuth 错误提示排查（本机自动化仅用 mock 验证流程，不替代真实 Azure / Mojang 登录验收）。
+
+### 28.4 本轮改动文件 / 测试结果
+
+- 后端：`app/services/accounts.py`（`AccountHardDeleteError`、`assert_hard_delete_allowed`、`hard_delete_user`、`active_admin_count`、`promote_bootstrap_admin`）；`app/routers/admin.py`（硬删除端点、API Key 删除端点、导入/日志）；`app/routers/microsoft_oauth.py`（既有活跃账号 OAuth 登录提升日志）；`app/main.py`（启动自愈提升）；`app/cli.py` + `scripts/promote_admin.py`（安全一次性提升 / 修复）；`app/models.py`（SQLite `users.id` AUTOINCREMENT，避免硬删除后 id 复用）；`app/static/app.js`（`immediateText` 确认文案、用户表格永久删除按钮与自删警告 / 退出、API Key 删除按钮 / 确认 / 状态刷新）；`backend/.env.example` 管理员提升说明；本地 ignored `backend/.env` 已按 28.3 改配置（未提交）。
+- 测试：新增 `backend/tests/test_account_and_api_key_hard_delete.py` 8 项（硬删除成功与确认 / 非管理员 / 关联 client_tokens、通知、OAuth 码清理、auth.user_id 置空、旧 JWT / 客户端令牌失效、UUID / 用户名重新注册、残留授权按 UUID 生效与通知不回填；软删除后可永久删除与复用；最后一个管理员 / 自删仅当其他活跃管理员存在；作者有模型及已下架历史外键行保护；API Key 强确认 / 启用中与已禁用删除 / 立即 401 / 列表消失 / 非管理员 403；生产模式登录页只 Microsoft + OAuth 配置保留；启动自愈仅提升 active 已验证账号；promote-admin CLI 成功 / 幂等 / 非 active / 不存在安全拒绝）；`backend/tests/test_identity_profile_oauth.py` 新增既有活跃 player 通过 OAuth 登录提升为同一账号 admin 1 项。
+- 验证结果：后端全量（SQLite 回退默认）**157 passed, 52 warnings**（原 148 项全部保留通过 + 9 项新增 / 扩展）；`node --check backend/app/static/app.js` 通过；`client-mod/` / `server-mod/` 本轮未改动，Gradle 既有测试任务 `test` / 构建正常（无回归）。
+- 提交信息：`stage3c: hard-delete accounts and API keys with verified admin bootstrap`（本地提交，不 push；最终提交号见汇报）。

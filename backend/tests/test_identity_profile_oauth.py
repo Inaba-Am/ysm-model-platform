@@ -323,6 +323,37 @@ def test_bootstrap_admin_uuid_promotes_first_oauth_login(app, client, ms, add_us
         assert db.scalar(select(func.count()).select_from(User).where(User.minecraft_uuid == PROFILE_UUID)) == 1
 
 
+def test_bootstrap_admin_uuid_promotes_existing_active_player_on_oauth_login(app, client, ms, add_user):
+    headers = _admin_headers(client, add_user)
+    _configure(client, headers)
+    # 已存在活跃但只是 player 的真实 UUID 账号（例如此前通过真实 OAuth 或开发模式创建）
+    target_id = add_user(
+        "existing_ambiel",
+        role="player",
+        minecraft_uuid=PROFILE_UUID,
+        minecraft_name="Ambiel",
+        verified=True,
+    )
+    app.state.settings.bootstrap_admin_minecraft_uuid = PROFILE_UUID
+    ms.profile_id = PROFILE_HEX
+    ms.profile_name = "Ambiel"
+    _, _, _, state = _start(client, role="player")
+    assert _callback(client, state).headers["location"] == "/admin/?oauth=success"
+    exchanged = client.post("/api/auth/microsoft/exchange")
+    assert exchanged.status_code == 200, exchanged.text
+    body = exchanged.json()
+    assert body["user"]["id"] == target_id, "必须提升既有账号，不能重复创建账号"
+    assert body["user"]["role"] == "admin"
+    assert body["user"]["minecraft_uuid"] == PROFILE_UUID
+    assert body["user"]["minecraft_name"] == "Ambiel"
+    assert client.get("/api/admin/settings", headers=bearer(body["access_token"])).status_code == 200
+    assert client.get("/api/auth/me", headers=bearer(body["access_token"])).json()["role"] == "admin"
+    with app.state.session_factory() as db:
+        assert db.scalar(select(func.count()).select_from(User).where(User.minecraft_uuid == PROFILE_UUID)) == 1
+        account = db.get(User, target_id)
+        assert account is not None and account.role == "admin"
+
+
 def test_admin_can_promote_and_demote_admin_but_last_admin_stays_protected(client, add_user):
     admin_id = add_user("promote_admin")
     target_id = add_user("future_admin", role="player")

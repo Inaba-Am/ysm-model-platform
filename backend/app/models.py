@@ -54,6 +54,9 @@ class User(Base):
             sqlite_where=text("deleted_at IS NULL"),
             postgresql_where=text("deleted_at IS NULL"),
         ),
+        # SQLite 永久删除账号后不复用已删除的 users.id（避免旧 JWT 的 sub 命中新账号；
+        # PostgreSQL 的序列本身不复用已删除 id）。不影响 PostgreSQL 建表。
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)

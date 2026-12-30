@@ -34,6 +34,7 @@ from .routers import (
     users,
 )
 from .security import make_dummy_hash
+from .services.accounts import promote_bootstrap_admin
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import StorageConfigError, ensure_storage_layout, get_storage_config
 from .services.lifecycle import run_cleanup
@@ -95,6 +96,17 @@ async def app_lifespan(app: FastAPI):
     storage_display = "<unavailable>"
     with app.state.session_factory() as db:
         ensure_default_settings(db)
+        bootstrap_uuid = (settings.bootstrap_admin_minecraft_uuid or "").strip()
+        if bootstrap_uuid:
+            # 启动自愈：对已存在且 active 的已验证正版 UUID 账号提升为管理员（不创建新账号、不恢复禁用账号）。
+            boot_user, promoted = promote_bootstrap_admin(db, bootstrap_uuid, active_only=True)
+            if promoted and boot_user is not None:
+                db.commit()
+                logger.info(
+                    "bootstrap admin promoted existing active account at startup user_id=%s username=%s",
+                    boot_user.id,
+                    boot_user.username,
+                )
         if settings.seed_test_accounts:
             seeded = seed_test_accounts(db, settings)
             logger.warning(

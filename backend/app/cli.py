@@ -20,6 +20,7 @@ from .config import Settings, load_settings
 from .database import build_engine, build_session_factory, init_database
 from .models import User
 from .security import hash_password
+from .services.accounts import promote_bootstrap_admin
 from .services.settings_service import ensure_default_settings
 from .services.storage_config import get_storage_config, validate_and_prepare_storage_root
 from .services.test_accounts import public_test_account_rows, seed_test_accounts
@@ -84,6 +85,57 @@ def cmd_migrate_db(args: argparse.Namespace, settings: Settings) -> int:
         dialect = engine.dialect.name
         print(f"数据库迁移完成（dialect={dialect}，migration_url={'unpooled/direct' if settings.database_url_unpooled.strip() else 'DATABASE_URL'}）。")
         return 0
+    finally:
+        engine.dispose()
+
+
+def cmd_promote_admin(args: argparse.Namespace, settings: Settings) -> int:
+    """安全的一次性管理员提升 / 数据库修复：
+
+    只提升已存在、已验证（minecraft_verified_at 非空）、未删除且 status=active 的指定 UUID 账号；
+    不创建新账号、不恢复 disabled / deleted / pending 账号、不修改密码或 OAuth 配置。
+    线上修复优先使用 DIRECT 连接串 DATABASE_URL_UNPOOLED（未设置时回退 DATABASE_URL）。
+    输出仅包含 username / user_id / 状态，不打印连接串或密钥。
+    """
+
+    raw_uuid = (getattr(args, "minecraft_uuid", None) or settings.bootstrap_admin_minecraft_uuid or "").strip()
+    if not raw_uuid:
+        raise ValueError("需要 --minecraft-uuid 或环境变量 BOOTSTRAP_ADMIN_MINECRAFT_UUID")
+    normalized = normalize_minecraft_uuid(raw_uuid)
+    engine = build_engine(settings, migration=True)
+    try:
+        session_factory = build_session_factory(engine)
+        with session_factory() as db:
+            user = db.scalar(
+                select(User).where(
+                    User.minecraft_uuid == normalized,
+                    User.deleted_at.is_(None),
+                )
+            )
+            if user is None:
+                print("未找到该 UUID 对应的未删除账号；请确认 UUID 或先完成 Microsoft OAuth 登录创建账号。", file=sys.stderr)
+                return 1
+            if user.minecraft_verified_at is None:
+                print(f"账号 {user.username}（user_id={user.id}）尚未完成正版验证，拒绝提升管理员。", file=sys.stderr)
+                return 1
+            if user.status != "active":
+                print(
+                    f"账号 {user.username}（user_id={user.id}）当前状态为 {user.status}，不是 active；"
+                    "请先在后台恢复 / 启用 / 审批后再提升。",
+                    file=sys.stderr,
+                )
+                return 1
+            if user.role == "admin":
+                print(f"账号 {user.username}（user_id={user.id}）已经是管理员，无需修改。")
+                return 0
+            previous_role = user.role
+            user.role = "admin"
+            db.commit()
+            print(
+                f"已提升为管理员：username={user.username} user_id={user.id} "
+                f"role={previous_role}->admin uuid={normalized}"
+            )
+            return 0
     finally:
         engine.dispose()
 
@@ -169,6 +221,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="线上迁移 / 建表：优先使用 DATABASE_URL_UNPOOLED（Neon direct），否则回退 DATABASE_URL",
     )
     p_migrate.set_defaults(func=cmd_migrate_db)
+
+    p_promote = sub.add_parser(
+        "promote-admin",
+        help="安全一次性修复：把已存在、已验证且 active 的指定 Minecraft UUID 账号提升为管理员",
+    )
+    p_promote.add_argument(
+        "--minecraft-uuid",
+        help="目标正版 UUID（可省略，则读取环境变量 BOOTSTRAP_ADMIN_MINECRAFT_UUID）",
+    )
+    p_promote.set_defaults(func=cmd_promote_admin)
 
     p_admin = sub.add_parser("create-admin", help="创建初始管理员（role=admin, status=active）")
     p_admin.add_argument("--username", required=True, help="管理员用户名（3-32 位字母/数字/_.-）")

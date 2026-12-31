@@ -341,6 +341,6 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 
 ## 10. License / 致谢 / 联系方式
 
-- **License**：本仓库当前**未附带 LICENSE 文件**，即作者未声明特定开源许可证；在作者补充许可证前，默认保留所有权利。如需使用、再分发或商用，请先通过 GitHub 联系作者确认授权。
+- **License**：本项目采用 [MIT License](LICENSE)，Copyright (c) 2027 Inaba-Am。第三方依赖及随函数打包的第三方运行库兜底副本（如 boto3/botocore runtime docs）仍遵循各自原许可证与版权声明。
 - **致谢**：Microsoft identity platform OAuth 2.0 / PKCE 与 Minecraft 认证公开文档、Minecraft Wiki、Yes Steve Model（YSM）及其社区调研（含 issue #444）、Forge / ForgeGradle、FastAPI / Starlette / SQLAlchemy、Minotar / Crafatar 头像服务，以及所有相关开源项目与社区经验。
 - **联系方式**：GitHub [@Inaba-Am](https://github.com/Inaba-Am) · 仓库 [Inaba-Am/ysm-model-platform](https://github.com/Inaba-Am/ysm-model-platform)。问题、建议或使用咨询请通过仓库 Issue / Pull Request（具体可用入口以 GitHub 仓库页面为准）。

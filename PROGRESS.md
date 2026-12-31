@@ -1,5 +1,18 @@
 # PROGRESS — 项目进度与交接
 
+> **README 已整理为项目门面（本次提交，不 push）**：按“首次访问者优先”的结构重新组织 `README.md`：项目简介/状态、模块功能（Web 后端与后台 / 客户端模组 / 服务端模组）、快速开始、EdgeOne + Neon + R2 部署、客户端/服务端使用、配置与环境变量、已知边界、文档索引、License/致谢。README 顶部原有的“收尾修改 / 部署适配 / 阶段三当前状态 / 测试 passed / 提交号”等开发日志全部移至本文件顶部；原 README 全文（含阶段一/二/三历史细节、旧版测试与验收记录、历史路线记录）原样归档在本文件末尾附录，技术事实无删除；README 中仅保留精简“当前状态/已知限制”和关键架构事实。提交信息：`docs: restructure README for first-time visitors`。
+
+## README 重构前顶部开发状态（从 README 顶部移至 PROGRESS，保留原文）
+
+> **收尾修改已完成（2026-12-30，本地提交不 push）**：后端增量新增**账号永久删除（硬删除）**、**API Key 永久删除**、**真实管理员提升与关闭开发测试登录**。账号硬删除接口 `DELETE /api/admin/users/{user_id}/permanent`（仅管理员，强二次确认：勾选永久删除 + 输入用户名 / Minecraft 名 / 用户 ID；真正物理删除 users 行并清理 client_tokens、通知、OAuth 兑换码，授权按 player_uuid 保留、user_id 置空；最后一个活跃管理员 / 作者仍有模型（含受 RESTRICT 审计外键保护的历史模型行）拒绝；管理员可删自己但仅当还有其他活跃管理员，前端额外警告并在成功后退出登录；软删除与恢复保留）。API Key 永久删除接口 `DELETE /api/admin/api-keys/{key_id}`（仅管理员，强二次确认；启用中 / 已禁用均可删除，立即失效、列表消失、后续请求 401）。`BOOTSTRAP_ADMIN_MINECRAFT_UUID` 现在除首次创建外，还会在 OAuth 登录成功时提升同 UUID 已存在活跃账号，并在应用启动时对已存在 active/已验证账号执行管理员提升；新增安全一次性修复命令 `python -m app.cli promote-admin --minecraft-uuid <uuid>` / `scripts/promote_admin.py`。本地 ignored `.env` 已置 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`；本地 SQLite 活跃账号 `ambiel_f6bf60`（显示名 / 正版名 `Ambiel`，已验证 UUID）已是 admin，测试账号数据与开关代码保留，OAuth 配置未改动。后端全量回归 **157 passed, 52 warnings**；新增/扩展测试见第 28 节。
+
+> **部署适配已完成（2026-12-30，本地提交不 push）**：后端增量适配 **EdgeOne Pages Python 云函数 + Neon PostgreSQL + Cloudflare R2**。唯一 FastAPI 云函数入口 `cloud-functions/[[default]].py`（根级 catch-all，保留现有 `/api/*` 与 `/admin` 路径）、云函数依赖 `cloud-functions/requirements.txt`（Python 3.10 兼容锁定）、`edgeone.json`（`maxDuration=120` + `includeFiles` 打包 `backend/app` 源码与静态资源）；本地 `uvicorn main:app --reload`（仓库根目录，SQLite + 本地 `backend/storage/`）。数据库读取 `DATABASE_URL`：未设置回退 SQLite，`postgres://` / `postgresql://` / `postgresql+asyncpg://` 自动规范为 `postgresql+psycopg://`，Neon pooled 用于应用运行时、`DATABASE_URL_UNPOOLED` 用于 `python -m app.cli migrate-db` / `backend/scripts/migrate_db.py` 一次性建表迁移；PostgreSQL 连接池小池 + `pool_pre_ping` + 定期回收 + 连接超时，非 SQLite 启动不执行 DDL。存储抽象 `app/services/object_storage.py`：本地 `LocalObjectStorage` 为默认；四个 `R2_*` 环境变量齐全时切换私有桶 `R2ObjectStorage`（boto3 `endpoint_url=R2_ENDPOINT`、`region_name="auto"`、流式 `upload_fileobj`、校验后保存对象 key 至数据库、普通下载 307 短时预签名 URL、Forge 服务端模组受控下载由后端代理流返回 200 原始字节）；外链模型仍只存 URL；R2 模式不访问本地存储目录，缺项启动失败不静默回退。现有阶段一/二/三功能与 `client-mod/`、`server-mod/` 逻辑不变；后端全量回归 **148 passed, 46 warnings**（原 139 + 9 项部署适配测试）。完整部署步骤、环境变量清单、Neon 迁移、R2 私有桶/CORS 与本地/线上差异见第 27 节；详见 `PROGRESS.md` 顶部部署适配条目。
+
+面向 Minecraft 1.20.1 Forge + YSM 生态的模型授权平台。已实现**阶段一后端与 Web 后台**（含 Microsoft OAuth 2.0、存储安全迁移、公开市场、封面、版本、软删除 / 7 天缓冲、站内通知与管理员补充）、**阶段二 Forge 1.20.1 客户端基础模组**（`client-mod/` 0.2.0，保持不变：独立客户端令牌 / 个人授权模型下载 / 校验替换 / 只提示不执行 YSM 指令；见 `client-mod/README.md`）与**阶段三 Forge 1.20.1 服务端模组 Phase 3B + 3C**（`server-mod/` **0.3.0**，modId `ysm_platform_server`：仅专用服务器；服务端可信 UUID + 平台 API Key 进服查询 → 自动下载 / 校验 / 原子放置平台管理模型到服务端 YSM `auth/ysm-platform/` → 自动以服务端控制台权限调用 YSM 2.6.5 原生 `ysm auth <玩家> add|remove "<model_id>"` 与批量合并 `ysm model reload`；作者更新自动替换刷新；**Phase 3C 无人授权平台管理模型宽限期自动清理**：只追踪本服来过 / 查询过的已知玩家，引用归零 → `pending_cleanup`（默认 3 天宽限）→ 到期再次确认无引用 / 无在线授权残留后删除平台管理副本与 YSM auth 残留并合并一次 reload；`cleanup status|run|cancel`；不碰服主手动文件 / 授权 / 客户端 / 后端源文件；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道；见 [server-mod/README.md](server-mod/README.md)、[STAGE3_RESEARCH.md](STAGE3_RESEARCH.md) 与第 25、26 节）。**Paper/Spigot 服务端插件路线已取消并物理删除（`server-plugin/` 于清理提交 `28b2a66` 删除，后端 `include=version` 增量已回退）。**
+
+**阶段三当前状态（2026-12-30 Phase 3C，已实现并本地提交，不 push）**：Phase 3A 查询 / 缓存 / 管理员命令与 Phase 3B 自动下载 / 校验 / 原子放置 / 自动 `ysm auth` / 合并 `ysm model reload` / 更新替换保留；Phase 3B 的“撤销时立即删无引用平台文件”已被 Phase 3C **宽限期清理队列**取代。**Phase 3C 规则**：已知引用来自本服务端成功 lookup 过的玩家 UUID 最新授权结果（进服 / 退出 / 管理员 `/ysmplatform lookup` / 手动 sync 更新在线与引用；退出不移除已知授权引用，只更新在线状态）；平台管理模型读取 / 待清理对象仅来自本服 `config/ysm_platform_server_manifest.json`；引用数变为 0 → 标记 `pending_cleanup` 记录 0 引用时间与到期时间（**不立即删**）；宽限期内恢复任一已知授权引用 → 取消待清理；到期清理前再次确认引用仍为 0、清单路径在 `auth/ysm-platform/platform-<数字>.ysm` 内、无在线平台 YSM auth 残留（残留玩家必须在线才用真实 `ysm auth <玩家名> remove "<YSM模型ID>"`；离线残留延后到玩家上线 / 下次检查，不假造离线目标）；删除平台管理副本（缺失视为已清理）并移除清单；多个到期模型处理后合并一次 `/ysm model reload`；删除失败保留待清理稍后重试；绝不删服主手动文件 / 手动授权 / 客户端 / 后端源文件；不修改 `.ysm`、不碰 `<free>` / `<hash>`、不做客户端广播 / 原生协议伪造。**新增配置默认值**：`auto_cleanup_enabled=true`、`cleanup_grace_days=3`（0..3650，可为小数如 0.001 ≈86 秒用于测试；不会在归零同一刻立即删除）、`cleanup_check_interval_hours=6`（0.0001..168，支持小数）、`cleanup_on_server_stop=false`；`keep_unreferenced_models=true` 为永久保留覆盖（零引用不进入待清理、不自动删除）；`auto_cleanup_enabled=false` 时定时 / 进服退出 / `cleanup run` / stop 均不删除。**限制**：只追踪本服来过 / 查询过的已知玩家，“无人授权 / 引用为 0”仅指本服已知玩家中无有效引用，不代表全站所有注册用户均无授权；无法观察 / 不会删除服主手动授权的在线占用；离线玩家平台 auth 残留需其上线后清理。命令新增 `/ysmplatform cleanup status`（待清理模型 / 剩余宽限期 / 已知引用数）、`cleanup run`（只执行已到期清理，仍遵循宽限期 / 清单 / 引用 / 保留与清理开关）、`cleanup cancel <model>`（取消待清理并固定直到未来新授权循环）。**顺带确认**：仓库无 `server-plugin/` 残留（已物理删除，无跟踪 / 未跟踪文件）；全仓源码无修改 `.ysm` `<free>` / `<hash>` 标签的代码（仅只读校验 YSGP 文件头 / 哈希）；登录页 / FastAPI 描述 / 静态资源中原“阶段一 · 后端 + API + Web 后台”等过时文案已改通用说明；`.gitignore` 已忽略数据库 / storage / uploads / `.env` / Gradle 缓存与 run 目录 / `*.ysm` / 密钥，无本机 JDK 路径入库；`client-mod/` 未改，后端仅改过时文案（无 API 业务变更；Phase 3B 139 项回归基线仍通过）。详见第 25、26 节与 `server-mod/README.md`、`STAGE3_RESEARCH.md`。
+
+
 > **核实：server-mod 无人授权自动清理 & EdgeOne 7 天队列到期机制（仅文档/注释修正，不 push）**：**① server-mod**：实际配置文件为 `config/ysm_platform_server.toml`（`FMLPaths.CONFIGDIR` 下；清单文件 `config/ysm_platform_server_manifest.json`，受管目录 `config/yes_steve_model/auth/ysm-platform/`）。配置项：`auto_cleanup_enabled`（默认 `true`；`false` 时不执行自动删除，零引用模型仍可进入 `pending_cleanup` 供查看但不删除；`keep_unreferenced_models=true` 时永不进入待清理且不删除）、`cleanup_grace_days`（默认 `3` 天，0..3650，支持小数；引用归零先入 `pending_cleanup`，必须到期后由清理检查执行，不会归零即删）、`cleanup_check_interval_hours`（默认 `6` 小时，0.0001..168）、`cleanup_on_server_stop`（默认 `false`，正常停服时仅清理已到期平台模型且不触发 YSM reload）；另 `keep_unreferenced_models` 默认 `false`（保留模式）。管理员命令（OP 权限 ≥2 / 控制台）：`/ysmplatform cleanup status`、`/ysmplatform cleanup run`（手动执行已到期清理）、`/ysmplatform cleanup cancel <model>`；相关命令 `/ysmplatform sync|lookup|rescan|reload`。实际清理执行 `runCleanupInternal` 触发方式：**玩家进服 / 退出**（`PlayerLoggedInEvent` / `PlayerLoggedOutEvent` → `onPlayerPresence`，在 `auto_cleanup_enabled=true && keep_unreferenced_models=false` 时每次进出服触发一次已到期清理检查）、**定时器**（`cleanup_check_interval_hours` 到期循环 `onCleanupTimer`，`reload` 会重排）、**管理员 `cleanup run`**、**正常停服**（仅 `cleanup_on_server_stop=true` 时 `onServerStopping` 执行已到期清理，不 reload）。`lookup` / `sync` / `rescan` 只更新已知授权引用、`pending_cleanup` 标记 / 宽限期（`rescan` 只标记不直接删除），不直接执行清理删除。清理范围仅平台清单登记的 `auth/ysm-platform/platform-<数字id>.ysm` 及平台清单记录、由平台 `add` 留下的 YSM auth 残留（要求残留玩家在线且 YSM `auth <玩家> remove <model>` 成功才删文件）；绝不触碰清单外 / 服主手动放置模型 / 服主手动授权 / 客户端 / 后端文件。已修正 `server-mod/README.md` 中 `cleanup_check_interval_hours` 行把 lookup/sync 写成触发清理检查的不准确措辞，以及 `SettingsStore.java` 中 `auto_cleanup_enabled=false` 注释中“false 时不标记”与实际行为不一致之处（仅文档/配置注释，无业务逻辑改动）。**② 后端 7 天待删除 / 待撤销队列与通知（EdgeOne）**：`run_cleanup()` 仅有两个调用方：`backend/app/main.py` lifespan 的 `_cleanup_loop` 后台任务（先 sleep `CLEANUP_INTERVAL_SECONDS` 默认 300s 再循环执行；受 `CLEANUP_BACKGROUND_ENABLED` 控制，仅当前实例存活且未冻结时运行；EdgeOne Serverless 单请求 `maxDuration=120s` 且实例按请求冻结 / 回收，默认 300s 不可依赖，调小也只对持续存活实例有效）与管理员手动 `POST /api/admin/cleanup/run`（`/admin/`「删除 / 撤销队列」页「立即执行到期清理（物理删除）」按钮，管理员 JWT + 强确认体 `confirm=true&acknowledge_immediate=true&confirm_text∈{清理,立即清理,cleanup}`）。**没有 EdgeOne 原生定时器 / `edgeone.json` schedules（未添加、不得虚构）**。读取时的惰性检查（`authorization_is_effective` / `model_is_downloadable` 与 lookup/列表/下载查询）只在到期后拒绝访问（不可下载 / 不再返回可用授权），**不会**改变数据库 pending→revoked/deleted/purged 状态、不会发到期通知、不会物理删除文件或清理旧版本；`GET /api/admin/queues` 仅查询展示 `execute_after`/`purge_after`/历史，不触发 `run_cleanup`。缓冲创建时（`request_model_delete` / `request_authorization_revoke`）发“将在 7 天后…”通知；到期通知（`model_deleted` / `authorization_revoked` 等）只在手动执行 `run_cleanup()` 推进状态时产生；未触发前队列可超过 `execute_after` 但仍保持 pending（文件仍在存储中，但下载/可用性已按时间被拒绝）。已在 `README.md` 第 27.10 节与第 12 节 / 27.2 表格、本文件写清实际机制与线上手动操作步骤；`edgeone.json` 未改动。本轮未改业务代码、未 push；修正文件：`server-mod/README.md`、`server-mod/src/main/java/com/yesmodel/platform/server/config/SettingsStore.java`（仅注释）、`README.md`、`PROGRESS.md`。
 
 > **EdgeOne 静态后台挂载修复（2026-12-30，本地提交不 push）**：`/api/health` 返回 200 说明入口与后端已正常加载；`/admin/`、`/admin`、`/admin/index.html` 返回 FastAPI `{"detail":"Not Found"}` 的原因是 EdgeOne Python 函数产物只可靠复制 `cloud-functions/` 内 `.py` 辅助模块，构建产物中的 `backend/app/static` 缺少非 `.py` 静态文件（或为空目录），导致 `StaticFiles` 没有 `index.html` / `app.js` / `styles.css`。修复：`scripts/sync_edgeone_backend.py` 同步镜像时额外把 `backend/app/static` 全部文件 zlib 压缩 + base64 编码生成纯 Python 辅助模块 `cloud-functions/vendor/edgeone_static_bundle.py`（约 95KB；`--check` 同时校验镜像与静态兜底模块内容一致）；`cloud-functions/[[default]].py` 的 `_ensure_static_dir()` 改为检查 `index.html` / `app.js` / `styles.css` / `cover-placeholder.svg` 是否真实存在（不再仅判断目录存在），依次查找包内 `backend/app/static`、候选根目录，若都没有则从 `vendor/edgeone_static_bundle.py` 解码到系统临时目录 `<tmp>/yes-edgeone-static-*`（进程退出 atexit 清理）并覆盖 `_backend_main.STATIC_DIR`，随后再由 `configure_app` 挂载 `/admin`；启动日志新增 `static_dir_source=package_default|package_fallback|python_bundle|missing`、`static_bundle_found=true ... materialized=true files=4` 等。另在 `backend/app/main.py`（及镜像）`configure_app` 的 `/admin` mount 前新增显式 `GET /admin` → 307 相对 `Location: /admin/`（避免反向代理 / 云函数下 StaticFiles 自动生成错误绝对主机地址），`/admin/` 与 `/admin/index.html`、`app.js`、`styles.css`、`cover-placeholder.svg` 由 StaticFiles 正常提供。本地验证：正常本地 `/admin` 307 → `/admin/` 200、`/admin/index.html` 200、JS/CSS/SVG 200；模拟 EdgeOne 删除函数包 `backend/app/static` 中全部非 `.py` 静态文件后，入口日志显示 `static_bundle_found=true ... materialized=true files=4`、`static_dir_source=python_bundle`，TestClient 访问 `/api/health` 200、`/admin` 307 `/admin/`、`/admin/` 与 `/admin/index.html`（28542 字节）、`/admin/app.js`（204341 字节）、`/admin/styles.css`（74135 字节）、`/admin/cover-placeholder.svg`（1153 字节）均 200，输出 `STATIC_FALLBACK_SERVED_OK` / 自动化测试通过；`backend` 全量 **160 passed, 53 warnings**（原 159 + 静态兜底 1 项）；`scripts/sync_edgeone_backend.py --check` 通过（47 个镜像文件 + 静态 bundle 同步）；`node --check` 通过。提交：`fix(edgeone): bundle admin static assets as python fallback`（本地不 push，提交号见汇报）。
@@ -578,3 +591,1618 @@ cd client-mod
 - `SPEC.md`：当前真实状态规格与未开始路线图。
 - `backend/scripts/migrate_storage.py`：存储迁移脚本。
 - `start-backend.cmd`：Windows 一键启动。
+
+---
+
+## 附录：README 重构前全文归档（保留全部旧版技术事实与开发日志）
+
+> 以下为 `README.md` 重构为项目门面前的全文原样归档（含阶段一/二/三历史细节、旧版测试/验收记录、历史路线与配置说明），仅作为技术档案保留；新的项目门面请阅读 `README.md`。
+
+# YSM 模型授权与分发平台
+
+> **收尾修改已完成（2026-12-30，本地提交不 push）**：后端增量新增**账号永久删除（硬删除）**、**API Key 永久删除**、**真实管理员提升与关闭开发测试登录**。账号硬删除接口 `DELETE /api/admin/users/{user_id}/permanent`（仅管理员，强二次确认：勾选永久删除 + 输入用户名 / Minecraft 名 / 用户 ID；真正物理删除 users 行并清理 client_tokens、通知、OAuth 兑换码，授权按 player_uuid 保留、user_id 置空；最后一个活跃管理员 / 作者仍有模型（含受 RESTRICT 审计外键保护的历史模型行）拒绝；管理员可删自己但仅当还有其他活跃管理员，前端额外警告并在成功后退出登录；软删除与恢复保留）。API Key 永久删除接口 `DELETE /api/admin/api-keys/{key_id}`（仅管理员，强二次确认；启用中 / 已禁用均可删除，立即失效、列表消失、后续请求 401）。`BOOTSTRAP_ADMIN_MINECRAFT_UUID` 现在除首次创建外，还会在 OAuth 登录成功时提升同 UUID 已存在活跃账号，并在应用启动时对已存在 active/已验证账号执行管理员提升；新增安全一次性修复命令 `python -m app.cli promote-admin --minecraft-uuid <uuid>` / `scripts/promote_admin.py`。本地 ignored `.env` 已置 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`；本地 SQLite 活跃账号 `ambiel_f6bf60`（显示名 / 正版名 `Ambiel`，已验证 UUID）已是 admin，测试账号数据与开关代码保留，OAuth 配置未改动。后端全量回归 **157 passed, 52 warnings**；新增/扩展测试见第 28 节。
+
+> **部署适配已完成（2026-12-30，本地提交不 push）**：后端增量适配 **EdgeOne Pages Python 云函数 + Neon PostgreSQL + Cloudflare R2**。唯一 FastAPI 云函数入口 `cloud-functions/[[default]].py`（根级 catch-all，保留现有 `/api/*` 与 `/admin` 路径）、云函数依赖 `cloud-functions/requirements.txt`（Python 3.10 兼容锁定）、`edgeone.json`（`maxDuration=120` + `includeFiles` 打包 `backend/app` 源码与静态资源）；本地 `uvicorn main:app --reload`（仓库根目录，SQLite + 本地 `backend/storage/`）。数据库读取 `DATABASE_URL`：未设置回退 SQLite，`postgres://` / `postgresql://` / `postgresql+asyncpg://` 自动规范为 `postgresql+psycopg://`，Neon pooled 用于应用运行时、`DATABASE_URL_UNPOOLED` 用于 `python -m app.cli migrate-db` / `backend/scripts/migrate_db.py` 一次性建表迁移；PostgreSQL 连接池小池 + `pool_pre_ping` + 定期回收 + 连接超时，非 SQLite 启动不执行 DDL。存储抽象 `app/services/object_storage.py`：本地 `LocalObjectStorage` 为默认；四个 `R2_*` 环境变量齐全时切换私有桶 `R2ObjectStorage`（boto3 `endpoint_url=R2_ENDPOINT`、`region_name="auto"`、流式 `upload_fileobj`、校验后保存对象 key 至数据库、普通下载 307 短时预签名 URL、Forge 服务端模组受控下载由后端代理流返回 200 原始字节）；外链模型仍只存 URL；R2 模式不访问本地存储目录，缺项启动失败不静默回退。现有阶段一/二/三功能与 `client-mod/`、`server-mod/` 逻辑不变；后端全量回归 **148 passed, 46 warnings**（原 139 + 9 项部署适配测试）。完整部署步骤、环境变量清单、Neon 迁移、R2 私有桶/CORS 与本地/线上差异见第 27 节；详见 `PROGRESS.md` 顶部部署适配条目。
+
+面向 Minecraft 1.20.1 Forge + YSM 生态的模型授权平台。已实现**阶段一后端与 Web 后台**（含 Microsoft OAuth 2.0、存储安全迁移、公开市场、封面、版本、软删除 / 7 天缓冲、站内通知与管理员补充）、**阶段二 Forge 1.20.1 客户端基础模组**（`client-mod/` 0.2.0，保持不变：独立客户端令牌 / 个人授权模型下载 / 校验替换 / 只提示不执行 YSM 指令；见 `client-mod/README.md`）与**阶段三 Forge 1.20.1 服务端模组 Phase 3B + 3C**（`server-mod/` **0.3.0**，modId `ysm_platform_server`：仅专用服务器；服务端可信 UUID + 平台 API Key 进服查询 → 自动下载 / 校验 / 原子放置平台管理模型到服务端 YSM `auth/ysm-platform/` → 自动以服务端控制台权限调用 YSM 2.6.5 原生 `ysm auth <玩家> add|remove "<model_id>"` 与批量合并 `ysm model reload`；作者更新自动替换刷新；**Phase 3C 无人授权平台管理模型宽限期自动清理**：只追踪本服来过 / 查询过的已知玩家，引用归零 → `pending_cleanup`（默认 3 天宽限）→ 到期再次确认无引用 / 无在线授权残留后删除平台管理副本与 YSM auth 残留并合并一次 reload；`cleanup status|run|cancel`；不碰服主手动文件 / 授权 / 客户端 / 后端源文件；不做 DRM / 不伪造 YSM 协议 / 不开自定义频道；见 [server-mod/README.md](server-mod/README.md)、[STAGE3_RESEARCH.md](STAGE3_RESEARCH.md) 与第 25、26 节）。**Paper/Spigot 服务端插件路线已取消并物理删除（`server-plugin/` 于清理提交 `28b2a66` 删除，后端 `include=version` 增量已回退）。**
+
+**阶段三当前状态（2026-12-30 Phase 3C，已实现并本地提交，不 push）**：Phase 3A 查询 / 缓存 / 管理员命令与 Phase 3B 自动下载 / 校验 / 原子放置 / 自动 `ysm auth` / 合并 `ysm model reload` / 更新替换保留；Phase 3B 的“撤销时立即删无引用平台文件”已被 Phase 3C **宽限期清理队列**取代。**Phase 3C 规则**：已知引用来自本服务端成功 lookup 过的玩家 UUID 最新授权结果（进服 / 退出 / 管理员 `/ysmplatform lookup` / 手动 sync 更新在线与引用；退出不移除已知授权引用，只更新在线状态）；平台管理模型读取 / 待清理对象仅来自本服 `config/ysm_platform_server_manifest.json`；引用数变为 0 → 标记 `pending_cleanup` 记录 0 引用时间与到期时间（**不立即删**）；宽限期内恢复任一已知授权引用 → 取消待清理；到期清理前再次确认引用仍为 0、清单路径在 `auth/ysm-platform/platform-<数字>.ysm` 内、无在线平台 YSM auth 残留（残留玩家必须在线才用真实 `ysm auth <玩家名> remove "<YSM模型ID>"`；离线残留延后到玩家上线 / 下次检查，不假造离线目标）；删除平台管理副本（缺失视为已清理）并移除清单；多个到期模型处理后合并一次 `/ysm model reload`；删除失败保留待清理稍后重试；绝不删服主手动文件 / 手动授权 / 客户端 / 后端源文件；不修改 `.ysm`、不碰 `<free>` / `<hash>`、不做客户端广播 / 原生协议伪造。**新增配置默认值**：`auto_cleanup_enabled=true`、`cleanup_grace_days=3`（0..3650，可为小数如 0.001 ≈86 秒用于测试；不会在归零同一刻立即删除）、`cleanup_check_interval_hours=6`（0.0001..168，支持小数）、`cleanup_on_server_stop=false`；`keep_unreferenced_models=true` 为永久保留覆盖（零引用不进入待清理、不自动删除）；`auto_cleanup_enabled=false` 时定时 / 进服退出 / `cleanup run` / stop 均不删除。**限制**：只追踪本服来过 / 查询过的已知玩家，“无人授权 / 引用为 0”仅指本服已知玩家中无有效引用，不代表全站所有注册用户均无授权；无法观察 / 不会删除服主手动授权的在线占用；离线玩家平台 auth 残留需其上线后清理。命令新增 `/ysmplatform cleanup status`（待清理模型 / 剩余宽限期 / 已知引用数）、`cleanup run`（只执行已到期清理，仍遵循宽限期 / 清单 / 引用 / 保留与清理开关）、`cleanup cancel <model>`（取消待清理并固定直到未来新授权循环）。**顺带确认**：仓库无 `server-plugin/` 残留（已物理删除，无跟踪 / 未跟踪文件）；全仓源码无修改 `.ysm` `<free>` / `<hash>` 标签的代码（仅只读校验 YSGP 文件头 / 哈希）；登录页 / FastAPI 描述 / 静态资源中原“阶段一 · 后端 + API + Web 后台”等过时文案已改通用说明；`.gitignore` 已忽略数据库 / storage / uploads / `.env` / Gradle 缓存与 run 目录 / `*.ysm` / 密钥，无本机 JDK 路径入库；`client-mod/` 未改，后端仅改过时文案（无 API 业务变更；Phase 3B 139 项回归基线仍通过）。详见第 25、26 节与 `server-mod/README.md`、`STAGE3_RESEARCH.md`。
+
+![登录页（启用 Microsoft OAuth 时）](docs/screenshots/login.png)
+
+## 1. 当前能力与验收结果
+
+| 模块 | 状态 | 说明 |
+| --- | --- | --- |
+| Microsoft OAuth 登录 / 注册（强制） | ✅ | 生产 / 默认登录与注册只允许 Microsoft OAuth；`GET /api/auth/microsoft/login` → 微软授权页 → 固定回调 `/api/auth/microsoft/callback` → Microsoft token → Xbox Live → XSTS → Minecraft Services profile → 自动绑定正版 UUID 与玩家名并标记已验证；首次 OAuth 自动建号（不重复建号），每次登录同步 `minecraft_name`，`display_name` 默认取 `minecraft_name` |
+| 授权码 + PKCE | ✅ | 始终使用 `response_type=code`、`code_challenge_method=S256`、一次性 `state`；不依赖 Client Secret |
+| 可选 Client Secret | ✅ | 仅机密 Web 应用需要时填写；Fernet 认证加密入库，界面掩码，API 永不回传明文 / 密文，日志不记录 |
+| 后台 OAuth 配置 | ✅ | 仅管理员可读写；保存在数据库 `system_settings`，保存立即生效，无需重启；无任何代码 / `.env` 默认 Client ID / Tenant ID / Redirect URI |
+| 未配置 / 关闭行为 | ✅ | 登录页只显示 Microsoft 登录暂未启用的配置提示（绝不回退本地密码登录 / 表单 / 注册 tab）；直接访问发起地址返回 503；后台显示未配置或不完整缺项。已启用且配置完整时显示可点击的 Microsoft 登录按钮 + 首次登录身份选择 |
+| 正版 UUID 验证 | ✅ | OAuth-only 账号 `minecraft_verified_at` 非空；历史手填 UUID 的账号保持未验证，不能作为玩家使用 `/models/mine` 或受控下载 |
+| 密码登录 / DEV_TEST_LOGIN | ✅ | **默认 false / 生产强制 Microsoft OAuth**：本地密码登录、账号注册、管理员重置密码入口全部停用（403）；登录页严格条件渲染：生产只显示 Microsoft OAuth 入口，`DEV_TEST_LOGIN_ENABLED=true` 时只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + “仅本地 / 自动化测试”说明，**两种模式都不显示通用用户名 / 密码表单与登录 / 注册账号 tab**（开发模式接口仍兼容旧自动化测试，但 UI 不提供密码表单）。历史 `password_hash` 字段保留不破坏数据 |
+| 账号资料 / 正版标识 | ✅ | `display_name` 可改（唯一、长度、保留词 / 敏感冒用词 / 非法字符校验），`bio` 作者可编辑；`minecraft_uuid` / `minecraft_name` / 角色不可自行修改；展示 `正版验证 minecraft_name · UUID 后 6 位`；侧边栏「账号管理」个人资料页；`BOOTSTRAP_ADMIN_MINECRAFT_UUID` OAuth 初始化管理员 |
+| 作者公开资料页 | ✅ | 新增 `GET /api/authors/{id}` + 前端路由 `/authors/{id}`：display_name、正版验证标识（minecraft_name · UUID 后 6 位）、bio、公开模型卡片；只展示 `is_public=true AND status=active` 模型；禁用 / 删除 / 待审批 / 非作者 404；不返回完整 UUID、登录名、下载地址、哈希、私有模型；模型管理卡片 / 市场卡片 / 详情 / 我的授权 / 作者资料页作者名均可点击跳转（hover 反馈） |
+| 手动 UUID 授权 / 来源 | ✅ | 作者授权管理明确提供“手动填写 Minecraft UUID 授权”：标准 36 位或 32 位无连字符自动规范化；不要求目标已注册账号；重复有效授权 409；`authorizations.source` = `manual_uuid` / `self_claim`，`is_linked_user` 仅表示已 / 未绑定平台账号；兼容现有立即 / 7 天缓冲撤销与二次确认；lookup 按 player_uuid 查询，未注册 UUID 也可查到 |
+| 作者拥有完整玩家功能 | ✅ | 作者侧栏同时显示 **玩家中心**（模型市场 / 我的授权 / 消息通知）与 **作者工作台**（我的模型 / 账号管理）；作者可访问 `/api/models/mine`、`/api/models/mine/cards` 并自助领取公开模型；普通玩家仍不能调用作者接口（403） |
+| 公开市场领取状态 | ✅ | 市场列表 / 详情按当前已验证 UUID 返回 `is_authorized`；已授权按钮置灰“已领取”，未授权可“自助领取授权”；后端重复领取返回 200 + `already_authorized:true`（明确已授权提示），不新增授权行；缓冲待撤销期间仍视为已授权且 claim 不重置撤销计划；个性化市场响应 `Cache-Control: no-store` |
+| Minecraft 正版头像 | ✅ | 基于已验证 `minecraft_uuid` 生成（不请求微软头像）：主 `https://minotar.net/helm/{uuid}/64.png`、回退 `https://crafatar.com/avatars/{uuid}?size=64&overlay`，模板可经 `AVATAR_PRIMARY_URL_TEMPLATE` / `AVATAR_FALLBACK_URL_TEMPLATE` 配置；后端 `/api/avatars/{user_id}` 代理并按用户短时缓存成功 / 失败；两端失败返回 404，前端 `onerror` 回退字母占位不报 JS 错误；顶部账号区、个人资料、公开作者页、用户 / 作者列表均显示头像 |
+| 搜索区 / 登记模型弹窗 UI | ✅ | 市场搜索输入框 / 排序下拉 / 搜索按钮统一深色主题、高度 46px、圆角 12px、边框 / 背景 / 内边距 / 字体 / 占位符颜色，说明独立一行不与输入框重叠，窄屏自动换行；登记模型文本域样式统一、封面自定义深色文件选择并显示已选文件名 / 未选择文件 |
+| 模型 / 授权 / API Key / 下载 | ✅ | 阶段一能力保留：上传与外链自动哈希、UUID 授权、`/models/mine`、`/api/users/lookup`（X-API-Key）、受控下载、API Key 哈希存储 |
+| 存储设置与安全迁移 | ✅ | 后台“系统设置 → 存储设置”共同管理 `storage_root`（默认 `./storage`）；固定 `models/`、`covers/`、`tmp/`；保存时规范化路径、自动创建、可写探测、拒绝穿越 / 系统关键目录 / 源码与 Web 静态目录；修改已有上传的根目录必须走复制 → SHA-256/大小校验 → 单事务更新相对 `local_path` 与配置；失败回滚保留旧配置与原文件；外链模型不迁移 |
+| 上传限制 / 封面（增量） | ✅ | 模型仅 `.ysm` 并检查 YSGP v1/v2/v3 文件头防伪装，随机 ID 命名；默认最大 20MB（后台可配，超限 413）；封面单张 jpg/png/webp 文件头校验、默认最大 5MB（可配）、独立 `covers/` 接口、替换删旧、无图占位 SVG |
+| 模型字段 / 更新 / 版本（增量） | ✅ | `description, version（缺省“未标注”）, is_public（必填）, cover_image_path, created_at, updated_at`；作者可更新元数据、更新外链、重新上传 `.ysm`；自动重算 sha256 / size / updated_at；版本记录永久保留，旧文件按“最近 3 个旧版本 / 最近 30 天”可配置策略清理 |
+| 公开模型市场（增量） | ✅ | 匿名列表 / 详情 / 搜索 / 分页 / 排序；登录且 Minecraft UUID 已验证的用户可自助领取公开模型授权，无需作者审批，幂等；私有 / 下架模型 404 不泄露 |
+| 取消公开 / 软删除 / 7 天缓冲（增量） | ✅ | 取消公开必须选保留或撤销已有授权；删除模型与撤销授权支持立即执行或 7 天缓冲（期间可取消）；状态标记、通知、定时清理（默认每 300 秒 + 管理员手动接口），版本记录永久保留 |
+| 站内通知（增量） | ✅ | 授权 / 删除 / 缓冲开始、到期、取消 / 下架 / 转移等事件写入通知；用户列表、未读数、单条已读、全部已读；未关联账号 UUID 的通知在 OAuth 验证绑定后可见 |
+| 管理员补充（增量） | ✅ | 用户管理（UUID 验证状态、已授权模型、取消授权、禁用、重置密码、修改、软删除；**2026-12-30 修复：已软删除账号也在用户管理列出，可由管理员「恢复账号」**）、作者管理（模型数、审批 / 禁用 / 修改 / 删除）、模型管理（版本 / 公开 / 状态 / 授权数 / 下架 / 恢复 / 转移作者 / 删除）、删除撤销队列、通知记录、不能删除最后一个管理员、删除作者前必须处理模型 |
+| 账号 UUID 占用修复 / 软删除恢复 | ✅ | 2026-12-30：`users.minecraft_uuid` 唯一约束改为部分唯一索引 `uq_users_minecraft_uuid_active(minecraft_uuid) WHERE deleted_at IS NULL`；软删除墓碑不再占用 UUID，可重新 OAuth 注册 / 绑定；新增管理员 `POST /api/admin/users/{id}/restore`，恢复 active 并保留原角色 / UUID / 授权 / 令牌；详见第 22 节与 `SPEC.md` 第 16 节 |
+| 阶段二：Forge 1.20.1 客户端基础（`client-mod/` 0.2.0，独立客户端令牌版） | ✅ 已完成（仅客户端；无广播 / 无 YSM 协议 / 无服务端插件） | 独立客户端令牌（网页生成 / 列表 / 撤销 / 重新生成；明文只显示一次；只存哈希；绑定已验证正版 UUID；客户端请求 Bearer 令牌 + `X-Minecraft-UUID`，UUID 不匹配 403“该令牌属于其他正版账号”）；进入世界按当前游戏 UUID 冷却同步、`/api/client/models/mine`、YSM 目录动态探测（2.x `config/yes_steve_model/custom` / 3.x `ysm/model`）、逐玩家隔离目录 `ysm-platform/<UUID>/`、下载进度、临时文件 → 大小 + SHA-256 + YSGP 头校验 → 原子替换、失败保留旧模型、本地只留当前生效版本、令牌失效保留本地旧模型、授权撤销只清平台管理目录；**只给明确提示，不自动执行任何 `/ysm` 指令、不自动重载、不自动切换模型**。详见第 16、18 节 |
+| 原阶段三：单人 / 局域网客户端广播 + YSM 协议适配 | ❌ 取消 / 降级为远期可选（不再作为主线） | **不再研究、不实现、不发送 YSM 网络数据包 / 频道**；禁止臆造 YSM 协议、频道名或 payload；不创建 `ysm-adapter`。原因：模型文件下载到本地后客户端侧无法做可靠 DRM；单人 / 局域网强制广播属于假安全；风险高、收益低；本地文件控制权在玩家手里，局域网靠自觉。详见第 20 节 |
+| 阶段三旧路线（已废弃并物理删除）：Paper/Spigot 1.20.1 服务端插件（`server-plugin/` 0.3.0） | ❌ 路线取消 / 代码已删除 | 使用独立清理提交 `28b2a66` 执行 `git rm -r server-plugin/` 物理删除（含构建产物，不重写历史）；后端 `include=version` 增量及测试已回退。旧 Paper 路线不再开发 / 构建 / 使用；历史存档见第 21 节与 git 历史 |
+| 新阶段三：Forge 1.20.1 服务端模组 / 兼容层（`server-mod/` 0.2.0，modId `ysm_platform_server`） | ✅ Phase 3B 已完成（Phase 3A 查询基础保留） | 独立 Forge jar，仅专用服务器启用（Forge 47.3.0 基线，JDK17 / ForgeGradle 6.0.54 / Gradle 8.8）；进服查询 / TTL 缓存 / 去重 / 限流 / 可选仅提示在线 OP 保留；**新增自动下载校验原子放置到 YSM `auth/ysm-platform/`、自动调用真实 YSM 2.6.5 原生命令 `ysm auth <玩家名> add|remove "<model_id>"`、批量合并 `ysm model reload`（先重载后授权）、更新替换 / 撤销清理 / 平台清单 / 三开关默认开启 / `keep_unreferenced_models`**；`/ysmplatform lookup|sync|rescan|status|reload`；后端新增 `/api/server/lookup` + 受控下载；**不做 DRM、不伪造 YSM 协议、不开自定义频道、不改 `client-mod/`、不自动切模、不碰服主手动文件 / 授权**；YSM 原生同步与 issue #444 待真实多客户端手动验收。详见第 25 节与 `server-mod/README.md` |
+| 原阶段四：Forge 服务端模组 | ✅ 已并入阶段三（Phase 3A/3B 已完成） | 即当前 `server-mod/`；不再仅是远期可选 |
+| 阶段三 Phase 3C 增量：无人授权平台管理模型宽限期自动清理 | ✅ 已完成（`server-mod/` 0.3.0） | 保留 Phase 3B 查询 / 下载 / 自动 YSM 授权 / 合并刷新；新增已知引用追踪（仅本服成功查询过的玩家）、零引用进入 `pending_cleanup`（默认宽限 3 天，恢复引用取消）、到期再次确认引用为 0 / 路径合法 / 在线 YSM auth 残留清理；离线残留延后；删除失败保留待清理重试；删除平台管理副本与清单并合并一次 `/ysm model reload`；配置 `auto_cleanup_enabled / cleanup_grace_days / cleanup_check_interval_hours / cleanup_on_server_stop`；保留 `keep_unreferenced_models`；命令 `/ysmplatform cleanup status|run|cancel <model>`；不删服主文件 / 手动授权 / 客户端 / 后端源文件；不碰 `.ysm` 标签；详见第 26 节 |
+
+**本次自动化结果（实际运行）**
+
+- **阶段三 Phase 3C 结果（2026-12-30，当前）**：`server-mod` 0.3.0 构建 **BUILD SUCCESSFUL**、JUnit **77 passed**（0 failed / 0 skipped；Phase 3B 64 项保留并适配新清理语义 + 13 项 Phase 3C 新增 / 扩展：引用归零→pending、宽限期恢复取消、再次归零重置、到期删除、在线残留 YSM auth remove + 合并单次 reload、离线残留延后到上线清理、删除失败保 pending 重试、清理开关 / keep 保留 / stop 选项、定时 / 进服 / 退出触发、cancel 固定、旧清单迁移与 pending 字段持久化、管理员 cleanup 命令与 lookup 引用更新）；后端回归（仅登录页 / 描述过时文案改通用说明，无 API 逻辑变更）**139 passed, 46 warnings**；客户端未改强制重跑 **51 passed + 1 skipped**；`node --check backend/app/static/app.js` 通过；真实 Forge 1.20.1-47.3.0 专服 + 实际 YSM 2.6.5 jar 上 Phase 3C 0.3.0 冒烟结果见第 26 节。产物 `server-mod/build/libs/ysm-platform-server-mod-0.3.0.jar`。
+- **阶段三 Phase 3B 历史结果（2026-12-30，已由 Phase 3C 扩展）**：后端全量 **139 passed, 46 warnings**（Phase 3A 回退后的 135 + 新 `tests/test_stage3b_server_download.py` 4 项：服务端 lookup 完整元数据与旧契约不回归 / 外链只对已授权 API Key lookup 披露 / 受控下载鉴权与生命周期 / 缺失文件 404 不泄露路径）；`server-mod` `mc_gradle clean` + `build` **BUILD SUCCESSFUL**，JUnit **64 passed**（配置 7 / lookup 14 / 下载校验 4 / 清单 3 / 同步授权合并重载撤销 14 / 管理员命令 11 / 运行时与离线守卫 11；0 failed / 0 skipped），产物 `server-mod/build/libs/ysm-platform-server-mod-0.2.0.jar`；真实 **Forge 1.20.1-47.3.0 正式 Installer 专服 + 实际 YSM 2.6.5 jar** 临时冒烟（用后清理）：YSM 加载并扫描平台模型（`cache/server` 26→27）；RCON 实证 `ysm model reload` 控制台可用且异步约 1s 完成、模型 ID 含 `/` 必须加引号；Phase 3B `status` 显示 YSM 已加载 2.6.5、平台管理模型=1；`rescan` 删除无引用平台模型并触发一次真实重载、约 1s 捕获日志完成、状态回到待刷新 0 / 重载中 false、缓存 26；`reload` 正常；`client-mod` 强制重跑 **51 passed + 1 skipped**、BUILD SUCCESSFUL（未改）；`node --check backend/app/static/app.js` 通过。详见第 25 节与 `server-mod/README.md`。
+- **阶段三 Phase 3A 历史结果（2026-12-30，已由 Phase 3B 扩展取代其“不下载/不执行 YSM”范围）**：清理提交 `28b2a66` 物理删除 `server-plugin/` 并回退后端 `include=version`；当时后端 **135 passed**、`server-mod` **39 passed** / 产物 0.1.0、Forge `gradlew runServer` 冒烟；保留为历史记录，详见第 24 节。
+- **阶段三路线纠正（2026-12-30，历史：仅文档 + 调研时点）**：当时旧 Paper 路线取消、`server-plugin/` 仅标废弃未删除，新阶段三改为 Forge 服务端模组且尚未实现；随后由清理提交 `28b2a66` 与 Phase 3A 实现提交完成，最终状态以上一条 / 第 24 节为准。详见第 23 节存档。
+- **阶段三旧 Paper 路线（2026-12-30，已废弃并删除；历史测试记录）**：当时 `server-plugin` 构建 **BUILD SUCCESSFUL**、JUnit **42 passed**，Paper 1.20.1 build 196 临时冒烟通过，后端全量曾为 128 passed；该路线已取消且代码/测试已删除，相关结果仅存档于第 21 节与 git 历史，不代表当前阶段三交付。
+- **阶段二测试补丁（2026-12-30，开发模式真实正版 UUID 本地联调）**：后端全量回归 **125 passed**（阶段一原 111 项 + 客户端令牌 8 项 + 阶段二契约 2 项 + 新增 `tests/test_dev_real_uuid_binding.py` 4 项；原有 2 项登录页二选一契约按新需求更新为“dev 模式也可同时显示已启用的 Microsoft 按钮”）；`client-mod` 编译与测试 **BUILD SUCCESSFUL**，客户端 JUnit **44 passed** + 真实后端端到端 **1 passed**（默认 45 项中 1 skipped）；构建产物 `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf，0.2.0；`gradle.properties` 仍无任何本机 JDK 路径）；`node --check backend/app/static/app.js` 通过。详见第 17 节。
+- **阶段二修订（2026-12-29，独立客户端令牌 + 可移植构建）**：后端全量回归 **121 passed**（原 111 项全部通过 + `tests/test_client_tokens.py` 8 项 + `tests/test_phase2_client_contract.py` 2 项）；`client-mod` 0.2.0 构建 **BUILD SUCCESSFUL**（ForgeGradle 6.0.54 / Gradle 8.8 / JDK 17，且用**环境变量 `JAVA_HOME`** 临时移开本机用户级配置后 `gradlew.bat clean build` 跑通一次；reobf 产物 `client-mod/build/libs/ysm-client-0.2.0.jar`）；客户端 JUnit **44 passed + 1 个真实后端端到端 passed**（默认 `test` 运行 45 项中 1 项端到端跳过）；真实后端端到端覆盖独立客户端令牌全链路（生成 / 校验 / UUID 不匹配 / 网页 JWT 拒绝 / 只返回授权模型 / 未授权下载 403 / 安装 / unchanged / 更新替换 / 重新生成 / 撤销令牌保留本地旧模型 / 新令牌继续同步 / 授权撤销清理平台目录且玩家自有文件不动，临时数据已删除）；`node --check backend/app/static/app.js` 通过。
+- **最终收尾复核（2026-12-29）**：全量 `pytest` **111 passed**；`node --check backend/app/static/app.js` 通过；项目没有独立前端构建流水线（无 `package.json`），静态资源由 FastAPI 直接提供。仓库扫描未跟踪 `.env`、数据库、storage / uploads、日志、venv、node_modules 或真实密钥 / Token。
+- `pytest`：**111 passed**（105 项既有回归 + 5 项手动 UUID 授权 / 作者玩家 / 领取状态 / 正版头像代理测试 + 1 项前端契约测试）。
+- 本轮前端布局回归（headless Chrome + CDP，临时数据）：在 1440 / 1100 / 900 / 768 / 640 / 480 / 390 / 360 px 宽度检查模型卡片（`.card-actions` 计算样式 `flex-wrap: wrap`、gap / padding、按钮不重叠且都在卡片与视口内、480px 以下确认实际多行）、用户 / 作者表格操作列、市场详情、版本 / 更新弹窗、玩家我的授权卡片、通知页；**55/55 通过，零 JS 异常 / console.error / Log error**，无页面级横向溢出。
+- 删除确认浏览器回归（headless Chrome + CDP，临时数据 + Network 请求统计）：弹窗显示对象 / 授权数量 / 影响范围；关闭弹窗不发 DELETE；7 天缓冲需名称输入、立即删除需勾选“我确认立即删除”；作者授权撤销、管理员软删除用户、物理清理均取消不发请求、确认后才带 confirmation 调用；**27/27 通过，零 JS 异常 / console.error / Log error**。
+- 安全自查回归：`tests/test_security_audit.py` **6 项**覆盖公开 / 私有模型下载授权、市场脱敏与外链 URL 授权后才返回、上传本体非静态直链且随机命名、作者全部接口所有权 / 普通玩家 403、全部管理路由非管理员 403、lookup X-API-Key 及 API Key 不写日志 / 列表不回明文 / 禁用失效；全量 **101 passed**（该轮 94 项 + 本轮 7 项）。
+- 本轮 UI / 账号资料浏览器回归（headless Chrome + CDP，临时数据）：**26/26 通过，零 JS 异常 / console.error / Log error**。验证开发模式 TestAdmin/TestAuthor/TestUser 按钮；市场搜索三控件高度 / 圆角 / 边框 / 背景 / 内边距 / 字体 / 占位符一致、标签对齐、说明文字独立一行间距 ≥12px、390px 窄屏自动换行无重叠 / 横向溢出；登记模型文本域与相邻输入框主题一致，自定义封面上传按钮初始显示“未选择文件”、选中文件后显示 `ui-cover.png`；作者账号管理页修改 display_name / bio 后顶部显示名、市场卡片、模型详情（正版验证 TestAuthor · 222222、作者简介）与管理员用户 / 作者列表同步；普通玩家无 bio 编辑框。生产模式登录页单独验证 **3/3 通过**：无可见本地用户名 / 密码 / 登录按钮与 dev 测试按钮，注册页无本地输入框（仅 Microsoft 角色选择 + 按钮）。
+- 登录页清理 / 公开作者资料页浏览器回归（headless Chrome + CDP，临时数据）：**20/20 通过，零 JS 异常 / console.error / Log error**。OAuth 启用生产登录仅显示 Microsoft 登录入口 + 身份选择；OAuth 未启用生产只显示配置提示且无本地密码兜底；dev 登录只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + 仅本地测试说明；模型管理卡片、公开市场卡片 / 详情、我的授权卡片的作者链接；匿名 `/authors/{id}` 作者资料页、公开模型卡片、bio、隐私字段检查；点击作者链接跳转、点击模型卡片进入详情并可返回。
+- 第五轮浏览器回归（headless Chrome + CDP，临时数据已清理）：**21/21 通过，零 JS 异常 / console.error**（头像失败时浏览器仅记录网络 404，不产生 JS 错误）。验证作者侧栏两组菜单；授权弹窗手动填写未注册 UUID 授权 + 重复 409 提示；市场详情未领取按钮启用 → 点击领取 → 按钮置灰“已领取”；作者在我的授权看到已领取模型；顶部 / 个人资料 / 公开作者页 / 管理员用户与作者列表显示正版头像代理图片；头像服务不可用时顶部及个人资料回退字母占位；未领取普通玩家仍可领取。
+- 本轮无头 Chrome（137 + CDP，临时 SQLite / 临时 storage）：**25/25 通过，零 JS 异常 / console.error / Log error**。覆盖管理员登录、模型卡片新字段、编辑 / 版本 / 授权弹窗、公开市场列表与详情、用户 / 作者 / 队列 / 通知 / 设置 / API Key 页面，以及玩家登录、自助领取、我的授权下载按钮、消息通知页面。
+- 真实 Uvicorn 进程 · OAuth（复制旧本地库到临时目录，端口 8012）：**20 项通过**。验证旧库自动迁移、管理员密码登录仍可用、默认关闭、保存配置立即生效、真实生成 PKCE 授权跳转、state Cookie、错误回调映射、密文落库等。
+- 真实 Uvicorn 进程 · 存储（复制含旧上传的本地库到临时目录，端口 8013）：**34 项通过**。验证旧版裸文件名仍可下载、默认 `./storage` 与固定目录、409 迁移提示、2 个真实旧模型（共 2,501,187 字节）复制校验后切到相对 `models/...`、幂等重试、外链不迁移、迁移后新上传/删除、独立脚本对运行中服务即时切换。
+- 无头 Chrome 实际点击：**OAuth 22 项 + 存储 17 项通过，零 JS 运行时错误**。OAuth 覆盖微软按钮显示/隐藏、点击进入发起地址、注册页无手填 UUID、回调错误提示、一次性兑换码登录、配置掩码、非法 Redirect URI 内联报错、开关即时生效；存储覆盖设置卡片/当前路径/空间、非法 `..` 内联报错、409 弹出迁移确认、取消保持旧配置、确认后复制校验切换、旧版上传警告与一键迁移。
+
+> 说明：在无真实 Azure 应用凭据与 Minecraft API 审批的环境里，外部认证链（Microsoft / Xbox / XSTS / Minecraft）由 `httpx.MockTransport` 精确模拟并用真实 Uvicorn 验证前两段（配置与授权跳转）。真实上线仍需部署者按第 10 节注册自己的 Azure 应用并取得 Minecraft API 访问审批。
+
+### 界面预览
+
+| 登录（启用微软登录） | 注册（仅 Microsoft 账号） |
+| --- | --- |
+| ![登录](docs/screenshots/login.png) | ![注册](docs/screenshots/register.png) |
+| **管理员后台：Microsoft OAuth 配置** | **模型管理** |
+| ![OAuth 配置](docs/screenshots/oauth-settings.png) | ![模型管理](docs/screenshots/models-dashboard.png) |
+
+截图中的 Client ID、Redirect URI、Secret 占位均为一次性演示库的合成测试值，不随代码提供。
+
+## 2. 目录结构
+
+```text
+.
+├── backend/
+│   ├── app/
+│   │   ├── main.py                     # FastAPI 工厂、生命周期、路由与静态后台
+│   │   ├── config.py                   # 环境配置（不含任何 Microsoft OAuth 值）
+│   │   ├── database.py                 # 引擎/会话 + init_database() 旧库就地迁移
+│   │   ├── models.py                   # User / Model / Authorization / ModelVersion / Notification / 设置 / API Key / OAuth 临时表
+│   │   ├── schemas.py                  # Pydantic 请求/响应模型
+│   │   ├── security.py                 # bcrypt、JWT、API Key 哈希
+│   │   ├── deps.py                     # DB、Bearer 当前用户、角色守卫、X-API-Key
+│   │   ├── cli.py                      # init-db / create-admin / reset-password
+│   │   ├── services/
+│   │   │   ├── microsoft_auth.py       # PKCE、Microsoft token、Xbox Live、XSTS、Minecraft login/profile
+│   │   │   ├── oauth_config.py         # 配置读取、GUID/租户/Redirect URI 校验
+│   │   │   ├── secret_box.py           # Fernet 加密（密钥由 SECRET_KEY 派生）
+│   │   │   ├── settings_service.py     # system_settings 读写与默认值
+│   │   │   ├── storage_config.py       # storage_root 校验/规范化、固定子目录、空间统计
+│   │   │   ├── storage_migration.py    # 复制→校验→单事务更新相对路径与配置；旧版 UPLOAD_DIR 收养
+│   │   │   ├── storage.py              # 上传落盘、外链哈希、受控删除、旧 local_path 兼容解析
+│   │   │   ├── lifecycle.py            # 软删除 / 7 天缓冲 / 到期清理 / 下架 / 通知生命周期
+│   │   │   ├── model_versions.py       # 版本快照与旧版本文件保留策略清理
+│   │   │   ├── notifications.py        # 站内通知写入 / 查询 / 已读
+│   │   │   ├── platform_policy.py      # 上传上限与版本保留策略读取
+│   │   │   └── test_accounts.py        # 本地/测试种子账号（固定密码，默认不启用）
+│   │   ├── routers/
+│   │   │   ├── auth.py                 # 管理员/历史账号密码登录、/me；旧 register 返回 410
+│   │   │   ├── microsoft_oauth.py      # status / login / callback / exchange
+│   │   │   ├── models.py               # 模型登记 / 更新 / 封面 / 版本 / 授权 / /mine / 受控下载
+│   │   │   ├── market.py               # 公开市场列表 / 详情 / 自助领取
+│   │   │   ├── notifications.py        # 用户站内通知
+│   │   │   ├── users.py                # lookup（X-API-Key）
+│   │   │   └── admin.py                # 设置、用户 / 作者 / 模型管理、队列、通知、API Key
+│   │   └── static/                     # 原生 HTML/CSS/JS 后台
+│   ├── scripts/migrate_storage.py      # 存储目录迁移脚本
+│   ├── scripts/migrate_phase2.py       # 阶段一增量数据库迁移脚本（幂等）
+│   ├── scripts/seed_test_accounts.py   # 本地/测试固定密码账号种子脚本（生产勿用）
+│   ├── tests/                          # pytest（每个用例独立临时库与独立 storage）
+│   ├── requirements.txt / requirements-dev.txt
+│   └── .env.example                    # 只有占位与说明
+├── docs/
+│   ├── ACCEPTANCE.md                   # 手工验收走查（含 OAuth 说明）
+│   └── screenshots/
+├── client-mod/                         # 阶段二：Forge 1.20.1 仅客户端模组（见第 15 节 / client-mod/README.md）
+│   ├── build.gradle / settings.gradle / gradle.properties
+│   ├── src/main/java/com/yesmodel/platform/client/   # YsmClient、config、client/（事件/命令/调度）、core/（HTTP、探测、校验、同步）
+│   ├── src/main/resources/META-INF/mods.toml         # modId=ysm_platform_client
+│   └── src/test/java/...                             # JUnit 5 单元测试 + 真实后端端到端（默认跳过）
+├── start-backend.cmd                   # Windows 一键启动
+└── README.md
+```
+
+## 3. 快速开始
+
+环境：Python 3.11+（本项目在 Python 3.13.1 / Windows 验收）。工作区已有安装好依赖的 `backend/.venv`（含新增的 `cryptography`）。
+
+```powershell
+cd backend
+# 干净机器才需要：
+# python -m venv .venv
+# .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+
+# 本地配置（本工作区已存在 backend/.env，含随机 SECRET_KEY）
+Copy-Item .env.example .env   # 已有可跳过；不要覆盖你的真实密钥
+
+# 创建管理员（若尚未创建）
+.\.venv\Scripts\python.exe -m app.cli create-admin --username admin
+
+# 启动
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+或直接运行项目根目录的 `start-backend.cmd`（双击即可）。Web 后台：<http://127.0.0.1:8000/admin/>，Swagger：<http://127.0.0.1:8000/docs>，健康检查：<http://127.0.0.1:8000/api/health>。
+
+首次启动或升级后会执行 `init_database()`：创建新表，给旧 `users` 表补 `minecraft_name`、`minecraft_verified_at`、`deleted_at`、`display_name`（回填 `COALESCE(minecraft_name, username)`）、`bio` 与部分唯一索引；给旧 `models` 补 `description / version / is_public / cover_image_path / updated_at / status / delete_after / deleted_at / purge_after / purged_at / deleted_by_id / delete_reason` 并回填安全默认（旧模型 `is_public=false`、`version="未标注"`、`status=active`）；给旧 `authorizations` 补 `status / revoke_after / revoked_at / purge_after / purged_at / revoked_by_id`；创建 `model_versions`、`notifications` 并给已有模型补当前版本快照。**不会删除既有账号、模型、授权、版本记录或 OAuth / 存储配置。** 也可先手动执行 `python scripts/migrate_phase2.py`（可重复）。
+
+**生产 / 默认模式登录页只显示 Microsoft OAuth，不再提供本地用户名密码登录 / 注册表单。** 系统默认不写死任何部署者的 OAuth 值（`microsoft_oauth_enabled=false`），首次部署请按第 14 节“首次管理员 / OAuth 初始化”操作：在可信的本地维护窗口临时开启 `DEV_TEST_LOGIN_ENABLED=true`（或用种子脚本）登录后台填写 Microsoft OAuth 配置、设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`，然后**务必重启并关闭 DEV_TEST_LOGIN_ENABLED**，由该 UUID 的 Microsoft 首次登录成为管理员。本地 / 测试环境可显式创建固定密码的测试种子账号（见下一节）；生产部署必须保持 `SEED_TEST_ACCOUNTS=false`、`DEV_TEST_LOGIN_ENABLED=false`（均为默认）并修改 / 删除这些测试账号。
+
+### 本地 / 测试种子账号（仅本地 / 测试环境使用）
+
+`backend/data/yes.db` 已创建以下三个测试账号；也可运行种子脚本创建 / 修复。**仅当 `DEV_TEST_LOGIN_ENABLED=true` 时**可在登录页点击 **TestAdmin / TestAuthor / TestUser** 三个开发测试按钮一键模拟登录（也可用下方用户名 / 密码走测试模式 `/api/auth/login`），用于在 Minecraft API 审批完成前测试作者、玩家与管理员完整流程。`DEV_TEST_LOGIN_ENABLED=false`（默认）时这些按钮、本地密码输入框与密码登录接口全部关闭，登录页只显示 Microsoft OAuth。
+
+| 开发测试按钮 | 用户名 | 密码 | 角色 | 测试 Minecraft UUID | 状态 / 说明 |
+| --- | --- | --- | --- | --- | --- |
+| **TestAdmin** | `admin` | `YesAdmin#2026` | `admin` | 无 | 保留现有默认测试管理员账号；种子脚本不会覆盖已存在的 `admin` 密码 |
+| **TestAuthor** | `test_author` | `YesAuthor#2026` | `author` | `22222222-2222-4222-8222-222222222222` | `active`（正常 / 已通过），`minecraft_verified=true`，测试玩家名 `TestAuthor`，display_name `TestAuthor` |
+| **TestUser** | `test_player` | `YesPlayer#2026` | `player` | `11111111-1111-4111-8111-111111111111` | `active`（正常），`minecraft_verified=true`，测试玩家名 `TestPlayer`，display_name `TestUser` |
+
+创建 / 查看（在 `backend` 目录）：
+
+```powershell
+.\.venv\Scripts\python.exe scripts\seed_test_accounts.py
+# 或
+.\.venv\Scripts\python.exe -m app.cli seed-test-accounts
+# 需要把已存在的 test_author / test_player 恢复为文档测试密码与测试 UUID 时（不会改动已有 admin）
+.\.venv\Scripts\python.exe scripts\seed_test_accounts.py --reset-passwords
+```
+
+- 种子脚本幂等：已存在的账号默认跳过，**保留现有 `admin` 账号与密码**；`test_author` / `test_player` 只有在缺失时创建，`--reset-passwords` 才恢复它们的测试密码 / 角色 / 已验证测试 UUID。
+- 也可设置环境变量 `SEED_TEST_ACCOUNTS=true` 让应用启动时自动执行同一幂等种子（默认 `false`）。关闭方式：保持 / 设置 `SEED_TEST_ACCOUNTS=false`，或不要运行种子脚本。
+- **⚠️ 这些账号使用公开固定密码，仅限本地 / 测试环境。生产部署必须删除这些测试账号、关闭 `SEED_TEST_ACCOUNTS=false` 与 `DEV_TEST_LOGIN_ENABLED=false`，不要在生产启用启动种子或开发测试登录。** 本地 `.env` 可直接设置 `DEV_TEST_LOGIN_ENABLED=true` 供浏览器 / 自动化验收；生产关闭后登录页只有 Microsoft 登录。OAuth 未审批时真实微软登录仍会在 Minecraft 步骤 403（属正常），测试 / 开发模式可用 TestAdmin / TestAuthor / TestUser 走完作者上传 / 更新 / 授权、玩家市场领取 / 下载 / 通知、管理员查看以及账号管理流程。
+
+## 4. 环境配置（不含 OAuth 与 storage_root 配置）
+
+优先级：环境变量 > `backend/.env` > 代码默认值。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `APP_NAME` | YES 模型授权与分发平台 | 应用名 |
+| `DATABASE_URL` | SQLite `backend/data/yes.db` | 生产可切 `postgresql+psycopg://...`（PG 未实机集成测试） |
+| `SECRET_KEY` | 未配置时为当前进程随机生成（启动告警，重启后旧令牌失效） | JWT 签名密钥；**也用于派生 OAuth Client Secret 加密密钥**。代码不含硬编码默认密钥；部署必须在 `.env` / 环境变量固定随机长密钥。更换后旧密文无法解密，需后台重新填写 Secret |
+| `ACCESS_TOKEN_EXPIRE_DAYS` | 7 | 应用自身 JWT 有效期 |
+| `BCRYPT_ROUNDS` | 12 | 本地密码账号 bcrypt cost |
+| `UPLOAD_DIR` | `backend/data/uploads` | **旧版阶段一上传目录，仅用于兼容读取 / 迁移历史裸文件名记录**；新上传不再写入这里，而是写入数据库配置的 `storage_root/models/` |
+| `MAX_UPLOAD_BYTES` | 20971520（20 MiB） | 模型上传与外链自动哈希默认上限；管理员保存 `max_model_upload_bytes` 后以后台值为准 |
+| `MAX_COVER_UPLOAD_BYTES` | 5242880（5 MiB） | 封面默认上限；管理员保存 `max_cover_upload_bytes` 后以后台值为准 |
+| `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 后台定时清理（到期缓冲、文件、旧版本）的间隔 / 是否启动任务 |
+| `SEED_TEST_ACCOUNTS` | false | **仅本地 / 测试**：true 时启动自动创建 `admin / test_author / test_player` 固定测试账号（开发测试按钮对应 TestAdmin / TestAuthor / TestUser）；生产必须保持 false |
+| `DEV_TEST_LOGIN_ENABLED` | false | **仅本地 / 开发 / 测试**：true 时登录页显示 TestAdmin / TestAuthor / TestUser 一键模拟登录，并允许 `/api/auth/login` 与管理员重置密码（供测试 / 本地种子账号）；false（默认 / 生产）密码登录 / 开发测试登录 / 重置密码均 403、登录页只显示 Microsoft OAuth。生产必须保持 false |
+| `BOOTSTRAP_ADMIN_MINECRAFT_UUID` | 空 | 该正版 UUID 首次 Microsoft OAuth 登录后自动成为 `admin`（支持带 / 不带连字符，大小写不敏感）；管理员后续可在后台添加 / 移除管理员，始终不能删除最后一个管理员。留空不自动提升 |
+| `AVATAR_PRIMARY_URL_TEMPLATE` | `https://minotar.net/helm/{uuid}/64.png` | Minecraft 正版头像主服务 URL 模板（`{uuid}` 替换为标准 36 位 UUID；只使用已验证 minecraft_uuid，不请求微软头像） |
+| `AVATAR_FALLBACK_URL_TEMPLATE` | `https://crafatar.com/avatars/{uuid}?size=64&overlay` | 主服务失败时的回退头像模板 |
+| `AVATAR_CACHE_TTL_SECONDS` / `AVATAR_FAILURE_TTL_SECONDS` / `AVATAR_TIMEOUT_SECONDS` | 21600 / 60 / 2.5 | 头像代理成功缓存 / 失败缓存 / 上游超时；服务不可用时前端字母占位，不影响页面 |
+| `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | true / 30 | 外链自动计算哈希 |
+| `LOG_LEVEL` | INFO | 日志级别 |
+
+**`.env` 里故意没有 `MICROSOFT_CLIENT_ID`、`MICROSOFT_TENANT_ID`、`MICROSOFT_REDIRECT_URI`、`MICROSOFT_CLIENT_SECRET`。** 这些配置只从数据库 `system_settings` 读取，由管理员在后台填写；代码、样例、环境默认值均不包含任何部署者的真实值。
+
+**`storage_root` 同样不在 `.env` 中配置**，由管理员在后台“系统设置 → 存储设置”保存到数据库；默认 `./storage`。数据库文件本身的路径只由 `DATABASE_URL` 决定，后台没有修改数据库路径的入口。
+
+## 5. Microsoft OAuth 配置（仅管理员，后台“系统设置”）
+
+字段与存储键：
+
+| 字段 | `system_settings` 键 | 规则 |
+| --- | --- | --- |
+| `microsoft_oauth_enabled` | 同名 | 布尔，默认 `false`；只有前三项配置齐全时才允许开启 |
+| `microsoft_client_id` | 同名 | Azure 应用注册的 Application (client) ID，GUID；保存时校验并规范为小写带连字符 |
+| `microsoft_tenant_id` | 同名 | `consumers`、`organizations`、`common` 或租户 GUID。**Minecraft Java 实际使用个人微软账号，推荐 `consumers`**；工作/学校租户账号能否完成 Xbox / Minecraft 登录由微软决定 |
+| `microsoft_redirect_uri` | 同名 | 完整绝对地址，路径必须严格等于 `/api/auth/microsoft/callback`；必须与 Azure 重定向 URI 逐字符一致。允许 `http://localhost`、`http://127.0.0.1`（本机测试）及 `https://` 正式地址；不允许 `http` 非本机、查询参数、`#`、用户名密码；≤256 字符 |
+| `microsoft_client_secret` | — | 可选、只写；界面输入框（password）永不回填；为空且未勾选清除时保持原值 |
+| `microsoft_clear_client_secret` | — | 提交 `true` 清除已保存 Secret |
+| 只读 `microsoft_has_client_secret` | `microsoft_client_secret_encrypted`（密文） | 表示是否已配置 Secret，不返回明文或密文 |
+| 只读 `microsoft_oauth_ready` | — | `enabled` 且三项齐全 |
+
+- 接口：`GET /api/admin/settings` 管理员 JWT；`PUT`/`PATCH /api/admin/settings` 支持部分更新（未提交字段保持不变），仅 `role=admin`。
+- 配置在**每次请求**时从数据库读取，保存后立即生效，无需重启，也没有内存缓存需要清理。
+- 公开接口 `GET /api/auth/microsoft/status` 只返回 `{"enabled": true|false}`，不泄露任何配置值。
+- 未启用或不完整时：登录页不显示 Microsoft 按钮，只显示“Microsoft 登录暂未启用”的配置提示（不会回退本地密码登录 / 表单）；直接访问 `GET /api/auth/microsoft/login` 返回 503；后台黄色状态条列出缺失字段。保存为启用且 Client ID / Tenant / Redirect URI 完整后，`GET /api/auth/microsoft/status` 变为 `{"enabled":true}`，登录页显示可点击 Microsoft 登录按钮与首次登录身份选择。
+
+### 可选 Client Secret 的加密
+
+- **公开客户端（纯 PKCE）**：Secret 留空，授权请求与令牌交换请求都不带 `client_secret`。
+- **机密 Web 客户端**：管理员可填写 Azure 签发的客户端密码；流程仍始终带 PKCE 的 `code_verifier`，同时附带 `client_secret`。
+- 加密：`Fernet(HKDF-like SHA-256 derivation from SECRET_KEY)`，数据库只保存以 `gAAAA` 开头的 Fernet 密文；同一明文每次加密结果不同。
+- 管理 API 响应只含 `microsoft_has_client_secret` 布尔值；错误响应、日志只记键名或稳定错误码，不记录 Secret。若更换 `SECRET_KEY` 后密文无法解密，回调返回 `oauth_config_error`，管理员重新填写即可。
+
+### 存储设置（与 Microsoft OAuth 同属管理员“系统设置”）
+
+只有 `role=admin` 可查看 / 修改。配置保存在 `system_settings.storage_root`，未配置或为空时使用默认 `./storage`，相对路径锚定 `backend/` 目录解析为规范化绝对路径。**数据库文件位置不在此修改**，继续由 `DATABASE_URL` 部署配置控制。
+
+固定目录结构（保存或启动时自动创建）：
+
+```text
+<storage_root>/
+├── models/    # .ysm 模型本体；新上传 local_path 形如 models/<32位uuid>.<扩展名>
+├── covers/    # 封面图片（预留；当前阶段一未实现封面上传业务）
+└── tmp/       # 临时下载 / 临时迁移文件；迁移结束自动清理子目录
+```
+
+`GET /api/admin/settings` 新增只读字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `storage_root` | 当前保存值；未配置时 `"./storage"`，保存后为规范化绝对路径 |
+| `storage_root_effective` | 当前实际生效的规范化绝对路径 |
+| `storage_available_bytes` | 当前根目录所在磁盘可用字节数（读取失败为 `null`） |
+| `storage_used_bytes` | 当前根目录 `models/` + `covers/` 下文件总大小 |
+| `storage_legacy_file_count` | 数据库中仍为旧版裸文件名 `local_path` 的上传模型数量 |
+
+`PUT` / `PATCH /api/admin/settings` 新增可写字段 `storage_root`（字符串；空表示默认 `./storage`）。保存时校验：
+
+1. 去首尾空白；拒绝控制字符 / NUL、`~` 简写、任何 `..` 路径穿越片段；相对路径相对 `backend/` 解析，`Path.resolve()` 规范化并解析符号链接。
+2. 禁止文件系统 / 磁盘根目录；禁止 Windows 的 `Windows`、`Program Files`、`Program Files (x86)`、`ProgramData`、`Boot`、`Recovery`、`System Volume Information`、`$Recycle.Bin` 及其子目录；POSIX 的 `/etc /bin /sbin /usr /boot /dev /proc /sys /lib /lib64 /run /root` 等；禁止用户主目录本身、`.ssh`、`.gnupg`；禁止 `backend/` 本身、`backend/app`（应用源码，含 Web 静态目录 `backend/app/static`）、`backend/.venv`。
+3. 自动 `mkdir -p` 创建根目录；若已存在但不是目录、父路径是文件、无法创建或无权限，返回 422 并说明原因。
+4. 创建后重新 `resolve` 再检查受保护目录，防止路径上的链接指向受保护位置。
+5. 固定子目录 `models/`、`covers/`、`tmp/` 必须是真实目录；若被同名文件占用、符号链接重定向到别处或无法创建，返回 422。
+6. 对根目录与每个固定子目录实际创建 / 写入 / fsync / 删除探测文件，任何一步失败即视为不可写（422），探测文件会清理。
+7. 只有全部校验通过才写入数据库并返回 200；非法保存不会改变当前配置。
+
+`local_path` 语义：上传模型统一为**相对 `storage_root` 的 POSIX 风格路径**（如 `models/<文件名>`），不保存绝对路径；外链模型 `local_path=NULL`。下载 / 删除只接受根目录内的相对路径并做 `resolve` 边界检查。旧版裸文件名（阶段一存于 `UPLOAD_DIR`）在迁移前仍可从历史目录兼容读取，不计入新根目录用量，并在后台显示“发现 N 个旧版上传文件”提示及迁移按钮。
+
+### 修改 `storage_root` 时的安全迁移
+
+直接 `PUT storage_root` 到不同路径时：
+
+- 若数据库没有 `source_type=upload` 的模型：校验通过后直接保存切换。
+- 若已有上传模型：返回 **409**，`detail.code="storage_migration_required"`，附带 `current_root`、`target_root`、`file_count`、`total_bytes`，**此时不修改配置、不移动文件**。后台会弹出确认框显示旧 / 新路径、文件数量与流程；取消则旧配置不变。
+
+确认后调用 `POST /api/admin/storage/migrate`（管理员 JWT），请求 `{"storage_root": "<目标>"}`；`storage_root` 省略 / 为空表示迁移到当前生效根目录（用于收养旧版 `UPLOAD_DIR` 文件）。独立脚本 `backend/scripts/migrate_storage.py` 调用同一服务。流程：
+
+1. 重新执行目标路径全部校验；扫描所有 `source_type=upload` 的模型，**外链模型不迁移**。
+2. 预检：每个源文件必须存在；目标已有同名文件必须 SHA-256 与字节数同数据库一致，否则拒绝覆盖；检查目标磁盘可用空间 ≥ 需要复制的总字节数。
+3. 流式复制到 `<target>/tmp/migrate-<随机>/`，同时计算 SHA-256 / 大小；校验源内容与数据库记录一致；再重新读取写入后的临时文件校验落盘内容；通过后才原子移动到 `<target>/models/...`（或对应的 `covers/...` 相对路径）。失败时清理临时目录。
+4. 单事务更新所有上传模型的 `local_path`（仍为相对路径，例如旧 `abc.ysm` → `models/abc.ysm`）并写入新的 `storage_root`，一次 `commit` 才切换生效。
+5. **任何预检 / 复制 / 校验 / 数据库提交失败**：回滚数据库，旧 `storage_root` 与旧 `local_path` 保持不变，旧文件从不删除；已经复制到目标且校验通过的完整文件可能保留，重试会识别并复用（幂等）。
+6. 成功后**旧目录文件只复制不删除**，保留作为备份；确认新目录可用后可自行清理旧副本。后续删除模型只删当前生效根目录中的文件。
+
+返回 `StorageMigrationOut`：`previous_root,new_root,files_total,files_copied,files_reused,legacy_migrated,bytes_copied,old_files_retained,message`。
+
+## 6. Microsoft OAuth 登录 / 注册流程
+
+```text
+浏览器点击“使用 Microsoft 账号登录/注册”
+  → GET /api/auth/microsoft/login?role=player|author
+      生成 state（仅存 SHA-256）与 PKCE code_verifier，S256 challenge；
+      设置 HttpOnly SameSite=Lax 的 state Cookie；302 到
+      https://login.microsoftonline.com/{tenant}/oauth2/v2.0/authorize
+      scope=XboxLive.signin，不请求 offline_access，不需要 refresh token
+  → 用户在微软官方页面完成登录与同意
+  → GET /api/auth/microsoft/callback?code=...&state=...
+      校验 Cookie state 常量时间相等、state 记录存在未过期（10 分钟），先删除记录保证一次性
+      POST /oauth2/v2.0/token：client_id + code + redirect_uri + code_verifier (+ 可选 client_secret)
+      Microsoft access token（内存）
+        → POST https://user.auth.xboxlive.com/user/authenticate
+             RpsTicket = "d=<Microsoft access token>"，取得 Xbox Live Token 与 uhs
+        → POST https://xsts.auth.xboxlive.com/xsts/authorize
+             RelyingParty = "rp://api.minecraftservices.com/"，SandboxId = RETAIL
+        → POST https://api.minecraftservices.com/authentication/login_with_xbox
+             identityToken = "XBL3.0 x=<uhs>;<XSTS token>"
+        → GET https://api.minecraftservices.com/minecraft/profile
+             取得正版 id（32 hex）与 name（玩家名）
+      按已验证 UUID 查找或创建账号
+      生成一次性短期登录兑换码（只存 SHA-256，120 秒），写入 HttpOnly Cookie
+      302 → /admin/?oauth=success
+  → 前端 POST /api/auth/microsoft/exchange（携带 HttpOnly Cookie）
+      消费一次性兑换码 → 返回应用自己的 7 天 JWT，前端持久化并进入控制台
+```
+
+账号绑定规则：
+
+- 新账号：`minecraft_uuid` = Minecraft profile 的规范化 UUID，`minecraft_name` = 官方玩家名（保留大小写），`display_name` 默认 = `minecraft_name`（平台内唯一，冲突时追加 UUID 短后缀），`bio=NULL`，`minecraft_verified_at` 写入当前 UTC 时间，`minecraft_verified=true`。`username` 为玩家名小写（若与历史账号冲突则追加 UUID 短后缀，不接管旧账号）；`password_hash` 为不可登录的 `!oauth!...` 占位，**OAuth-only 账号不能密码登录**。
+- 已有已验明账号再次登录：按 `minecraft_uuid + verified_at IS NOT NULL` 复用同一账号（不重复建号），每次刷新 `minecraft_name`；若 `display_name` 仍是上一版默认 / 用户名则跟随新 `minecraft_name`，用户自定义过的 display_name 保留。保留 id / role / username / bio。
+- 角色：`role=player` 新账号直接 `active`；`role=author` 新账号遵循 `auto_approve_authors`，默认 `pending` 需管理员审批，审批后再登录即可。已有账号的角色不会被后续 `role` 参数改变。**`BOOTSTRAP_ADMIN_MINECRAFT_UUID` 配置的 UUID 首次 OAuth 登录自动成为 `admin`（已有未删除 / 未禁用账号也会被提升为 active admin）；其余 admin 可由管理员在后台修改角色添加 / 移除，始终保护最后一个管理员。**
+- 待审批作者 OAuth 登录显示 `author_pending` 提示，不签发应用 JWT。
+- 历史按 UUID 的预授权：如果 `authorizations.user_id` 为空且 UUID 匹配，新验证账号创建 / 登录时自动回填 `user_id`；`/models/mine` 也按已验证 UUID 匹配。
+- **历史手填 UUID 的账号不自动升级为已验证**（否则抢注者可用预先注册的密码继续控制验证后的账号）。默认 / 生产下本地密码登录已停用；只有在显式 `DEV_TEST_LOGIN_ENABLED=true` 的本地测试模式才可用原密码登录，但 `minecraft_verified=false`，不能使用 `/models/mine` 或作为被授权玩家下载；旧 `POST /api/auth/register` 保留为 410 Gone 明确提示迁移。
+- 下游 Microsoft / Xbox / Minecraft token 只在单次回调内存中使用，不写数据库、不写日志、不返回浏览器；服务端不保存 refresh token。最终只落库正版 UUID、玩家名、验证时间与自己的应用 JWT。
+
+错误回调只带稳定代码：`/admin/?oauth_error=<code>`，前端映射为中文提示并立即清理地址栏。常见代码：`oauth_not_configured`、`oauth_config_error`、`oauth_state_invalid`、`oauth_denied`、`oauth_callback_error`、`oauth_token_exchange_failed`、`xbox_no_account`、`xbox_banned`、`xbox_region_unavailable`、`xbox_parental_restricted`、`xbox_child_account`、`xsts_auth_failed`、`minecraft_app_not_approved`、`minecraft_no_profile`、`minecraft_auth_failed`、`minecraft_service_unavailable`、`author_pending`、`oauth_internal_error`。
+
+XSTS 常见错误码映射：`2148916227` 封禁、`2148916233` 无 Xbox 档案、`2148916235` 地区不可用、`2148916236/2148916237` 需成人验证 / 家长同意、`2148916238` 未成年账号需加入 Microsoft Family。`login_with_xbox` 返回 403 时提示 `minecraft_app_not_approved`（通常是应用未通过 Minecraft API 访问审批）。
+
+## 7. API 一览
+
+### 7.1 认证
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/auth/microsoft/status` | 无 | `{enabled: bool}`，仅表示当前是否已启用且配置齐全 |
+| GET | `/api/auth/microsoft/login?role=player\|author` | 无 | 302 到 Microsoft 授权页；设置 state Cookie；未配置 / 关闭返回 503；`role` 默认 player |
+| GET | `/api/auth/microsoft/callback` | state Cookie + URL state | 固定回调；成功 302 `/admin/?oauth=success` 并设置一次性登录 Cookie；失败 302 `/admin/?oauth_error=<code>` |
+| POST | `/api/auth/microsoft/exchange` | HttpOnly `yes_oauth_login` Cookie | 一次性兑换应用 JWT，返回 `TokenOut`（含 display_name / bio / minecraft_uuid_suffix / verified_badge） |
+| POST | `/api/auth/login` | 无 | **仅 `DEV_TEST_LOGIN_ENABLED=true`** 的本地测试模式接受历史用户名密码登录；默认 / 生产返回 403 `password_login_disabled`，不提供登录表单 |
+| GET | `/api/auth/dev-login/options` | 无 | `{enabled, accounts}`；仅开关 true 时返回 TestAdmin / TestAuthor / TestUser 三个按钮信息，生产返回 `{enabled:false, accounts:[]}` |
+| POST | `/api/auth/dev-login` | 无（仅开发开关） | `{account:"admin"|"author"|"user"}`（也接受 TestAdmin / TestAuthor / TestUser）；开关 false 时 403；true 时按需种子测试账号并返回 TokenOut |
+| GET/PATCH | `/api/profile` | Bearer JWT | 只读写当前登录用户资料；PATCH 仅接受 `display_name` / `bio`，其中 display_name 唯一且校验长度 / 保留词 / 敏感词 / 非法字符，bio 仅作者 / 管理员可编辑、可清空（空串 → NULL）；minecraft_uuid / minecraft_name / role 等字段 extra forbid 422 |
+| GET | `/api/auth/me` | Bearer JWT | 当前用户，含 `display_name`、`bio`、`minecraft_name`、`minecraft_verified`、`minecraft_uuid_suffix`、`verified_badge` |
+| POST | `/api/auth/register` | — | **已停用**，返回 410，不再接受手填 UUID |
+
+### 7.2 管理后台设置
+
+`GET /api/admin/settings` 响应示例（不含任何 Secret 明文 / 密文）：
+
+```json
+{
+  "auto_approve_authors": false,
+  "microsoft_oauth_enabled": false,
+  "microsoft_client_id": "",
+  "microsoft_tenant_id": "",
+  "microsoft_redirect_uri": "",
+  "microsoft_has_client_secret": false,
+  "microsoft_oauth_ready": false,
+  "storage_root": "./storage",
+  "storage_root_effective": "C:\\...\\backend\\storage",
+  "storage_available_bytes": 123456789012,
+  "storage_used_bytes": 0,
+  "storage_legacy_file_count": 0,
+  "max_model_upload_bytes": 20971520,
+  "max_cover_upload_bytes": 5242880,
+  "model_version_retention_mode": "count",
+  "model_version_retention_count": 3,
+  "model_version_retention_days": 30
+}
+```
+
+`PUT` / `PATCH` 请求字段全部可选、仅提交的字段生效：`auto_approve_authors`、`microsoft_oauth_enabled`、`microsoft_client_id`、`microsoft_tenant_id`、`microsoft_redirect_uri`、`microsoft_client_secret`、`microsoft_clear_client_secret`、`storage_root`，以及增量字段 `max_model_upload_bytes`（1..2GiB）、`max_cover_upload_bytes`（1..100MiB）、`model_version_retention_mode`（`count|days`）、`model_version_retention_count`（0..100）、`model_version_retention_days`（0..3650）。其他字段（例如 `database_url`）422。保存时校验格式；OAuth 启用缺任何必填项 422；存储路径非法 422；已有上传文件时改 `storage_root` 返回 409 `storage_migration_required`。增量参数保存立即生效，不影响未提交的 OAuth / 存储设置。
+
+管理员确认迁移使用 `POST /api/admin/storage/migrate`，JSON `{"storage_root": "<目标路径>"}`（省略表示迁移旧文件到当前根目录）；仅 `role=admin`。
+
+### 7.3 模型、授权、查询、下载、API Key
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| POST | `/api/models` | author / admin | 登记外链 `{name,url,is_public（必填）,description?,version?,sha256_hash?,file_size?}`；缺哈希或大小时流式读取自动计算 |
+| POST | `/api/models/upload` | author / admin | multipart `name,is_public（必填）,file` + 可选 `description,version`；仅 `.ysm` 且检查 YSGP 文件头；自动 SHA-256 / 字节数 / 随机存储名；默认 20MB 后台可配 |
+| GET | `/api/models` | author / admin | 作者仅自己，管理员全部（排除 deleted/purged）；含简介 / 版本 / 公开状态 / 封面 / 状态 / 更新时间 / 授权数等 |
+| GET/PATCH | `/api/models/{id}` | 所有者 / admin | 详情 / 更新元数据或外链（`url` 触发重算哈希与大小；公开→不公开必须选择 `unpublish_authorization_action=keep|revoke`） |
+| POST | `/api/models/{id}/file` | 所有者 / admin | multipart 重新上传 `.ysm`（可同时更新版本 / 简介 / 公开状态）；新增版本并重算 sha256 / size / updated_at；旧文件按保留策略清理 |
+| GET | `/api/models/{id}/versions` | 所有者 / admin | 版本记录（永久保留）；`GET .../versions/{version_id}/download` 下载仍保留的旧版本 |
+| POST/DELETE/GET | `/api/models/{id}/cover` | 所有者 / admin（GET 公开模型匿名可读） | 上传单张 jpg/png/webp 封面（文件头校验，默认 5MB 可配）/ 删除 / 读取；无封面返回占位 SVG |
+| DELETE | `/api/models/{id}?mode=immediate|buffer` | 所有者 / admin | 软删除：立即（立即撤权 + `deleted`，7 天后清理文件）或 7 天缓冲（`pending_delete`，期间可取消）；`POST /api/models/{id}/cancel-delete` 取消缓冲 |
+| POST/GET | `/api/models/{id}/authorizations` | 所有者 / admin | 手动填写 UUID 授权 / 查看：标准 36 位或 32 位无连字符规范化；不要求目标已注册；返回 `id, model_id, player_uuid, user_id, source(manual_uuid/self_claim), is_linked_user, status, revoke_after, created_at`；有效授权重复 409；被撤销旧行重新授予复用并更新 source；只自动关联已验证账号 |
+| DELETE | `/api/models/{id}/authorizations/{aid}?mode=immediate|buffer` | 所有者 / admin | 撤销授权（默认立即；buffer 7 天内仍有效且可取消）；`POST .../authorizations/{aid}/cancel-revoke` 取消缓冲 |
+| GET | `/api/models/mine` | 已验证 Bearer JWT | 返回全部授权模型：`id,name,source_type,download_url,sha256_hash,file_size`；未验证返回 403 |
+| GET | `/api/models/mine/cards` | 已验证 Bearer JWT | 「我的授权」卡片数据：保留上述精确字段并额外返回 `author_id,author_display_name,author_verified_badge`；同样只返回有效授权模型 |
+| GET | `/api/models/{id}/download` | Bearer JWT | 管理员 / 模型作者 / 已验证且获授权玩家；上传本体 200 附件，外链 307 |
+| GET | `/api/users/lookup/{uuid}` | `X-API-Key` | 返回 `{uuid,models:[{id,name}]}`；不接受 JWT 代替 API Key |
+| GET/POST | `/api/admin/api-keys` | admin | 生成时明文只返回一次；数据库只存 SHA-256 哈希 |
+| PATCH | `/api/admin/api-keys/{id}` | admin | 启用 / 禁用，立即生效 |
+| GET | `/api/admin/users?role=&status=&q=&include_deleted=` | admin | 增强用户列表：`AdminUserOut`（含 UUID 验证状态、已授权模型、模型数、软删除时间等；默认排除软删除） |
+| PATCH/DELETE | `/api/admin/users/{id}` | admin | 修改角色 / 状态 / 玩家名 / 软删除；最后管理员保护、作者未处理模型保护 |
+| POST | `/api/admin/users/{id}/reset-password` | admin | 生成一次性临时密码或指定 `new_password`，响应 `Cache-Control: no-store` |
+| GET/PATCH | `/api/admin/models` / `{id}` | admin | 模型列表（含作者 / 授权数 / 状态 / 公开）/ 详情；`POST .../transfer|takedown|restore-takedown|cancel-delete`、`DELETE ...?mode=` 管理操作 |
+| GET | `/api/admin/queues` | admin | 待执行删除 / 撤销、等待清理、历史队列 |
+| POST | `/api/admin/cleanup/run` | admin | 手动执行一次到期缓冲、文件清理、版本保留策略 |
+| GET | `/api/admin/notifications` | admin | 全平台通知记录（可按 `user_id` / `type` 过滤） |
+| POST | `/api/admin/users/{id}/approve` / `reject` | admin | 作者审批 |
+| GET | `/api/health` | 无 | 健康检查 |
+
+上传存储：新文件写入 `<storage_root>/models/`，文件名为随机 `<uuid4hex>.ysm`；封面写入 `<storage_root>/covers/<uuid>.<ext>`；数据库 `local_path` / `cover_image_path` 保存相对 `storage_root` 的路径，不保存绝对路径。旧版 `UPLOAD_DIR`（默认 `backend/data/uploads`）仅兼容读取裸文件名记录，直到后台迁移或 `scripts/migrate_storage.py` 迁移为相对路径。模型大小上限默认 20MB（`MAX_UPLOAD_BYTES` 可作为未保存增量设置时的默认值；后台保存 `max_model_upload_bytes` 后以其为准）；封面默认 5MB（`MAX_COVER_UPLOAD_BYTES` / `max_cover_upload_bytes`）；模型下载统一 `application/octet-stream` 附件。
+
+### 7.4 本次增量接口（公开市场 / 通知 / 版本 / 软删除 / 管理员）
+
+| 方法 | 路径 | 鉴权 | 说明 |
+| --- | --- | --- | --- |
+| GET | `/api/market/models?q=&page=&page_size=&sort=updated|newest|name` | 可选 Bearer（用于 `is_authorized`） | 公开模型市场分页列表（仅 `is_public=true AND status=active`）；返回 `{items,total,page,page_size,pages}`；每个模型含 `is_authorized`（当前已验证 UUID 是否有有效授权），响应 `Cache-Control: no-store` |
+| GET | `/api/market/models/{id}` | 可选 Bearer（用于 `is_authorized`） | 公开模型详情；含 `is_authorized` 与 `author_id`；私有 / 下架 / 删除 404；`Cache-Control: no-store` |
+| GET | `/api/avatars/{user_id}` | 无（仅已验证 / 未删除用户的代理头像） | 正版头像代理：按已验证 `minecraft_uuid` 从配置模板拉取（主 Minotar、回退 Crafatar），成功 / 失败均短时缓存；两个服务都失败 404，前端回退字母占位；不返回 / 不泄露完整 UUID |
+| GET | `/api/authors/{id}` | 无 | 公开作者资料：display_name、minecraft_name、verified_badge、bio、只含 `is_public=true AND status=active` 的 `models`；禁用 / 删除 / 待审批 / 非作者 404；不泄露完整 UUID、登录名、私有模型或下载地址 |
+| POST | `/api/market/models/{id}/claim` | Bearer 且 `minecraft_verified=true` | 自助领取：直接给当前已验证 UUID 授权，来源 `self_claim`，无需作者审批；返回 `{authorization, already_authorized}`；有效授权重复领取返回 200 且 `already_authorized:true`、不插入新行；pending_revoke 仍有效时不重置撤销计划；未验证 403、私有 / 不存在 404 |
+| GET | `/api/notifications?unread_only=&limit=&offset=` | Bearer | 当前用户通知 `{items,total,unread_count}`；`GET /api/notifications/unread-count`；`POST /api/notifications/{id}/read`；`POST /api/notifications/read-all` |
+| GET | `/api/admin/users/{id}/authorizations` | admin | 该用户全部授权历史（含撤销 / 缓冲状态） |
+| DELETE | `/api/admin/authorizations/{aid}?mode=immediate|buffer` | admin | 管理员撤销任意授权；`POST .../cancel-revoke` 取消缓冲 |
+| GET | `/api/admin/models?status=&is_public=&q=&page=&page_size=` | admin | 管理模型分页列表（默认排除 purged；含 deleted / taken_down 等墓碑与状态） |
+| DELETE | `/api/admin/models/{id}?mode=` | admin | 管理员软删除模型（同 `/api/models/{id}` 生命周期） |
+
+授权 / 删除生命周期细节与 `error detail.code`（如 `last_admin`、`author_has_models`、`model_taken_down`、`model_delete_already_scheduled`）见 `SPEC.md` 第 5 节。所有生命周期事件写站内通知。
+
+### 7.5 删除 / 撤销 / 物理清理的二次确认（前端统一弹窗 + 后端强制校验）
+
+所有删除类接口都要求 `ConfirmationRequest`：`{ "confirm": true, "confirm_text": "对象名称 / ID / 清理口令", "acknowledge_immediate": true }`。缺失 / `confirm=false` 返回 **422 `confirmation_required`**；立即操作未勾选返回 **422 `confirmation_immediate_required`**；名称或口令不匹配返回 **422 `confirmation_text_mismatch`**。前端统一弹窗 `confirmDestructive` 显示对象名称 / ID、授权数量、影响范围、立即 / 7 天缓冲说明；取消、关闭、Esc、点击遮罩不会调用删除 API。后端权限与保护仍独立生效（403 / 409）。
+
+| 接口 | 确认要求 |
+| --- | --- |
+| `DELETE /api/models/{id}?mode=immediate|buffer`、`DELETE /api/admin/models/{id}?mode=` | `confirm=true` + `confirm_text` = 模型名称或 ID；immediate 需 `acknowledge_immediate=true`；buffer 进入 7 天待删除 |
+| `DELETE /api/models/{id}/authorizations/{aid}?mode=`、`DELETE /api/admin/authorizations/{aid}?mode=` | `confirm=true`；immediate 需 `acknowledge_immediate=true` |
+| `DELETE /api/models/{id}/cover` | `confirm=true` + `acknowledge_immediate=true`（封面文件物理删除） |
+| `DELETE /api/admin/users/{id}`、`POST /api/admin/users/{id}/reject` | `confirm=true` + `acknowledge_immediate=true` + `confirm_text` = 用户名 / Minecraft 名称 / 用户 ID |
+| `POST /api/admin/cleanup/run` | `confirm=true` + `acknowledge_immediate=true` + `confirm_text` = `清理` / `立即清理` / `cleanup` |
+| `POST /api/admin/models/{id}/takedown` | `confirm=true` + `confirm_text` = 模型名称或 ID；立即撤销授权还需 `acknowledge_immediate=true` |
+| `PATCH /api/models/{id}` / `POST /api/models/{id}/file` 取消公开并 `unpublish_authorization_action=revoke` | JSON 嵌套 `confirmation` 或同名 multipart 字段；`confirm_text` = 模型名称或 ID；立即撤销需 `acknowledge_immediate=true`；选 `keep` 不需要 |
+
+示例（作者删除模型，7 天缓冲）：
+
+```bash
+curl -X DELETE "http://127.0.0.1:8000/api/models/12?mode=buffer" \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"confirm": true, "confirm_text": "模型名称", "acknowledge_immediate": false}'
+```
+
+### 7.6 安全自查基线（2026-12-29）
+
+- **下载必须 JWT + 有效授权**：`GET /api/models/{id}/download` 与旧版本下载都先验证 Bearer JWT；只有模型作者 / 管理员或**有效授权**（`active` 或未到期 `pending_revoke`）玩家可下载。公开模型也必须先自助领取授权，普通登录用户未领取一律 403；不能凭模型 ID 猜测下载。未登录 401、未授权 403、已删除 / 已到期 404 / 403。
+- **公开市场脱敏**：`/api/market/models` 列表与详情只返回 `is_public=true AND status=active` 模型；私有模型不出现在列表 / 搜索，详情与领取均 404。市场响应永不包含 `download_url / local_path / sha256_hash / authorizations / authorized_users / user_id`；已移除市场 `sha256_hash`，外链 URL 仅在玩家领取（或作者按 UUID 有效授权）后由 `/api/models/mine` 返回。市场详情页提示“授权后可查看外链地址 / 下载地址与 SHA-256”。
+- **受控下载本地上传**：上传文件使用随机 32 位 hex `.ysm` 文件名，存放在未被 StaticFiles 挂载的 `storage_root/models/`；`/admin` 仅挂载 `app/static`，存储路径校验禁止指向静态 / 源码目录，`/storage/...`、`/admin/../storage/...` 等直链猜测不可达。只能经 Bearer 受控下载接口返回流，旧版本下载同样要求作者 / 管理员。
+- **作者接口所有权**：`PATCH /api/models/{id}`、`POST .../file`、模型删除 / 取消删除、取消公开并撤销授权、封面、版本列表 / 旧版本下载、授权列表 / 授予 / 撤销 / 取消撤销全部先校验 `model.author_id == 当前用户` 或 admin（`require_author_or_admin` + `_ensure_owner_or_admin`）；普通玩家调用作者接口 403。
+- **管理员强制**：全部 `/api/admin/*` 路由后端依赖 `require_admin`（从数据库重新校验角色 / 状态）；非管理员 403、未登录 401 / 403。最后一个 active 管理员不可删除 / 禁用 / 降级（409 `last_admin`）；作者仍有未处理模型不可删除（409 `author_has_models`），需先转移或下架；这些保护与删除确认独立。
+- **lookup 与 API Key**：`GET /api/users/lookup/{uuid}` 只认 `X-API-Key`，Bearer JWT 不可以替代；Key 使用 `secrets.token_urlsafe` 随机生成 `ysm_` 前缀，DB 只存 SHA-256 哈希与前缀，明文只在创建响应出现一次，列表 / 日志不回传明文；禁用立即 401。
+- **测试账号警告**：`admin / test_author / test_player` 固定测试密码仅本地 / 测试环境使用；生产部署必须修改密码或删除账号，并保持 `SEED_TEST_ACCOUNTS=false`（见“本地 / 测试种子账号”）。
+- 自动化覆盖：`backend/tests/test_security_audit.py` 6 项（公开 / 私有下载授权、市场脱敏与外链 URL 授权后才返回、上传文件非静态直链、作者全部接口所有权 / 普通玩家 403、全部管理路由非管理员 403、lookup X-API-Key + Key 不写日志 / 列表不回明文 / 禁用失效）。
+
+## 8. 数据库
+
+| 表 | 关键字段 / 说明 |
+| --- | --- |
+| `users` | `id, username, password_hash, minecraft_uuid, minecraft_name, minecraft_verified_at, role, status, created_at, deleted_at`。状态 `active/pending/disabled/deleted`。部分唯一索引 **`uq_users_minecraft_uuid_active (minecraft_uuid) WHERE deleted_at IS NULL`**：同一正版 UUID 只能被一个**未软删除**账号持有；软删除墓碑保留 UUID 但不占用；旧 `uq_users_verified_minecraft_uuid` 已被迁移移除（`minecraft_uuid` 列无全局 UNIQUE） |
+| `models` / `authorizations` | 上传模型 `local_path` 为相对 `storage_root` 的 `models/<32hex>.ysm`（旧记录迁移前为裸文件名），外链模型 `local_path=NULL`；新增 `description,version,is_public,cover_image_path,updated_at,status,delete_after,deleted_at,purge_after,purged_at,deleted_by_id,delete_reason`；授权新增 `status,revoke_after,revoked_at,purge_after,purged_at,revoked_by_id`；`user_id` 仅关联已验证账号，可后补 |
+| `system_settings` | `auto_approve_authors` + 5 个 Microsoft OAuth 配置键（其中 Secret 仅存 Fernet 密文）+ `storage_root`（默认 `./storage`）+ 增量可选键 `max_model_upload_bytes, max_cover_upload_bytes, model_version_retention_mode, model_version_retention_count, model_version_retention_days` |
+| `api_keys` | 只存 Key 哈希、前缀、启用状态 |
+| `oauth_states` | `state_hash, code_verifier, role, client_id, tenant_id, redirect_uri, created_at, expires_at`；一次授权一行，消费即删除，过期清理 |
+| `oauth_login_codes` | `code_hash, user_id, created_at, expires_at`；回调后一次性兑换码，只存哈希，消费即删除 |
+| `model_versions`（新增） | `model_id, name, description, version, source_type, download_url, local_path, sha256_hash, file_size, is_public, cover_image_path, is_current, file_deleted_at, created_at`；版本记录永久保留，旧文件按策略清理 |
+| `notifications`（新增） | `user_id, player_uuid, type, title, message, model_id, authorization_id, created_at, read_at`；未关联 UUID 的预授权通知可在 OAuth 绑定后看到 |
+
+`init_database()` 对旧 SQLite / PostgreSQL 做就地增量迁移：`ALTER TABLE ADD COLUMN`、`CREATE INDEX / UNIQUE INDEX IF NOT EXISTS`、`UPDATE` 回填与 `INSERT` 当前版本快照，不删数据，可重复执行；SQLite / PostgreSQL 之外的方言仅建新表不执行旧表升级。独立迁移脚本 `backend/scripts/migrate_phase2.py` 复用同一函数（支持 `--database-url`、`--cleanup`）并输出统计。
+
+## 9. 运维命令行与自动化测试
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe -m app.cli init-db
+.\.venv\Scripts\python.exe -m app.cli create-admin --username admin
+.\.venv\Scripts\python.exe -m app.cli reset-password --username admin
+```
+
+### 上传存储迁移脚本
+
+`init-db` 会按数据库中的 `storage_root` 准备根目录与 `models/ covers/ tmp/`。升级旧库后若后台出现“发现 N 个旧版上传文件”，可在管理员后台直接点“迁移旧版上传文件”，或运行同一迁移服务的独立脚本：
+
+```powershell
+cd backend
+# 把旧版 UPLOAD_DIR 下的裸文件名上传收养进当前生效 storage_root（默认 ./storage）/models/
+.\.venv\Scripts\python.exe scripts\migrate_storage.py
+
+# 或直接迁移到新的存储位置并切换 storage_root（全部上传模型）
+.\.venv\Scripts\python.exe scripts\migrate_storage.py --target D:\YESData\storage
+```
+
+脚本读取与后端相同的 `backend/.env` / 环境变量（数据库、`UPLOAD_DIR` 旧来源）；流程与后台迁移按钮完全一致，输出 `原存储根目录 / 新存储根目录 / 复制并校验数量 / 复用数量 / 迁移字节数 / 旧文件是否保留`。失败退出码非 0，旧配置与数据库相对路径不会改变，旧文件不会删除；外链模型不迁移。
+
+### 阶段一增量数据库迁移脚本
+
+应用启动时 `init_database()` 会自动幂等升级；也可在上线前手动执行并核对数量（不删任何已有数据）：
+
+```powershell
+cd backend
+.\.venv\Scripts\python.exe scripts\migrate_phase2.py
+# 可选：指定数据库 URL / 迁移后立即执行一次到期清理
+.\.venv\Scripts\python.exe scripts\migrate_phase2.py --database-url sqlite:///.../yes.db --cleanup
+```
+
+脚本输出用户 / 模型 / 授权 / 版本 / 通知数量；旧模型默认 `is_public=false`、`version="未标注"`、`status=active`，并补当前版本快照。可重复执行。旧的 `scripts/migrate_storage.py` 仍用于存储目录迁移，本次只过滤掉已软删除 / 已清理的模型墓碑桶。
+
+自动化测试（唯一需要的命令；外部认证链由 `tests/test_microsoft_oauth.py` 中的 `httpx.MockTransport` 完整模拟，不消耗真实微软账号）：
+
+```powershell
+.\.venv\Scripts\python.exe -m pytest -q
+```
+
+当前结果：**111 passed**（原阶段一 63 项已按新语义适配 + 15 项增量测试 + 5 项测试账号 / 布局回归 + 5 项删除确认回归 + 6 项安全自查回归 + 8 项强制 OAuth / 资料 / UI 回归 + 3 项公开作者资料回归 + 6 项手动 UUID / 作者玩家 / 领取 / 头像回归；OAuth 测试完整保留）。
+
+真实运行服务的非 OAuth 手工检查（健康检查、管理员密码登录、旧接口 410、模型 API 等）见 [docs/ACCEPTANCE.md](docs/ACCEPTANCE.md)。真实 Microsoft 登录需要按第 10 节配置自己的 Azure 应用后用浏览器验证。
+
+## 10. 部署者指南：注册自己的 Azure 应用并把配置填进后台
+
+> 以下步骤基于 Microsoft Learn 的 OAuth 2.0 授权码流、重定向 URI、公共 / 机密客户端文档，以及 Minecraft Wiki / Minecraft 官方帮助中关于 Xbox Live 与 Minecraft API 审批的公开说明（链接见第 13 节）。Microsoft 门户菜单文字可能随更新调整，以官方页面为准。
+
+### 10.1 先了解两种客户端模式
+
+| 模式 | Azure 应用平台 | Client Secret | 适用 |
+| --- | --- | --- | --- |
+| **A. 公开客户端（纯 PKCE，推荐先尝试）** | Authentication → Add a platform → **Mobile and desktop applications** | 不创建、后台留空；令牌请求只带 `code_verifier` | 本机 localhost 调试与不依赖 Secret 的部署。Azure 的 “Advanced settings → Allow public client flows” 设为 **Yes** |
+| **B. 机密 Web 客户端** | Authentication → Add a platform → **Web** | 在 Certificates & secrets 创建，后台可选字段填写 | 微软官方推荐的传统服务端 Web 应用模式；正式 HTTPS 域名回调若无法用模式 A，就用模式 B。本服务仍会带 PKCE，并在令牌交换时附上解密的 Secret |
+
+不要选 **Single-page application (SPA)** 平台：本服务在 Python 后端兑换授权码，不是浏览器端 SPA；SPA 平台会拒绝机密客户端凭据，流程不匹配。
+
+微软官方把传统服务端 Web 应用归为机密客户端，公开客户端 PKCE 主要是原生 / SPA 场景；因此“不需要 Client Secret”在本项目中是**首选且代码默认不带 Secret**，但某些 Azure 注册（尤其是 Web 平台的正式域名回调）可能要求 Secret，此时使用模式 B 即可，无需改代码。本地 localhost 用模式 A 更简单。
+
+### 10.2 在 Microsoft Entra 管理中心创建应用注册
+
+1. 用可管理应用注册的微软账号登录 <https://entra.microsoft.com>（或 Azure 门户 → Microsoft Entra ID → 应用注册）。
+2. **应用注册 → 新注册**，填应用名称（例如 `YES Model Platform`）。
+3. **支持的帐户类型**：
+   - Minecraft Java 正版玩家使用的是**个人 Microsoft 账号**。选择包含个人账号的类型（如 “仅个人 Microsoft 帐户” 或 “任何组织目录中的帐户和个人 Microsoft 帐户”）。
+   - 后台 `microsoft_tenant_id` 对个人账号填 **`consumers`**（Minecraft 社区资料指出 `XboxLive.signin` + Minecraft 实际只接受 consumer 个人账号；工作/学校 Entra 账号通常不能完成 Minecraft Java 链）。后台也允许填写租户 GUID / `organizations` / `common`，但能否通过 Xbox / Minecraft 由微软服务决定，不由本平台保证。
+4. **重定向 URI**：
+   - 本地开发（模式 A）：平台选 **Mobile and desktop applications**，自定义重定向 URI 填 `http://localhost:8000/api/auth/microsoft/callback`（端口与路径必须与你实际访问的一致；本平台固定回调路径 `/api/auth/microsoft/callback`）。
+   - 正式生产（模式 B）：平台选 **Web**，填 `https://你的域名/api/auth/microsoft/callback`。
+   - 必须**逐字符一致**：协议、主机名、端口、路径大小写。Azure 对 localhost 有端口匹配特例，但本平台发送的是你在后台保存的原值；为避免不一致，请让浏览器访问的 host / port 与登记值一致。
+5. 进入 **Authentication（身份验证）**：
+   - 模式 A：确认重定向 URI 在 Mobile and desktop applications 下；**Advanced settings → Allow public client flows = Yes**，保存。不要创建客户端密码。
+   - 模式 B：确认重定向 URI 在 Web 下；到 **Certificates & secrets（证书和密码）→ Client secrets → New client secret**，复制生成的 **Value**（只显示一次）。Client ID 与 Tenant ID 在应用 **Overview（概述）** 页复制。
+6. 记下 **Application (client) ID**、**Directory (tenant) ID**（个人账号场景后台仍填 `consumers`）、重定向 URI；如用模式 B 还记下 Secret Value。不要把这些值提交到 Git。
+
+### 10.3 API 权限与 Minecraft API 访问审批
+
+1. **不需要 Microsoft Graph 的 `User.Read` 等权限**：本服务不调用 Graph，也不读取邮箱 / 通讯录，只使用 Minecraft profile 返回的 UUID 与玩家名。
+2. 授权请求固定带 `scope=XboxLive.signin`（委托权限，不需要 `offline_access` / refresh token）。为了让应用注册里可见并便于同意，可在 **API permissions → Add a permission → APIs my organization uses** 搜索 **Xbox Live**，添加委托权限 `XboxLive.signin`；个人账号首次登录时会在微软同意页请求该权限。若你的租户门户未列出该 API，核心仍是授权请求中的 scope 与后续 Xbox Live 交换。
+3. **Minecraft Services 应用访问审批（关键，独立于 Azure 权限）**：
+   - 据 Minecraft 官方帮助与 Minecraft Wiki，**2023 年 5 月之后创建的 Entra 应用**需要单独申请 Minecraft API 访问；未获批准时 `POST https://api.minecraftservices.com/authentication/login_with_xbox` 会返回 **403 `Invalid app registration`**。
+   - 申请入口：<https://aka.ms/mce-reviewappid>（Minecraft API 访问 / AppID 审核表）。按表要求提交你的 **Application (client) ID**、应用用途等真实信息，等待 Mojang / Microsoft 人工审核。是否通过、审核耗时由官方决定，本平台无法保证。
+   - 审核通过前，本平台回调会显示友好错误 `minecraft_app_not_approved`（“可能尚未完成 Minecraft API 访问审批”）；Xbox Live / XSTS 步骤成功也可能仍停在这一步。
+   - 不要重复提交多份；应用改名、换 Client ID 或换 Redirect URI 后按官方要求更新材料。
+4. 测试账号必须拥有可用的 Minecraft Java Edition 正版档案（已购买并创建过角色；Game Pass 用户需先登录官方启动器初始化）。没有档案时 profile 返回 404，本平台映射为 `minecraft_no_profile`。
+
+### 10.4 把配置填进本平台后台（保存即生效）
+
+1. 启动后端（`start-backend.cmd` 或 uvicorn），用管理员登录后台 `http://localhost:8000/admin/`（或你的正式域名），点左侧 **系统设置**。
+2. 找到 **Microsoft OAuth 配置**（卡片标注“仅管理员可查看 / 修改”）。
+3. 先保持开关关闭，填写：
+   - **Client ID**：Azure 的 Application (client) ID（GUID）。
+   - **Tenant ID**：个人微软账号 / Minecraft 填 `consumers`。
+   - **Redirect URI**：必须与 Azure 注册中的完全一致（本地 `http://localhost:8000/api/auth/microsoft/callback`，生产 `https://你的域名/api/auth/microsoft/callback`）。
+   - **Client Secret**：模式 A 留空；模式 B 粘贴 Azure 密码 Value。已保存时输入框显示 `••••••…` 占位且不回显明文，留空保存表示保持不变，可勾选“清除已保存的 Client Secret”或输入新值轮换。
+4. 打开 **启用 Microsoft 账号登录 / 注册** 开关，点 **保存 Microsoft OAuth 配置**。保存成功后顶部状态变为绿色“已启用并生效”，**无需重启**。关闭开关再保存则立即隐藏前台按钮并使发起地址返回 503。
+5. 退出登录或开无痕窗口打开登录页：应看到 **首次登录身份** 选择与白色 **使用 Microsoft 账号登录** 按钮，不再有本地登录 / 注册 tab 或用户名 / UUID / 密码 / 登录后台表单；仅当显式 `DEV_TEST_LOGIN_ENABLED=true` 的本地测试模式才显示 TestAdmin / TestAuthor / TestUser 快捷按钮与“仅本地 / 自动化测试”说明。
+6. 点击按钮，在微软官方页用**拥有 Minecraft Java 正版档案的个人微软账号**登录并同意 `XboxLive.signin`：
+   - 若此前在后台批准 / 开启了作者自动审批，成功后回到后台并自动登录；玩家只看到“我的授权”，作者看到模型工作台。
+   - 若选择作者且自动审批关闭，回调提示待管理员审批，账号已创建且 `minecraft_verified=true`；管理员在“作者审批”通过后，再用同一个微软账号登录即可。
+
+### 10.5 本地 localhost 测试清单
+
+1. 服务运行在 `http://127.0.0.1:8000` / `http://localhost:8000`；Azure 注册的重定向 URI 与后台填写都用 `http://localhost:8000/api/auth/microsoft/callback`，浏览器用 `http://localhost:8000/admin/` 打开（localhost 与 127.0.0.1 对 Azure 是不同 redirect 值；本平台原样发送后台保存值）。
+2. 模式 A：Mobile and desktop applications + 该 URI + Allow public client flows Yes + 不填 Secret。若微软令牌端点仍提示需要客户端凭据（如 `AADSTS700025` / `AADSTS7000218` 等与平台 / 客户端类型相关），改用模式 B 的 Web 平台 + Secret。
+3. 先在后台保存并开启；登录页立即出现微软按钮。
+4. 登录时浏览器只应跳转到 `https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize?...`（或你配置的租户 GUID）；地址中应只有 `client_id,response_type=code,redirect_uri,response_mode=query,scope=XboxLive.signin,state,code_challenge,code_challenge_method=S256`，**没有 client_secret**。
+5. 成功后地址回到 `/admin/?oauth=success`，浏览器 JS 立即清掉查询参数并用一次性 HttpOnly Cookie 换 JWT；刷新不会重复兑换。
+6. 常见问题：
+   - `AADSTS50011` / 回显 redirect URI 不匹配：Azure 注册值与后台字段不完全一致（端口 / 路径 / localhost 与 127.0.0.1）。
+   - `oauth_state_invalid`：登录页停留超过 10 分钟、重复刷新回调地址、Cookie 被禁用或跨站拦截；重新点击登录。不要使用与 Azure 登记值不同的 host（Cookie 按主机隔离）。
+   - `xbox_no_account` / `xbox_child_account` / `xbox_region_unavailable`：按前端中文提示处理 Xbox 档案、家庭组或地区限制。
+   - `minecraft_app_not_approved`：提交 Minecraft AppID 审核并等待通过；或检查 Client ID 是否填成了别的应用。
+   - `minecraft_no_profile`：该微软账号没有 Java 正版档案。
+
+### 10.6 正式上线修改 Redirect URI
+
+1. 给服务配置 HTTPS 反向代理（Nginx / Caddy / 云负载均衡等），对外域名例如 `mc.example.com`，转发到 `127.0.0.1:8000`。本项目按后台保存的 Redirect URI 决定 `Secure` Cookie，TLS 终止在代理时请保证浏览器侧为 HTTPS。
+2. 在 Azure 应用注册 **Authentication** 中，为正式域名添加 `https://mc.example.com/api/auth/microsoft/callback`（Web 平台；正式域名不支持 `http`）。建议为开发和生产使用**两个独立的应用注册**；若共用，验证正式地址后删除不再使用的 localhost URI，避免多余回调。
+3. 登录本平台正式后台 **系统设置 → Microsoft OAuth 配置**，把 Redirect URI 改为同一个 `https://.../api/auth/microsoft/callback`。**保存立即生效，无需重启**，平台无任何写死回调主机。若从纯 PKCE 改为 Web + Secret，在同一表单填入 Secret 即可；仍继续使用 PKCE。
+4. 生产 `SECRET_KEY` 必须为随机长密钥并妥善保管；更换后原 Client Secret 密文失效，请在后台重新填写。`.env`、数据库、上传目录、密钥文件均已 `.gitignore`。
+5. Azure 客户端密码有有效期，到期前在 Azure 新建密码 → 后台填写新值保存 → 验证登录 → 删除 Azure 旧密码。
+6. 上线后按第 10.3 节确认 Minecraft API 审核状态，并用真实玩家账号走一次登录、`/me` 验证标记、`/models/mine` 与下载。
+
+### 10.7 部署者如何修改默认存储位置
+
+1. 未配置时默认 `storage_root=./storage`，实际位于 **`backend/storage/`**（`models/`、`covers/`、`tmp/` 自动创建）。数据库仍是 `DATABASE_URL` 指向的 `backend/data/yes.db`，**修改存储根目录不会移动数据库文件**。
+2. 推荐将模型文件放到独立磁盘 / 挂载卷（例如 `D:\YESData\storage`、`/srv/yes-storage`），不要把 `storage_root` 指向磁盘根、Windows / 系统目录、`backend/app` 或公开静态目录。
+3. 已有上传文件的部署：管理员登录后台 **系统设置 → 存储设置**，把 `storage_root` 改成新路径（绝对路径或相对 `backend/` 的路径）并保存。系统检测到已有上传会弹出确认框，列出旧 / 新路径、文件数与总大小；确认后执行复制 → SHA-256/大小校验 → 更新数据库相对 `local_path` → 单事务切换 `storage_root`。失败保留旧配置与全部原文件，旧目录副本始终保留；外链模型不迁移。也可在维护窗口停止写入后运行 `scripts/migrate_storage.py --target <路径>`，完成后重启/刷新后台。
+4. 首次部署尚无上传文件时可直接填写并保存，或保留默认；之后上传均写到 `<storage_root>/models/`。可用空间显示在存储设置卡片，迁移前后端也会预检目标磁盘空间是否足够。
+5. 容器化部署请把 `<storage_root>` 挂载为持久卷；旧版 `UPLOAD_DIR` 仅在升级迁移时需要，迁移完成后可归档旧目录副本。`storage/`、`backend/data/` 与上传内容均已被 `.gitignore` 排除。
+
+## 11. 开源仓库清洁与安全清单
+
+- `.gitignore`（根目录与 `backend/`）排除：`.env` / `.env.*`（仅保留 `.env.example`）、`*.db*` / `*.sqlite*`、`backend/data/`、`storage/`、`uploads/` 等上传目录与 `*.ysm`、`*.log`、`*.pem` / `*.key` / `*.p12` / `*.pfx`、`secrets/`、`api_keys*.json|txt`、`client_secret*`、虚拟环境与测试缓存。
+- `.env.example` 只有占位符与说明；**没有 Client ID / Tenant ID / Redirect URI / Client Secret 的示例真实值或默认值**。本机实际 `backend/.env` 已被忽略。
+- 代码中没有任何硬编码的 Microsoft Client ID / Tenant ID / Redirect URI / Client Secret；只有官方提供方 HTTPS 端点与固定 scope `XboxLive.signin`。
+- 日志：OAuth 流程只记录阶段、角色、错误代码 / XErr / HTTP 状态；不记录 Microsoft / Xbox / XSTS / Minecraft token、授权码、PKCE verifier、Client Secret 明文或密文。
+- 浏览器：state Cookie 与登录兑换码 Cookie 都 `HttpOnly; SameSite=Lax; Path=/api/auth/microsoft`，HTTPS 回调时自动 `Secure`；登录兑换码 120 秒、一次性、只存 SHA-256；应用 JWT 仍由前端存 localStorage（生产请使用 HTTPS 并加 CSP 等响应头）。
+- 数据库：`oauth_states.code_verifier` 是短期临时值（10 分钟一次性，消费即删除）；Client Secret 只存 Fernet 密文；Microsoft / Xbox / Minecraft access token 从不落库。
+
+## 12. 已知限制与取舍
+
+1. **真实微软链未在本环境实连**：没有部署者的 Azure 应用与已审批 Client ID，因此真实登录需要你按第 10 节配置后验证；Mock 测试覆盖了请求/响应结构、全部常见 XErr 与错误映射，但不能替代真实微软服务行为。微软门户 UI 与政策可能变化，以官方为准。
+2. **Minecraft API 审批由微软 / Mojang 决定**：没有审批时 Xbox / XSTS 可能成功，但 Minecraft 登录 403；本平台无法绕过，也不会伪造正版身份。
+3. **`consumers` 与租户**：后台允许租户 GUID / `organizations` / `common` / `consumers`，但 Minecraft Java 使用个人微软账号，实际请优先 `consumers`；工作/学校账号通常无法完成 Minecraft 链。
+4. **历史本地账号**：旧的手填 UUID 账号保留在数据库但不自动标记已验证。默认 / 生产下本地密码登录已停用，只有显式 `DEV_TEST_LOGIN_ENABLED=true` 的本地测试模式才可用原密码走 `/api/auth/login`（前端不提供密码表单）；旧账号 `minecraft_verified=false`，不能使用 `/models/mine` 或受控下载。旧玩家 / 作者需用 Microsoft 账号登录（同名 UUID 的预授权会自动关联）；此前按 UUID 的授权会在新已验证账号出现时自动关联。不会删除或合并旧账号，避免抢注接管风险。
+5. **密码登录默认停用**：CLI `create-admin` / `reset-password` 仍保留作历史 / 运维兼容，但默认登录页只支持 Microsoft OAuth，密码登录接口与管理员重置密码接口均返回 403；本地测试模式（`DEV_TEST_LOGIN_ENABLED=true`）才可开启测试账号密码登录与重置密码。初始化管理员请配置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`。公开手填 UUID 注册端点已停用（410），没有新的未验证账号入口。OAuth-only 账号的占位哈希不是合法 bcrypt，不能密码登录。
+6. **Client Secret 可选**：纯 PKCE 公开客户端不带 Secret；若 Azure 将你的应用视为机密 Web 客户端，必须填写 Secret 才能令牌交换。密码 / Secret 的加密依赖 `SECRET_KEY`，轮换需重新填写 Secret。
+7. **不保存 refresh token / 下游 token**：每次登录都重新走微软授权；应用会话是自己签发的 7 天 JWT，无服务端吊销列表（每次请求仍校验账号 `active`；轮换 SECRET_KEY 可立即使全部 JWT 失效）。
+8. **PostgreSQL 未实机集成**：迁移与模型使用标准 SQLAlchemy / 标准 SQL，但本次测试仍全部在 SQLite；上线 PostgreSQL 前请在预发复跑迁移与登录。
+9. **阶段二客户端基础与阶段三 Paper/Spigot 服务端插件均已实现；原阶段三客户端广播取消 / 降级**：`client-mod/` 只做 Forge 1.20.1 仅客户端基础（见第 15–18 节）；原阶段三「单人 / 局域网客户端广播 + YSM 网络协议适配」不再作为主线，不再研究、不实现、不发送 YSM 网络数据包 / 频道，禁止臆造 YSM 协议、频道名或 payload（原因见第 20 节）；阶段三 `server-plugin/` 只做正版在线服务器的 API Key lookup / 提示 / 管理员命令（见第 21 节与 `STAGE3_RESEARCH.md`）；仍没有 YSM 协议适配（`ysm-adapter`）、任何自有或 YSM 频道 / payload、客户端广播或联机同步指令；原阶段四 Forge 服务端模组降为远期可选社区扩展。OAuth 仅解决网页登录时的正版身份验证；服务端插件通过 `X-API-Key` 按 UUID lookup，与客户端令牌 / 网页 JWT 分离。
+10. 其余限制：外链自动哈希存在 SSRF 面（可关闭 `REMOTE_HASH_ENABLED`）、外链 URL 的后缀 / 文件头 / 大小 / 哈希校验留待客户端阶段、上传未重新解码图片像素（封面只做文件头魔数 + 扩展名校验）、Web 令牌存 localStorage（生产请加 HTTPS / CSP）。模型 `.ysm` 预检只校验 YSGP 头 / 基础结构，不验证内部加密完整性，也不解密或执行模型。
+11. **存储迁移范围与耗时**：迁移覆盖 DB 中 `source_type=upload` 且未处于 deleted/purged 的模型记录；外链模型不迁移；`covers/` 现已用于封面业务、`tmp/` 仍为预留，未登记在 models 表的孤立旧文件不会被自动搬运或删除。后台迁移在单个管理员 HTTP 请求内同步执行，大文件 / 慢磁盘可能耗时较长，必要时请用独立脚本在维护窗口执行并适当调大反向代理超时。迁移成功后旧副本保留会暂时占用双份空间，确认无误后由运维清理。
+12. **增量生命周期**：7 天缓冲 / 清理窗口当前为常量（`BUFFER_DAYS=7`、`PURGE_DAYS=7`）；后台清理任务默认每 300 秒运行，应用停机期间不会执行，重启或管理员手动 `POST /api/admin/cleanup/run` 补齐；**EdgeOne Serverless 上后台循环只随实例存活、不可靠（默认 300s 超过 maxDuration 120s），7 天队列实际到期推进靠管理员手动触发清理接口，读取时的到期判断只做访问拒绝，详见 27.10**；版本记录永久保留，清理只删旧文件并标记；软删除 / 撤销 / 已清理模型保留墓碑行与审计记录。通知仅站内（无邮件 / 短信 / Webhook）。
+13. **阶段二客户端更新替换规则（已实现并自动化验证）**：先下载到平台管理目录内 `.tmp/*.part` 临时文件 → 校验类型（YSGP 文件头）/ 大小 / SHA-256 → 全部通过才原子替换 → 任一失败删除临时文件并保留旧模型与旧清单 → 本地每个模型只留当前生效版本（改名时删除旧文件名文件）→ 已有模型更新后提示“重启游戏后生效” → 撤销 / 删除只清理平台管理目录中清单记录过的文件，不碰玩家自己放在 YSM 目录里的文件 → 新模型 / 更新 / 清理只给明确聊天栏提示（**不自动执行任何 `/ysm` 指令、不自动重载 YSM、不自动切换模型**；提示里的 `/ysm model reload` 只是给玩家的文字建议）。服务端桥接插件已由阶段三实现（仅查询 / 提示，不含客户端 payload）；仍不存在 `ysm-adapter`、YSM 协议 / 广播代码；公开市场仅平台 Web 市场，不含支付 / 交易。
+
+## 13. 参考资料
+
+- Microsoft identity platform – OAuth 2.0 authorization code flow（PKCE / tenant / scope / confidential vs public）: <https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow>
+- Public and confidential client apps: <https://learn.microsoft.com/en-us/entra/identity-platform/msal-client-applications>
+- Redirect URI (reply URL) best practices and limitations: <https://learn.microsoft.com/en-us/entra/identity-platform/reply-url>
+- Minecraft Wiki – Microsoft authentication（Xbox Live `d=` RpsTicket、XSTS `rp://api.minecraftservices.com/`、XErr、`login_with_xbox`、profile）: <https://minecraft.wiki/w/Microsoft_authentication>
+- Minecraft Help – Java Edition Microsoft account / Minecraft API app review 说明: <https://help.minecraft.net/hc/en-us/articles/16254801392141>
+- Minecraft API access review form: <https://aka.ms/mce-reviewappid>
+- Microsoft Q&A – Minecraft Services 403 “Invalid app registration” 与 AppID 审批经验: <https://learn.microsoft.com/en-us/answers/questions/5984225/minecraft-services-http-403-invalid-app-registrati>
+
+## 14. 阶段一增量修补：强制 Microsoft OAuth、账号资料与 UI 统一（2026-12-29）
+
+### 14.1 强制 Microsoft OAuth 与开发测试登录隔离
+
+- **默认 / 生产（`DEV_TEST_LOGIN_ENABLED=false`，默认值）**：登录页**只显示一个 Microsoft OAuth 登录入口**（首次登录身份选择 + 可点击的 Microsoft 登录按钮），**不渲染**“登录 / 注册账号”切换、`login-form`、用户名 / 密码 / 登录按钮、开发测试按钮与 dev 提示；文案统一为“登录”，没有“登录后台”。`POST /api/auth/login`、`POST /api/auth/dev-login`、`GET /api/auth/dev-login/options` 分别返回 403 `password_login_disabled` / 403 `dev_test_login_disabled` / `{enabled:false, accounts:[]}`；`POST /api/auth/register` 继续 410；管理员重置密码（仅开发用途）也返回 403 `password_login_disabled`。OAuth 未启用时只显示配置提示（绝不回退本地密码表单）；后台保存 `microsoft_oauth_enabled=true` 且 Client ID / Tenant / Redirect URI 完整后，`GET /api/auth/microsoft/status` 返回 `{"enabled":true}`，登录页显示并可使用 Microsoft 按钮。
+- **本地 / 测试（显式 `DEV_TEST_LOGIN_ENABLED=true`）**：登录页**只显示 TestAdmin / TestAuthor / TestUser 三个快捷模拟登录按钮 + 一行“仅本地 / 自动化测试”说明**；不显示 Microsoft 按钮、通用用户名 / 密码表单或登录 / 注册 tab（`POST /api/auth/dev-login` 接受 `admin|author|user` 或 `TestAdmin|TestAuthor|TestUser`，按需幂等种子测试账号）。`POST /api/auth/login` 在 dev 模式仍保留给旧自动化测试与种子账号接口，但前端不提供密码表单。当前本地 `backend/.env` 已设置 `DEV_TEST_LOGIN_ENABLED=true`；生产必须改回 `false`（默认）并删除测试账号，同时 `SEED_TEST_ACCOUNTS=false`。
+- **首次 OAuth 自动建号**：`_provision_oauth_user` 按已验证正版 UUID 查找 / 新建；新账号 `minecraft_uuid`、`minecraft_name`、`display_name`（默认 minecraft_name）、`minecraft_verified_at` 自动写入；重复登录不重复建号，每次同步 `minecraft_name`；用户自定义的 `display_name` 与 `bio` 不被覆盖；不要求、也不提供手填 UUID 或本地密码设置。
+- **初始化管理员**：`.env` 设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=<正版 UUID>`，该 UUID 首次 Microsoft OAuth 登录后自动成为 active `admin`（不新增 CLIENT_ID / Tenant / Redirect 硬编码，OAuth 配置仍在管理员后台）。管理员后续通过 `PATCH /api/admin/users/{id}` 修改角色添加 / 移除管理员；最后管理员删除 / 禁用 / 降级仍 409 `last_admin`。开发测试模式仍可用 TestAdmin（映射 `admin` 测试账号）。
+- **Mojang API 审批未完成前，真实 OAuth 最后一步返回 403 属正常**（`minecraft_app_not_approved`）；本地 / 自动化使用 `httpx.MockTransport` mock OAuth 与开发测试登录，不需要真实微软账号。
+
+### 14.2 账号字段、防冒充与个人资料
+
+- `users` 新增 `display_name`（默认取 `minecraft_name`；老库迁移回填 `COALESCE(NULLIF(minecraft_name,''), username)`，非空）与 `bio`（作者简介，可空）；`password_hash` 等旧字段保留以兼容历史数据，但默认不能用于登录。
+- `display_name`：平台展示昵称，用户可修改；2–32 字符，只允许中英文 / 数字 / 空格 / `_ . - ·`；拒绝控制字符、`管理员 / 官方 / 客服 / 系统 / admin / official / moderator / support` 等保留词 / 敏感冒用词；大小写不敏感唯一（应用校验 + `deleted_at IS NULL` 部分唯一索引）；重复 409 `display_name_taken`，非法 422。管理员修改也走同一校验。
+- `minecraft_uuid` 对未软删除账号唯一（部分唯一索引 `WHERE deleted_at IS NULL`）+ 正版验证；已软删除墓碑不占用 UUID，历史未验证同 UUID 手填账号在新验证账号接管时释放 UUID（不删除、不升级）；`minecraft_name` 仅由每次 OAuth 登录同步（管理员也不能手填修改，`PATCH /api/admin/users/{id}` 仅接受 `display_name` / 角色 / 状态）；个人资料接口 `PATCH /api/profile` 仅自己的 Bearer JWT，`extra=forbid` 拒绝 `minecraft_uuid / minecraft_name / role / user_id` 等字段（422）。
+- `bio`：仅作者 / 管理员可编辑，最多 1000 字符，可空（空串保存为 NULL），显示在公开模型详情；普通玩家 `PATCH bio` 返回 403。
+- **正版验证标识** `verified_badge = "minecraft_name · UUID 后 6 位"`（API 另有 `minecraft_uuid_suffix`、`minecraft_name`）；市场列表 / 详情、模型卡片、管理员用户 / 作者列表、账号管理页始终显示 `正版验证 <badge>`。修改 `display_name` 不会改变 `minecraft_name`、UUID 或该标识，不能仅凭 display_name 冒充正版玩家。
+- 侧边栏三种角色（管理员 / 作者 / 玩家）均有「账号管理」菜单项；顶部用户名 / 头像不绑定点击跳转。个人资料页只读显示 `display_name`、`minecraft_name`、UUID 验证状态、角色；可改 display_name，作者（及管理员）可改 bio；保存后顶部显示名、市场卡片 / 详情、模型作者信息、管理员用户 / 作者列表同步读取最新数据库值。
+- 新接口：`GET /api/profile`、`PATCH /api/profile`；`UserOut` / `AdminUserOut` 增加 `display_name / bio / minecraft_uuid_suffix / verified_badge`；`MarketModelOut` 增加 `author_id / author_display_name / author_verified_badge / author_bio`（保持原 `author_name = display_name` 兼容）；`ModelOut` 增加对应作者字段。新增 `GET /api/models/mine/cards`（「我的授权」卡片用；保留 `/api/models/mine` 原精确字段契约，仅额外返回 `author_id / author_display_name / author_verified_badge`）。公开市场仍不返回 `download_url / local_path / sha256_hash / 作者授权用户`。
+
+### 14.3 本轮 UI 修复
+
+- **公开市场搜索区**：搜索输入框 `type=search` 纳入统一 `.field` 样式；`.market-search-form` 三列网格（输入 / 排序 / 搜索），三者统一高度 46px、圆角 12px、边框 / 背景 / 左右内边距 14px / 字体 14px / 字体颜色 / 占位符颜色，标签同顶、控件底部对齐；`market-search-hint` 独立一行（margin-top 14px，不再使用 `panel-lead` 的负上边距），不会重叠；720px / 520px 断点自动换行、按钮整行、无横向溢出。
+- **登记模型弹窗**：`.field textarea` 统一高度自适应、最小 96px、内边距、行高、背景 / 边框 / 字体 / 占位符 / focus 样式；封面选择改为深色自定义文件按钮（`.file-pick-row .file-pick-btn`）与文件名显示 `.file-pick-name`，初始“未选择文件”，选中后显示文件名并高亮；编辑模型封面同样处理；编辑模型文件的原生 file input 也套深色主题。
+- 浏览器检查地址（本地已启动 / `start-backend.cmd` 后）：<http://127.0.0.1:8000/admin/>；Swagger <http://127.0.0.1:8000/docs>。当前本地 `DEV_TEST_LOGIN_ENABLED=true`，打开登录页应只看到三个开发测试按钮与“仅本地 / 自动化测试”说明，**没有用户名 / 密码输入框**；生产检查设 `DEV_TEST_LOGIN_ENABLED=false` 重启后登录页只显示 Microsoft 登录（未配置 OAuth 时仅显示未启用配置提示）；配置完整 OAuth 后应显示 Microsoft 登录按钮与首次登录身份选择。
+- 手工验收步骤：① 开发模式点 **TestAuthor** → 侧边栏「账号管理」→ 改 display_name / bio 保存 → 顶部与市场卡片 / 详情显示新昵称，但正版验证标识仍为 `正版验证 TestAuthor · 222222`；② 公开市场搜索区在桌面 / 390px 窄屏检查三控件对齐与提示行；③ 作者「我的模型」→ 登记模型弹窗检查文本框样式、封面按钮选文件显示文件名；④ 作者登出 → 点 **TestAdmin** → 用户 / 作者列表可见 display_name、minecraft_name、正版验证标识与原有禁用 / 删除二次确认；⑤ 关闭 `DEV_TEST_LOGIN_ENABLED` 重启后登录页只显示 Microsoft 登录（未配置 OAuth 时只显示配置提示，不出现任何本地密码输入框）；⑥ 模型管理 / 公开市场 / 模型详情 / 我的授权卡片上的作者名可点击 → 打开 `/authors/{id}` 公开作者资料页，检查 display_name、正版验证标识、bio、公开模型卡片（私有模型不出现）与点击模型进入详情。
+
+### 14.4 首次管理员 / OAuth 初始化（重要）
+
+- 系统默认没有硬编码 OAuth 配置，生产默认登录页仅 Microsoft OAuth 且未配置时无法登录。**在可信的本地维护窗口**将 `backend/.env` 的 `DEV_TEST_LOGIN_ENABLED=true`（或使用种子脚本 / 直连数据库预配置）→ 用 TestAdmin 登录后台 →「系统设置 → Microsoft OAuth」填写并启用真实配置 → 设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=<你的正版 UUID>` → 重启服务 → 用 Microsoft 账号完成 OAuth（首次自动建号并成为管理员）→ **立即把 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`，删除测试账号**。不要把开发测试登录遗留在生产。
+- 本地当前 `.env` 的 `DEV_TEST_LOGIN_ENABLED=true` 仅用于开发验收；若用于真实上线必须关闭。
+
+
+### 14.5 作者名链接与公开作者资料页（2026-12-29 后续补丁）
+
+- 新增公开接口 `GET /api/authors/{id}`（无需登录）返回 `{id, display_name, minecraft_name, verified_badge, minecraft_verified, bio, models}`，其中 `models` 为 `MarketModelOut[]`，只包含 `author_id=id AND is_public=true AND status=active` 的模型；响应不含 `minecraft_uuid`（完整）、`username`、`email`、`password_hash`、`download_url`、`local_path`、`sha256_hash`、授权用户或私有模型。作者被禁用 / 软删除 / 待审批 / 非作者统一 404，不泄露账号状态。
+- 新增静态 SPA 路由 `GET /authors/{id}`（同一 `index.html`，前端按 pathname 渲染公开作者页）；匿名或已登录均可用。页面包含 display_name、`正版验证 <minecraft_name · UUID 后 6 位>`、bio（空时显示“作者暂未填写简介”）、公开模型卡片（封面 / 模型名 / 版本 / 大小 / 更新时间 / 简介）与空状态；点击卡片进入公开模型详情（显示作者链接 / bio / 模型字段，不包含下载地址或 SHA-256），可返回作者资料页。不展示完整 UUID 或敏感字段。
+- 作者名可点击：模型管理卡片 `.badge.author-link`、公开市场卡片 / 市场详情 / 公开作者页模型详情、我的授权卡片、管理员作者列表（仅 active）中的作者名改为 `<a class="author-link" href="/authors/{author_id}">`，hover / focus 有高亮与下划线反馈；点击通过整页路由进入公开作者资料页。`MarketModelOut` 增加 `author_id`；「我的授权」改用新 `GET /api/models/mine/cards` 获取 `author_id / author_display_name / author_verified_badge`（旧 `/api/models/mine` 字段契约完全不变）。
+- 作者修改 display_name / bio 后，公开作者页、市场卡片 / 详情、模型管理作者字段和授权卡片同步读取数据库最新值；正版验证标识始终由 minecraft_name + UUID 后 6 位生成，不随 display_name 变化。
+- 自动化：`tests/test_public_author_page.py` 3 项（公开资料只返回公开模型与安全身份、display_name / bio 同步；空状态 / 禁用 / 待审批 / 作者软删除 / 非作者 404；`/mine` 精确契约不变 + `/mine/cards` 作者链接字段）；`test_identity_profile_oauth.py` 增加 Microsoft OAuth 配置读取 / 启用后登录入口可用 / 登录页清理契约。全量 **105 passed, 39 warnings in 约 42.1s**。
+- 本轮浏览器回归（headless Chrome + CDP，临时数据已清理）：**20/20 通过**，零 JS 运行时 / console / Log error。覆盖：OAuth 启用生产登录只显示 Microsoft 按钮 + 身份选择；OAuth 未启用生产只显示配置提示（无本地密码兜底 / 无 tab / 无测试按钮）；dev 登录只显示 TestAdmin / TestAuthor / TestUser 快捷按钮 + 仅本地测试说明；模型管理卡片、公开市场卡片、市场详情、我的授权卡片的作者链接；匿名 `/authors/{id}` 公开资料页 / 公开模型卡片 / 作者 bio / 空状态与隐私；点击作者链接跳转 `/authors/{id}`、点击模型卡片进入详情并返回作者页。
+- 浏览器检查地址：<http://127.0.0.1:8000/admin/>（本地 dev 登录页见 Test* 快捷按钮）；作者资料页例如 `/authors/{作者ID}`（从任意作者名链接进入）。测试步骤：开发模式登录 TestAuthor → 我的模型 / 公开市场卡片查看作者链接 → 点击作者名 → `/authors/{id}` 页面检查公开资料 / 公开模型 / 点击模型详情；对含私有模型的作者确认私有模型不显示，页面源码不含完整 UUID。
+
+
+### 14.6 手动 UUID 授权 / 作者玩家能力 / 领取状态 / 正版头像（2026-12-29 第五轮增量）
+
+- **手动 UUID 授权**：作者授权管理入口改名为“手动填写 Minecraft UUID 授权”，按钮“手动授权”。`POST /api/models/{id}/authorizations` 仍是 `{minecraft_uuid}`，`AuthorizationCreate` 校验标准 UUID 并兼容 32 位无连字符 / 大写输入自动规范化；不要求 UUID 存在平台账号。`Authorization` 新增 `source`（`manual_uuid` / `self_claim`；旧行迁移默认 `manual_uuid`）与 `is_linked_user` 计算属性；`AuthorizationOut` 返回它们（`is_linked_user` 仅表示 `user_id` 是否非空，不强制注册）。授权列表显示 UUID、来源（手动 UUID 授权 / 自助领取）、已绑定平台账号：是 / 否；保留原 7 天缓冲 / 立即撤销与 `confirmDestructive` 二次确认。`GET /api/users/lookup/{uuid}` 只按 `player_uuid` 查询有效授权，未注册 UUID 也可查到。重复有效授权返回 409，不新增记录；撤销后重新授予复用同一行并更新 source。没有新增任何购买 / 订单 / 支付 / 价格功能或接口。
+- **作者完整玩家功能**：`navItems()` 支持分组；作者侧栏两段：**玩家中心**（模型市场 / 我的授权 / 消息通知）与 **作者工作台**（我的模型 / 账号管理）；`buildNav()` 按 `group` 渲染多个 `.nav-label`。后端 `CurrentUser` 的 `/api/models/mine`、`/api/models/mine/cards` 和 `/api/market/models/{id}/claim` 对已验证作者同样开放（作者可自助领取），普通玩家访问作者接口仍 403；`/api/models`（作者接口）仍由 `ManagerUser` 限定 `author/admin`。
+- **公开市场领取状态**：`MarketModelOut.is_authorized` 由 `OptionalUser` 的已验证 `minecraft_uuid` + 有效授权（active 或未到期 pending_revoke）计算，列表 / 详情都返回；未登录 / 未验证 / 其他 UUID 为 false。市场列表与详情改为携带 Bearer（匿名仍可调用）并设置 `Cache-Control: no-store` 防止跨用户缓存。前端市场卡片显示“已领取”徽标、详情已授权按钮 disabled 且文案“已领取”，未授权仍“自助领取授权”。后端重复领取返回 200 `{already_authorized:true}`（明确已授权提示），不重复插入；pending_revoke 有效期间仍返回已授权且不重置撤销计划。`ClaimResultOut.authorization` 也包含 source / is_linked_user。
+- **正版头像代理**：新增 `app/services/avatars.py` 与 `GET /api/avatars/{user_id}`（`app/routers/avatars.py`）。配置：`AVATAR_PRIMARY_URL_TEMPLATE` 默认 `https://minotar.net/helm/{uuid}/64.png`，`AVATAR_FALLBACK_URL_TEMPLATE` 默认 `https://crafatar.com/avatars/{uuid}?size=64&overlay`，`AVATAR_CACHE_TTL_SECONDS=21600`、`AVATAR_FAILURE_TTL_SECONDS=60`、`AVATAR_TIMEOUT_SECONDS=2.5`；只使用已验证 `minecraft_uuid`，不请求微软头像。后端按 user_id 代理拉取（主失败切回退，均失败 404、失败短缓存，成功缓存 bytes），响应不给完整 UUID；`User.avatar_url` = `/api/avatars/{id}`（仅未删除且已验证 UUID）。`UserOut / AdminUserOut / PublicAuthorOut` 返回 `avatar_url`，`MarketModelOut / ModelOut` 返回 `author_avatar_url`。前端 `avatarInnerHtml()` / `avatarHtml()` 用 `<img data-avatar-img>`，`document` capture `error` 监听移除失败 img 并显示 `.avatar-letter`；顶部账号区 / 个人资料 / 公开作者页 / 管理用户 / 作者列表与待审批作者头像均使用，失败回退字母占位无 JS 错误。
+- **测试 / 验证**：新增 `backend/tests/test_manual_uuid_author_avatar.py` 5 项（未注册 UUID 手动授权 + lookup + 规范化 + 非法 / 重复拒绝 + 已注册绑定 + 立即 / 缓冲撤销 / 重新授予 + 无商业化接口；作者可 mine / claim / 普通玩家 403；`is_authorized` 匿名/未授权/已授权/pending_revoke/手动授权 + 重复 claim 不新增 + no-store；头像默认 / 自定义模板 URL；头像主失败回退成功 + 缓存 + 双失败 404 + 未验证不请求 + API avatar 字段）。`test_platform_meta.py` 新增前端契约。全量 **111 passed, 39 warnings in 约 43.0s**；`node --check app/static/app.js` 通过。
+- **浏览器验收**（本地启动后）：<http://127.0.0.1:8000/admin/>；本地 `.env` `DEV_TEST_LOGIN_ENABLED=true`，点 TestAuthor 登录 → 侧栏应见 玩家中心 / 作者工作台 两组；打开任意模型「授权管理」→ 手动填写未注册 UUID → 应显示“来源：手动 UUID 授权 / 已绑定平台账号：否”；到模型市场打开模型详情 → 未领取按钮“自助领取授权” → 点击后变置灰“已领取”；作者可点玩家中心「我的授权」看到该模型；顶部、个人资料、公开作者资料页、管理员用户 / 作者列表显示正版头像（第三方服务不可达时自动显示字母占位，不报 JS 错误）。手动 UUID 授权不需要玩家先注册，仍无购买 / 订单 / 支付入口。
+
+### 14.7 阶段一最终交接（2026-12-29，阶段二开始前阅读）
+
+- **当前状态**：阶段一全部完成并推送到 GitHub `main`；仓库 <https://github.com/Inaba-Am/ysm-model-platform.git>，最新提交以 `git log -1 --oneline` 为准。全量自动化测试 **111 passed**（39 warnings），`node --check backend/app/static/app.js` 通过；无独立前端构建流水线。
+- **启动**：根目录双击 `start-backend.cmd`，或 `cd backend` 后运行 `.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000`；Web 后台 <http://127.0.0.1:8000/admin/>，Swagger <http://127.0.0.1:8000/docs>，健康检查 <http://127.0.0.1:8000/api/health>。完整依赖安装与配置见第 3 节。
+- **开发测试登录**：`backend/.env` 或环境变量设 `DEV_TEST_LOGIN_ENABLED=true` 并重启后端 → 登录页只显示 **TestAdmin / TestAuthor / TestUser** 三个快捷按钮（`admin` / `test_author` / `test_player`，固定测试密码与测试 UUID 见第 3 节表格；仅本地测试用途）；设回 `DEV_TEST_LOGIN_ENABLED=false` 并重启 → 登录页只显示 Microsoft OAuth 入口（OAuth 未配置时仅显示未启用配置提示）。生产必须关闭 `DEV_TEST_LOGIN_ENABLED` 与 `SEED_TEST_ACCOUNTS`，并删除测试账号。
+- **生产认证 / 外部等待项**：生产强制 Microsoft OAuth，不提供本地密码登录 / 注册表单；管理员可用 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 首次 OAuth 登录初始化。Minecraft API 访问审批（<https://aka.ms/mce-reviewappid>）尚未完成；在审批通过前，真实 OAuth 最后一步（`login_with_xbox` → `minecraft_app_not_approved`）返回 403 属正常，MockTransport / 开发测试登录可完整回归其余流程。
+- **仓库排除项**：`.gitignore` 排除 `.env` / `.env.*`（仅保留 `.env.example` 占位）、`*.db*` / `*.sqlite*`、`backend/data/`、`storage/`、`uploads/`、`*.ysm`、`*.log`、`*.pem` / `*.key` / `*.p12` / `*.pfx`、`secrets/`、`backend/.venv/` / `.venv/` / `venv/`、`node_modules/`、`dist/` / `build/`、`backend/.test_runs/`、`__pycache__/`、`.pytest_cache/` 等。本机 `backend/.env`、本地数据库、上传文件与测试运行产物均未跟踪；仓库无真实 Microsoft Client Secret / JWT SECRET_KEY / API Key / 密码 / GitHub Token。
+- **阶段二（新开会话，仅做 Forge 1.20.1 客户端基础）**：只实现登录、进服同步 + 冷却、下载校验、玩家独立目录、临时下载成功再替换、本地只留当前生效版、完成提示。**先不做广播；暂不碰 YSM 协议**；不创建 server-plugin / ysm-adapter，不开始阶段三 / 四。进入阶段二前先确认客户端平台地址可配置（不要写死 `localhost` / `127.0.0.1`），并先定义旧模型更新替换规则（临时文件下载 → 类型 / 大小 / SHA-256 校验 → 成功再替换 → 失败保留旧模型 → 本地只留当前生效版）。
+
+## 15. 阶段二：Forge 1.20.1 客户端基础（2026-12-29 初版记录）
+
+> **本节保留初版（0.1.0，复用网页 JWT 临时方案）的实现与测试记录；该令牌方案已被第 16 节修订取代。**
+> 当前生效实现（0.2.0，独立客户端令牌 + 可移植构建）以第 16 节、`client-mod/README.md`、`client-mod/MANUAL_ACCEPTANCE.md` 为准；
+> 第 15.3 / 15.4 的同步、目录探测、下载校验替换规则与配置项在修订后保持不变。
+
+### 15.1 范围与边界
+
+- 新增 `client-mod/`：Minecraft 1.20.1 + Forge 47.3.0 的**仅客户端**模组，modId `ysm_platform_client`，Java 17，ForgeGradle 6.0.54 + Gradle 8.8，产物 `client-mod/build/libs/ysm-client-0.1.0.jar`（reobf 后）。`IExtensionPoint.DisplayTest.IGNORESERVERONLY`，服务器无需安装。
+- **只做**：登录 / 令牌、进入世界按已验证 UUID 冷却同步、`GET /api/models/mine`、YSM 模型目录动态探测、逐玩家隔离目录、下载进度、临时下载 → 类型 / 大小 / SHA-256 校验 → 成功再原子替换、失败保留旧模型、本地只留当前生效版本、更新提示重启生效、撤销 / 删除只清平台管理目录、明确完成提示（只提示、不自动执行任何 YSM 指令、不自动重载、不自动切换）。
+- **不做**：广播、YSM 频道 / payload / 协议调用、引用 YSM / GeckoLib 类、`server-plugin`、`ysm-adapter`、自动切换模型、任何后端 API / 数据库变更。模组不读写 YSM 配置。
+- 初版曾复用阶段一既有接口（`/api/auth/me`、`/api/auth/dev-login`、`/api/models/mine`、`/api/models/{id}/download`）并复制网页 JWT；**修订后已改为独立客户端令牌 + `/api/client/*` 专用接口**（见第 16 节），客户端源码中已无 `/api/auth/*` 依赖与 `dev-login` 命令。
+
+### 15.2 登录 / 令牌（初版，已由第 16 节取代）
+
+初版曾让网页「账号管理」复制当前登录 JWT 作为客户端 Bearer 令牌，并支持 `/ysmplatform dev-login`。该方案已被废止：
+网页登录 JWT 只用于网页会话；游戏内改为使用网页「账号管理 → 客户端令牌」生成的独立 `ysm_client_...` 令牌，并同时携带当前游戏玩家正版 UUID。
+完整设计与流程见第 16 节与 `client-mod/README.md`。
+
+### 15.3 同步与目录
+
+- `ClientPlayerNetworkEvent.LoggingIn` 触发自动同步：按令牌账号的**已验证 Minecraft UUID** 分别记录冷却时间（`syncCooldownSeconds` 默认 300 秒，持久化在 `players/<uuid>.json`，重进游戏仍生效）；手动 `/ysmplatform sync` 不受冷却限制。网络 / 磁盘 I/O 在独立守护线程，同一时刻只允许一个同步；结果与进度切回客户端主线程显示。
+- YSM 目录运行时探测（`YsmDirectoryLocator`）：配置 `ysmModelDirectoryOverride`（必须已存在）优先；否则按 `ModList` 判定——加载 `ysm`（YSM 3.x 快照）→ `<gameDir>/ysm/model`，加载 `yes_steve_model`（YSM 2.x）→ `<gameDir>/config/yes_steve_model/custom`；无法判定时按目录存在性（`ysm/model` 优先于 `config/yes_steve_model`）；都没有则提示未探测到，不创建随机目录。依据：YSM 官方 Wiki 与官方仓库 `dev/1.20` 快照说明（见 `client-mod/README.md` 顶部链接）。
+- 平台管理目录固定为 `<探测到的 YSM 模型目录>/ysm-platform/<已验证 UUID>/`。YSM 2.2.1+ 会递归扫描 `custom/` 下最多 16 层子目录，YSM 3.x 快照扫描 `ysm/model`，因此无需调用 YSM 协议即可让 YSM 列表出现平台下载的 `.ysm`，由玩家自行切换。
+
+### 15.4 下载 → 校验 → 替换（核心状态机，`ModelSynchronizer`，与 Minecraft 解耦可单测）
+
+1. 元数据预检：`id>0`、`source_type∈{upload,url}`、SHA-256 为 64 位十六进制、`file_size>0` 且 ≤ `maxDownloadBytes`（默认 256 MiB）；不满足直接失败、不下载、不删除旧模型。
+2. 与本地清单对比：`sha256_hash` + `file_size` 相同、文件存在且大小一致 → unchanged（不重复下载）；仅模型改名 → 本地原子重命名，不重新下载。
+3. 新增 / 更新：受控接口流式下载到 `.tmp/<id>-<时间>-<随机>.part`（非 `.ysm` 扩展名，YSM 扫描不会加载半成品）；超声明大小或上限立即中止。网络 / HTTP 失败 → 删除临时文件，旧模型与旧清单原样保留。
+4. 校验顺序：非空 → ≤ 上限 → 大小 == `file_size` → SHA-256 == `sha256_hash` → `YsmFileValidator` 的 YSGP 头预检（与后端 `is_valid_ysm_file` 同规则：v1/v2 魔数 + 大端版本 1/2 且 ≥24 字节；v3 BOM + `YSGP` 文本头含 `<format>N`(N>0) 与 `<crypto>3`、NUL 后小端版本 3、至少 64 字节尾部）。任一失败 → 删临时文件、保留旧模型 / 旧清单并标记“旧版本已保留”。只做结构预检，不解密 / 不执行。
+5. 全部通过后才替换：先把旧目标移到 `.tmp/` 备份 → `ATOMIC_MOVE`（不支持时退回普通 move + REPLACE_EXISTING）落位新文件 → 失败则恢复备份 → 成功后删除备份；模型改名时删除旧文件名文件（删不掉记入 `staleFiles` 下次同步重试）。
+6. 最终文件名 `<modelId>-<清理后的模型名>.ysm`（清理控制字符 / 路径分隔符 / 非法符号，空名回退 `model`，≤64 字符）；清单文件名解析用 `resolveInside` 拒绝 `..` / 绝对路径 / 盘符。
+7. 状态每次变更后原子写回 `players/<uuid>.json`；每个模型只保留当前生效版本文件。
+8. `/api/client/models/mine` 中不再出现的模型（授权撤销 / 到期、模型删除 / 不可访问）：只删除清单记录过的平台管理文件并移出清单；删除失败保留下次重试。**清单之外的文件（包括玩家自己放在 YSM 目录里的任何文件）一律不碰。** 令牌本身失效 / 401 / 403 时直接中止同步、不进入清理流程，本地旧模型保持不变。
+
+### 15.5 玩家可见提示
+
+- 新模型：`模型「<模型名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换`（绿色；多个模型同批各一条；不自动重载 / 不自动切换）。
+- 更新：`模型「<模型名>」已更新，请重载/重启游戏后生效`（金色；多个模型同批各一条）。
+- 撤销 / 删除清理：`模型「<模型名>」授权已撤销/已清理，重载后生效`（灰色；多个模型同批各一条）。
+- 失败：`模型 <名> 同步失败：<原因>`（红色；旧版本保留时追加“（旧版本已保留）”）。
+- 下载中动作栏显示百分比与 MiB 进度（节流约 150–200ms）；手动同步无变化时提示“同步完成：已是最新（N 个授权模型）”，自动同步无变化保持静默。
+
+### 15.6 配置项（`config/ysm_platform_client-client.toml`）
+
+| 键 | 默认 | 说明 |
+| --- | --- | --- |
+| `platformBaseUrl` | `""` | 必填；只接受 http/https 绝对地址（生产建议 HTTPS），可带路径前缀，不允许 query / fragment / userinfo；修改后旧会话失效需重登 |
+| `syncCooldownSeconds` | `300` | 进入世界自动同步冷却（秒，按 UUID 分别计时）；0 = 每次进入世界都同步；手动同步不受限 |
+| `requestTimeoutSeconds` | `30` | 连接 / 响应头超时秒数（5–300） |
+| `maxDownloadBytes` | `268435456` | 单模型下载大小硬上限（1 KiB–2 GiB） |
+| `ysmModelDirectoryOverride` | `""` | 空 = 自动探测；否则必须是已存在的 YSM 模型根目录（相对路径相对 gameDir）；不静默回退 |
+
+### 15.7 自动化与验收（本轮实际结果）
+
+- `mc_gradle build`（`client-mod`）：**BUILD SUCCESSFUL**；产物 `client-mod/build/libs/ysm-client-0.1.0.jar`（reobf 后）；jar 内 `META-INF/mods.toml` 已展开为 `modId="ysm_platform_client"` / `version="0.1.0"` / `loaderVersion="[47,)"` / forge + minecraft 依赖区间正确；manifest 含 `Implementation-Version: 0.1.0`。
+- 客户端 JUnit（`gradlew test`）：**41 passed** + 1 个默认可跳过的真实后端端到端用例（`RealBackendIntegrationTest`）。覆盖：YSGP v1/v2/v3 头校验与伪装 / 截断 / 错误版本拒绝（6 项）、平台地址 / 同源 / UUID（5 项）、YSM 两种目录布局 / 覆盖目录 / 启发式（6 项）、`ModelSynchronizer` 安装 / 幂等 / 更新只留当前版本 / 仅改名不重下 / SHA-256 不符保留旧模型 / 大小不符 / 伪装类型 / 下载异常 / 撤销清理不碰玩家文件 / 元数据非法不下载 / 本地文件丢失重下 / stale 重试 / 进度与重复 ID（12 项）、会话与平台地址绑定 / 逐 UUID 状态 / 文件名清理与防越界 / 备份替换（4 项）、`PlatformApiClient` 真实 HTTP 桩（8 项：登录校验、dev-login、`/mine` 契约、401 文案、Bearer 下载、跨源重定向丢弃令牌、403/401 错误体映射、不可达平台）。
+- 真实后端端到端（临时 SQLite + 临时存储目录启动真实 Uvicorn，`DEV_TEST_LOGIN_ENABLED=true`，端口 8765）：**1 passed**。执行 dev-login(author/user) → 作者 multipart 上传私有 `.ysm` → 按 TestPlayer UUID 授权 → 客户端 `me` / `mine` → 下载安装并校验 → 第二次同步 unchanged 不重复下载 → 作者重新上传更新 → 客户端替换且旧版本不保留 → 作者立即撤销授权（带 `confirmation`：`confirm` + `acknowledge_immediate`）→ 客户端只清理平台管理目录中该模型，玩家自己放在 `custom/` 的 `.ysm` 仍在。跑完已删除临时数据库 / 存储并关闭临时进程。
+- 后端全量回归：**113 passed**（原 111 项全部保持通过；新增 `tests/test_phase2_client_contract.py` 2 项：Web 控制台复制令牌入口且无新增后端端点；`client-mod` 无写死本机地址 / 无网络频道或 YSM 协议 API / 覆盖必需行为关键字 / 构建元数据钉选）；`node --check backend/app/static/app.js` 通过。
+- **未执行**：本机未用带图形界面的真实 Minecraft 客户端 + YSM 做手动冒烟（无正版会话 / OpenGL 无头环境限制）；游戏内命令交互、动作栏进度与 YSM 列表加载显示需在装有 YSM 的客户端手工确认。核心逻辑、HTTP 契约、真实后端全链路与 jar 元数据均已自动化验证。
+
+### 15.8 已知限制（阶段二）
+
+- 目录自动探测面向 YSM 2.2.1+ 与 3.x 快照；≤2.2.0 的 YSM 不识别子目录，平台隔离目录中的模型不会出现在其界面（可升级 YSM）。
+- 冷却与隔离目录以**当前游戏玩家（启动器账号）UUID** 为准；令牌必须与当前游戏 UUID 匹配，否则 403“该令牌属于其他正版账号”。客户端令牌无自动过期，可随时在网页单独撤销 / 重新生成；`/ysmplatform logout` 只删本地令牌文件，不吊销服务端令牌。
+- 单线程顺序下载、无断点续传；失败后按冷却在下次进入世界重试或手动 `/ysmplatform sync`。令牌明文保存在本机 `ysm-platform/sessions/<uuid>.json`（模组访问平台必需），平台数据库只存哈希；共享电脑请及时在网页撤销令牌。
+- 外链模型经平台受控下载 307 后直接读取外链内容，客户端始终执行大小 / SHA-256 / YSGP 头校验，不通过不落位；仍不代理内容、不验证模型加密完整性、不解密 / 不执行 / 不反序列化模型。
+
+## 16. 阶段二修订：独立客户端令牌 + 可移植构建（2026-12-29，当前生效）
+
+> 完整安装 / 配置 / 命令 / 替换规则 / 安全说明见 `client-mod/README.md`；非开发者游戏内手动验收步骤与自动化覆盖对照见 `client-mod/MANUAL_ACCEPTANCE.md`。
+
+### 16.1 独立客户端令牌（替代“复制网页登录 JWT”）
+
+- **数据表 `client_tokens`**（ORM `ClientToken`，`init_database()` 幂等建表，不动旧表）：`id, user_id(FK users CASCADE), minecraft_uuid(绑定生成时的已验证正版 UUID), label(默认“客户端令牌”, ≤64), token_hash(唯一，仅 SHA-256), prefix(展示用 ysm_client_ + 8 位), status(active/revoked), created_at, last_used_at, revoked_at, revoked_by_id`。**不存明文**；明文只在生成 / 重新生成响应出现一次；不写日志、列表 / 撤销 / 重新生成响应均不含明文或哈希。
+- **仅已验证账号可生成**：`POST /api/auth/client-tokens` 要求当前用户 `minecraft_verified=true` 且有规范化 `minecraft_uuid`（否则 403 `minecraft_not_verified`），令牌绑定该 UUID；标签可空默认“客户端令牌”，≤64 字符、拒绝控制字符；多余字段 422。
+- **网页管理接口（只接受网页登录 JWT，`CurrentUser`；只能管理自己的令牌，他人令牌按 404 不泄露存在）**：
+  - `GET /api/auth/client-tokens` → 自己的令牌列表（元数据：id,label,prefix,minecraft_uuid,status,is_active,created_at,last_used_at,revoked_at），按 id 倒序；
+  - `POST /api/auth/client-tokens` `{label?}` → 201 `ClientTokenCreatedOut`（元数据 + `token` 明文一次）；
+  - `DELETE /api/auth/client-tokens/{id}` → 200 撤销（`status=revoked`、`revoked_at`、`revoked_by_id`），立即失效；重复撤销 / 撤销后重新生成 → 409 `client_token_revoked`；
+  - `POST /api/auth/client-tokens/{id}/regenerate` → 201：旧令牌立即撤销，新令牌沿用标签并绑定当前已验证 UUID，返回新明文一次；已撤销 → 409。
+- **客户端鉴权依赖 `deps.get_client_token_context`（只用于 `/api/client/*`）**：`Authorization: Bearer ysm_client_...` + **`X-Minecraft-UUID`** 请求头。顺序校验：Bearer 与 `ysm_client_` 前缀（网页 JWT / 空值 / 未知格式一律 401 `client_token_invalid`，不回显令牌）→ UUID 头存在且合法（否则 401 `minecraft_uuid_required` / `minecraft_uuid_invalid`）→ 令牌哈希查库且 `status=active`、未撤销（否则 401 `client_token_invalid`）→ 账号存在、未删除、active（删除 401、禁用 403 `client_account_disabled`、其他非 active 403 `client_account_inactive`）→ 账号已验证且账号当前 UUID == 令牌绑定 UUID（否则 401）→ 请求头 UUID == 令牌绑定 UUID（否则 **403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”**）→ 更新 `last_used_at` 并提交。失败不更新 `last_used_at`。
+- **客户端专用接口 `/api/client/*`（`routers/client.py`；只认独立客户端令牌，网页 JWT 一律 401；客户端令牌调任何网页接口也一律 401，两套凭证严格区分）**：
+  - `GET /api/client/me` → `{user: UserOut, token: {id,label,prefix,minecraft_uuid,status,created_at,last_used_at}}`，`Cache-Control: no-store`；
+  - `GET /api/client/models/mine` → `ClientModelOut[]`：`id,name,version,source_type,file_size,sha256_hash,download_url(恒为受控地址 <base>/api/client/models/{id}/download),updated_at`，按 id 升序，`Cache-Control: no-store`；**只返回令牌绑定 UUID 的有效授权**（active 或未到期 pending_revoke，且模型 active/taken_down 或未到期 pending_delete）——私有未授权、公开未领取、他人授权、已撤销授权一律不返回；外链真实 URL、local_path 等不出现在列表；
+  - `GET /api/client/models/{id}/download` → 再次校验该令牌 UUID 对目标模型有效授权（管理员 / 作者身份不绕过授权；仅凭模型 ID 不能下载）；deleted/purged 404；未授权 403 且不泄露外链；上传模型 200 `application/octet-stream` 附件；外链模型鉴权通过后 307 到外链；`Cache-Control: no-store`。
+- **Web 控制台「账号管理 → 客户端令牌」区域**（纯前端 `app.js` + `styles.css`；旧的“复制客户端令牌”（复制网页 JWT）按钮已移除）：令牌名称输入 + **生成客户端令牌** → 新令牌一次性显示框（明文 `ysm_client_...`、归属“正版名 · UUID 后 6 位”、仅显示这一次、复制令牌按钮、使用指引）；下方列表：名称 / 标签、前缀、归属、创建时间、最后使用时间（或“从未使用”）、状态（有效 / 已撤销）、操作（重新生成 / 撤销，撤销与重新生成有确认提示）；明文只保存在内存 `state.newClientToken`，离开账号管理页即清除；不提供任何复制 `state.token`（网页 JWT）的入口。
+- **客户端（`client-mod` 0.2.0）**：`/ysmplatform set-url <url>`（校验并写入 Forge CLIENT 配置 `platformBaseUrl`，也支持别名 `/model-platform`）；`/ysmplatform login [客户端令牌]`（无参数读剪贴板；本地先校验 `ysm_client_` 前缀，网页 JWT / 空值直接拒绝“这不是客户端令牌”）→ 读取当前游戏玩家正版 UUID（`Minecraft.getUser().getProfileId()`）→ `GET /api/client/me` + Bearer 令牌 + `X-Minecraft-UUID` → 匹配：按当前游戏 UUID 保存会话到 `<gameDir>/ysm-platform/sessions/<uuid>.json` 并立即同步一次；不匹配：提示“该令牌属于其他正版账号，未保存令牌”，不写入；其他失败不保存、不覆盖已有有效令牌。旧版 `session.json` 与 `dev-login` 命令已移除，发现旧 `session.json` 即删除。`/ysmplatform sync`、`/ysmplatform status`、`/ysmplatform browser`、`/ysmplatform logout`、`/ysmplatform help` 保留；状态最多显示令牌标签 + 前缀 + 令牌 ID，任何提示不回显完整令牌。`PlatformApiClient` 改为 `clientMe / clientMine / clientDownload`（移除 `loginWithToken / devLogin / me / mine / openDownload`）；下载跨源重定向时同时丢弃 `Authorization` 与 `X-Minecraft-UUID`；401 `client_token_invalid` 映射为“客户端令牌无效或已被撤销，请在网页「账号管理 → 客户端令牌」重新生成并重新执行 /ysmplatform login 绑定”，403 `client_token_uuid_mismatch` 映射为“该令牌属于其他正版账号”。
+- **同步失败语义**：`runSync` 先 `clientMe` / `clientMine`，任一认证失败（401/403、令牌撤销、UUID 不匹配）或网络失败直接提示并返回，**不进入 `ModelSynchronizer`** → 本地旧模型、清单、玩家自有文件完全不动；只有成功拿到当前 UUID 的授权列表后，才按既有规则下载 → 校验 → 替换 / 清理平台管理目录（`/api/client/models/mine` 中消失的已安装模型才会被清理）。
+
+### 16.2 可移植构建（JDK 17，不写死本机路径）
+
+- 项目 `client-mod/gradle.properties` **不含 `org.gradle.java.home` 等本机 JDK 绝对路径**（只保留注释说明与 `org.gradle.jvmargs=-Xmx3G`、`org.gradle.daemon=false`）；仓库内不包含任何本机 JDK 目录的绝对路径。
+- 要求：Gradle 8.8 需运行在 JDK 17–21 上；ForgeGradle 6.0.54 + Forge 1.20.1-47.3.0；foojay 0.7.0 自动装编译工具链 17。
+- 本机做法：仓库外的用户级 `~/.gradle/gradle.properties` 写 `org.gradle.java.home=<本机 JDK 17 目录>`（不入库）；或终端设置 `JAVA_HOME=<JDK 17 目录>`。`client-mod/README.md` §1 写明两种方式与命令。
+- 验证：临时移开用户级配置、只设环境变量 `JAVA_HOME` 指向本机 JDK 17 执行 `gradlew.bat clean build --no-daemon` → **BUILD SUCCESSFUL**（10 tasks executed，测试通过）；恢复用户级配置后 `mc_gradle build` 同样成功。
+
+### 16.3 修订后自动化与验收结果
+
+- **后端全量回归：121 passed**（`backend/`：`.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`）：阶段一原 111 项全部通过 + 新增 `tests/test_client_tokens.py` 8 项 + 更新后的 `tests/test_phase2_client_contract.py` 2 项。`test_client_tokens.py` 覆盖：生成只显示一次明文 / 数据库仅存 SHA-256 哈希 / 无明文列 / 日志与列表不回传；默认标签与标签校验；未验证账号 403；客户端令牌 + `X-Minecraft-UUID` 校验 / UUID 不匹配 403 精确文案 / 缺或非法 UUID 头 401 / 无令牌 / 未知令牌 / 网页 JWT 冒充 401 / 撤销后 401 且不更新 `last_used_at`；网页接口拒绝客户端令牌（`/api/auth/me`、`/api/models/mine`、`/api/models/mine/cards`、`/api/auth/client-tokens`、`/api/profile`）；只能操作自己的令牌（他人撤销 / 重新生成 404 且令牌仍有效）；撤销 / 重复撤销 409 / 重新生成旧令牌立即失效、新令牌可用并沿用标签与绑定 UUID；模型列表只含当前 UUID 有效授权（私有已授权 / 公开已领取 / 外链已授权在列；私有未授权 / 公开未领取 / 他人授权 / 已撤销授权不在列）、字段契约、受控 `download_url`、外链真实 URL 与 `local_path` 不泄露、`Cache-Control: no-store`；下载：已授权上传 200 字节、已授权外链 307、未授权 403 无泄露、不存在 404、UUID 不匹配 403、网页 JWT 在 `/api/client/*` 401、客户端令牌在网页下载接口 401、管理员令牌不绕过授权、立即撤销后 403、7 天缓冲期内仍可用且到期后（清理未跑）立即 403、令牌撤销后 401；账号禁用 403 / 启用恢复 / 软删除 401；OpenAPI 新增接口路径。
+- 契约测试 `tests/test_phase2_client_contract.py` 2 项：Web 控制台含客户端令牌生成 / 列表 / 撤销 / 重新生成 / 一次性明文显示区且**已移除复制网页 JWT 的旧入口**、OpenAPI 含 6 个新接口且无商业化路径；`client-mod` 主代码无 localhost / 127.0.0.1、只调用 `/api/client/*`、无 `/api/auth/*` 与 `dev-login`、含 `X-Minecraft-UUID` / `ysm_client_` 校验与“该令牌属于其他正版账号”、无 `SimpleChannel / NetworkRegistry / ChannelBuilder / PacketDistributor / RegisterPayloadHandlersEvent` 等网络频道 API、不引用 YSM / GeckoLib 类、命令含 `set-url/login/sync/status` 与 `/model-platform` 别名、`gradle.properties` 无未注释的 `org.gradle.java.home` 且钉选 Forge 1.20.1 / ForgeGradle 6.0.54 / Java 17 / reobfJar。
+- `node --check backend/app/static/app.js` 通过（DSH 内置 Node）。
+- **客户端构建**：`mc_gradle build` 与 `JAVA_HOME` 环境变量构建均 **BUILD SUCCESSFUL**；产物 `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf 后）；jar 内 `META-INF/mods.toml` 展开为 `modId="ysm_platform_client"` / `version="0.2.0"` / `loaderVersion="[47,)"` / forge `[47,)` / minecraft `[1.20.1,1.21)`，manifest `Implementation-Version: 0.2.0`。
+- **客户端 JUnit：44 passed**（`YsmFileValidatorTest` 6、`PlatformUrlTest` 5、`YsmDirectoryLocatorTest` 6、`ModelSynchronizerTest` 12、`SessionAndFilesTest` 5、`PlatformApiClientTest` 10）+ **`RealBackendIntegrationTest` 1 passed**（真实临时后端，默认 `gradlew test` 时跳过：45 项中 1 skipped）。`PlatformApiClientTest` 覆盖：`cleanClientToken` 拒绝网页 JWT / 空值 / 缺前缀；`clientMe` 发送令牌 + UUID 并解析账号与令牌摘要；UUID 不匹配 me/mine/download 均 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”；撤销 / 无效令牌 401 文案；`clientMine` 字段契约；下载携带 Bearer + `X-Minecraft-UUID`；跨源重定向同时丢弃两个头；403 `not_authorized` / 401 错误体映射；非法 UUID；不可达平台网络错误。`SessionAndFilesTest` 新增“按游戏 UUID 分文件保存、不同账号令牌不混用”。`ModelSynchronizerTest` 12 项（安装 / 幂等 / 更新只留当前版 / 仅改名不重下 / SHA-256 不符保留旧模型 / 大小不符 / 伪装类型 / 下载异常 / 撤销清理不碰玩家文件 / 元数据非法不下载 / 缺失本地文件重下 / stale 重试 / 进度与重复 ID）继续通过。
+- **真实后端端到端 1 passed**（临时 SQLite + 临时 `STORAGE_BASE_DIR` 启动真实 Uvicorn，端口 8765，`DEV_TEST_LOGIN_ENABLED=true`）：作者上传两个私有模型（仅一个授权给 TestPlayer UUID）→ 玩家在网页生成客户端令牌（列表无明文）→ `/api/client/me`（令牌 + UUID）→ UUID 不匹配 403 精确文案 → 网页 JWT 被本地拒绝 → `/api/client/models/mine` 只含已授权模型且为受控下载地址 → 未授权模型下载 403“未获授权下载该模型” → 下载安装校验 → unchanged → 作者更新文件 → 替换且旧版本不保留 → 重新生成令牌（旧令牌 401、新令牌可用）→ 撤销令牌后本地旧模型仍在 → 新令牌继续同步 unchanged → 作者立即撤销授权（`confirm` + `acknowledge_immediate`）→ 客户端只清理平台管理目录中的模型，玩家自己放在 `custom/` 的 `.ysm` 仍在。跑完临时数据库 / 存储已删除、临时进程已关闭、端口 8765 已关闭。
+- **未执行**：带图形界面的真实 Minecraft 客户端 + YSM 手动验收（本机无正版启动会话 / 无头 OpenGL 环境）；需按 `client-mod/MANUAL_ACCEPTANCE.md` 在真实客户端完成（包括游戏内命令显示、下载进度动作栏、YSM Alt+Y 能看到模型并手动切换、更新重启生效等）。
+
+## 17. 阶段二测试补丁：开发模式真实正版 UUID 本地联调（2026-12-30）
+
+> 目的：Mojang API 审批未完成、真实 Microsoft OAuth 最后一步会 403 的前提下，仍能用**真实 1.20.1 正版客户端**（`DEV_TEST_LOGIN_ENABLED=true` 本地模式）完整测试客户端令牌绑定、UUID 校验、下载校验、更新替换、撤销清理。**生产（`DEV_TEST_LOGIN_ENABLED=false`）保持强制 Microsoft OAuth，所有开发绕过入口隐藏且后端一律 403。**
+
+### 17.1 后端：仅开发测试模式可用的真实 UUID 绑定
+
+- 新增 [dev_test.py](backend/app/routers/dev_test.py)（`auth_router = /api/auth`、`admin_router = /api/admin`），每个路由第一步 `_require_dev_enabled(settings)`：`DEV_TEST_LOGIN_ENABLED=false` → **403 `dev_test_login_disabled`**，不依赖前端隐藏。
+- **模拟微软验证登录**：`POST /api/auth/dev-login/simulate-microsoft`，body `{minecraft_uuid, minecraft_name}`（extra forbid）。仅开发模式：UUID 规范化（支持无连字符 / 大写）、正版名校验 `[A-Za-z0-9_]{3,16}`（否则 422）；按已验证 UUID 查找账号——存在则检查未删除 / 未禁用 / active（禁用 / 删除 / 待审批 403 `account_disabled` / `author_pending`）、刷新 `minecraft_name`（display_name 仅在跟随默认时更新）、回填未关联授权与通知；不存在则创建 `active`、`role=player`、已验证、`!oauth!` 占位密码（不可密码登录）的账号，用户名 / 展示名冲突自动加 UUID 后缀；签发 JWT（`TokenOut`）。不请求微软 / Minecraft 网络。请求日志只记 user_id / username / minecraft_uuid。
+- **管理员开发测试账号绑定**（需管理员 JWT + 开发模式）：
+  - `GET /api/admin/dev-test-accounts` → `DevTestAccountOut[]`：`key(admin|author|user), label(TestAdmin/TestAuthor/TestUser), username, role, status, minecraft_uuid, minecraft_name, minecraft_verified`；按需幂等种子测试账号。
+  - `PATCH /api/admin/dev-test-accounts/{account}`（`account` 接受 `admin|author|user` 或 `TestAdmin|TestAuthor|TestUser`，未知 404），body `{minecraft_uuid?, minecraft_name?}`（extra forbid）：**两者必须同时提供或同时留空**（否则 422）；规范化 UUID + 正版名校验；UUID 已被其他已验证账号绑定 → **409 `minecraft_uuid_conflict`**；保存后 `minecraft_verified_at=utcnow()`（标记已验证）、检测并更新默认 display_name、回填未关联授权 / 通知；两者留空 = 清除绑定（回到未验证）。修改后该测试账号可正常 `dev-login` 登录并生成绑定新 UUID 的独立客户端令牌；此前绑定旧 UUID 的客户端令牌因账号 UUID 不再匹配自动 401。写入前后 `db.commit` / `IntegrityError` 回滚 409 `dev_test_account_conflict`。
+- 生产模式（`DEV_TEST_LOGIN_ENABLED=false`）实测：`POST /api/auth/dev-login/simulate-microsoft` 403 `dev_test_login_disabled`；`GET/PATCH /api/admin/dev-test-accounts*` 管理员 JWT 也 403 `dev_test_login_disabled`（未登录 401）；不创建任何账号、不种子测试账号；原 `/api/auth/dev-login` 仍 403、`/api/auth/dev-login/options` 仍 `{enabled:false,accounts:[]}`（响应结构未变，旧测试兼容）。
+
+### 17.2 Web 登录页 / 系统设置改动
+
+- `index.html`：`#dev-login-area`（仍在 `hidden` 初始态，由后端开关控制）内保留 TestAdmin / TestAuthor / TestUser 快捷按钮，并新增 **模拟微软验证登录表单** `#dev-sim-login-form`（`#dev-sim-uuid` 真实正版 UUID、`#dev-sim-name` 正版玩家名、`#dev-sim-login-btn` 提交），提示“仅本地 / 自动化测试”“仅 DEV_TEST_LOGIN_ENABLED=true 的本地 / 测试环境…生产环境不显示，接口也返回 403”。`#oauth-login-area` 增加 `#oauth-dev-hint`（dev + OAuth 同时启用时提示：Microsoft 按钮仍可尝试，但审批完成前可能 403，本地联调优先用开发测试登录）。页脚过时文案“阶段一仅包含后端、数据库、API 与 Web 后台”改为通用说明 `YES Model Platform · 模型授权 · 分发 · Forge 客户端同步`。
+- `app.js` 的 `renderAuthOptions()`：`dev-login-area` 仅由 `dev` 控制显隐；`oauth-login-area` 仅由 `oauth` 控制显隐（**dev 模式不再隐藏已启用的 Microsoft 按钮**）；`oauth-login-unavailable` 仅在非 dev 且 OAuth 未启用时显示；`oauth-dev-hint` 仅在 dev && oauth 时显示；`startMicrosoftOAuth` 移除 `devTestLoginEnabled` 拦截。`onDevSimulatedLoginSubmit` 提交 `{minecraft_uuid, minecraft_name}` 到 `/api/auth/dev-login/simulate-microsoft`，成功持久化 JWT 并进入控制台，失败在登录页显示后端错误；没有用户名 / 密码表单。
+- 系统设置页（管理员，且后端开发测试账号接口实际可用）：`loadSettings()` 在管理员进入设置页时请求 `GET /api/admin/dev-test-accounts`：仅当后端返回 200（即 `DEV_TEST_LOGIN_ENABLED=true`）才把 `state.devTestAccountsAvailable = true` 并保存三行数据；生产模式下该接口返回 403 → `devTestAccountsAvailable = false` → 面板完全不渲染（不再依赖缓存的 dev 登录开关状态）。`renderDevTestAccountsPanel()` 渲染 **「开发测试账号绑定（仅本地测试）」** 面板：TestAdmin / TestAuthor / TestUser 三行，每行两个输入框（UUID、正版玩家名）+ 「保存绑定」按钮（`data-action="save-dev-test-account"`）+ 状态 badge（已验证（仅开发） / 未绑定）；`handleSaveDevTestAccount()` PATCH 并刷新，两框同时留空 = 清除绑定。
+
+### 17.3 客户端辅助信息（`client-mod` 0.2.0）
+
+- `/ysmplatform status` 新增 / 改为显示：`当前游戏玩家：<启动器玩家名>（Minecraft 正版 UUID：<uuid>）`（来自 `Minecraft.getUser().getName()` 与 `getProfileId()`），方便复制到网页绑定测试账号；同时保留平台地址、令牌标签 / 前缀 / 令牌 ID（绝不回显完整令牌）、YSM 目录、管理目录、本地模型数。
+- 日志：进入世界与绑定令牌时输出 `当前游戏玩家 <name> UUID <uuid>`（`logCurrentPlayer("客户端进入世界")` / `logCurrentPlayer("客户端令牌绑定请求")`），绑定成功日志记录 `user=… uuid=… tokenId=… tokenPrefix=…`，**不输出完整客户端令牌**。
+- 正版 UUID 校验逻辑**未改变**：令牌绑定 UUID != 当前游戏 UUID 仍 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”，客户端不保存。
+
+### 17.4 非开发者本地联调步骤（真实 1.20.1 正版客户端）
+
+1. **启动后端并确认开发测试模式**：项目根目录双击 `start-backend.cmd`（本机 `backend/.env` 已设 `DEV_TEST_LOGIN_ENABLED=true`），浏览器打开 <http://127.0.0.1:8000/admin/>，登录页应出现 TestAdmin / TestAuthor / TestUser 快捷按钮 + “模拟微软验证登录”表单；若后台 Microsoft OAuth 也已启用，Microsoft 登录按钮同时显示（审批完成前真实登录可能 403，本地联调不用它）。
+2. **启动 1.20.1 Forge + YSM 客户端，用真实正版账号进入**：Minecraft 1.20.1 + Forge 47.3.0 + YSM 2.6.5 Forge 版 + `client-mod/build/libs/ysm-client-0.2.0.jar`（放入 `mods/`），官方启动器用你自己的正版账号启动 Forge 配置，进入单人世界。
+3. **游戏内查看自己的正版 UUID**：`/ysmplatform status` → 记录 `当前游戏玩家：<玩家名>（Minecraft 正版 UUID：<UUID>）`（也可看 `logs\latest.log` 的 `ysm_platform_client` 日志）。此时尚未绑定令牌属于正常。
+4. **网页把测试 / 模拟账号绑定到该真实 UUID 并生成客户端令牌**（二选一）：
+   - **推荐：模拟微软验证登录**：登录页“模拟微软验证登录 · 仅本地测试”填入游戏显示的 UUID + 正版玩家名 → 点按钮 → 自动查找 / 创建已验证 `active player` 账号并登录 → 侧栏「账号管理」→「客户端令牌」→ 填标签 → **生成客户端令牌** → 黄色框“仅显示这一次”里点 **复制令牌**（明文 `ysm_client_…`，归属显示 `正版名 · UUID 后 6 位`）。
+   - **或管理员改测试账号**：登录页点 **TestAdmin** → 「系统设置」→ 页面底部「开发测试账号绑定（仅本地测试）」→ 把 TestUser（或 TestAuthor）的 UUID / 正版玩家名改成真实值 → **保存绑定**（状态“已验证（仅开发）”）→ 退出 → 点 **TestUser**（或 TestAuthor）快捷登录 → 「账号管理」→「客户端令牌」→ 生成并复制。
+5. **游戏内绑定并同步**：`/ysmplatform set-url http://127.0.0.1:8000` → `/ysmplatform login <令牌>`（或复制后 `/ysmplatform login` 读剪贴板）→ `/ysmplatform sync`。预期：`客户端令牌已绑定：…（已验证 Minecraft UUID <你的真实 UUID>…）`、动作栏下载进度、绿色 `模型「<模型名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换`。
+6. **作者上传 / 授权模型后验证**：网页点 TestAuthor（或把 TestAuthor 也绑定到真实 UUID）→ 「我的模型」→ 登记模型上传真实 `.ysm` → 「授权管理」手动输入你的真实 UUID（若 TestAuthor 已绑定该 UUID 则直接授权给自己）。游戏内 `/ysmplatform sync` → 下载进度 → 完成提示；文件落到 `<游戏目录>\config\yes_steve_model\custom\ysm-platform\<你的真实 UUID>\`；**客户端只提示、不自动执行任何 YSM 指令 / 不自动重载 / 不自动切换**：请按提示自行执行 `/ysm model reload`（需 OP / 作弊权限）、重进世界或重启游戏，再按 **Alt + Y** 打开 YSM 模型列表可见该模型并**手动切换**。
+7. **失败 / 撤销 / 更新分支**：
+   - 令牌不匹配：网页用“模拟微软验证登录”以另一个 UUID（如 `123e4567-e89b-12d3-a456-426614174000` / `OtherPlayer`）登录并生成令牌 → 游戏内 `/ysmplatform login` → 红色 `该令牌属于其他正版账号，未保存令牌…`，`status` 原绑定不变。
+   - 令牌撤销：网页「账号管理 → 客户端令牌」点 **撤销** → 游戏内 `/ysmplatform sync` → 红色 `客户端令牌校验失败：客户端令牌无效或已被撤销，请在网页「账号管理 → 客户端令牌」重新生成并重新执行 /ysmplatform login 绑定`；管理目录旧 `.ysm` 仍在。重新生成 / 新生成令牌并 `/ysmplatform login` 后恢复同步。
+   - 哈希失败保留旧模型（可请开发者协助）：作者上传 v2 后先不同步，把后端 `backend/storage/models/` 中最新上传的 v2 副本改 1 个字节（不改长度），游戏内 `/ysmplatform sync` → 红色 `模型「<模型名>」同步失败：下载校验失败：SHA-256 不符（旧版本已保留）`，管理目录仍是旧版本且无 `.part` 残留；网页重新上传正确的 v2 后同步成功。
+   - 作者更新后重下替换：作者更新模型文件 → 游戏内 `/ysmplatform sync` → 金色 `模型「<模型名>」已更新，请重载/重启游戏后生效`；管理目录只保留一个当前版本文件（旧版本不保留）；客户端不会自动重载，请按提示自行执行 `/ysm model reload` / 重进世界 / 重启游戏后再手动切换。
+   - 授权撤销只清平台目录：先在 `config\yes_steve_model\custom\`（平台管理目录外）自己放一个 `my-own.ysm`；作者立即撤销授权 → 游戏内 `/ysmplatform sync` → 灰色 `模型「<模型名>」授权已撤销/已清理，重载后生效`；`ysm-platform\<真实UUID>\` 里该模型被删，`custom\my-own.ysm` 仍在；请自行重载 YSM 后列表才更新。
+8. **生产部署要求**：真实上线必须 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false` 并删除测试账号；此时登录页不显示 Test* 按钮 / 模拟微软验证表单 / 开发提示，系统设置不显示开发测试账号绑定面板，`/api/auth/dev-login*` 与 `/api/admin/dev-test-accounts*` 后端一律 403。等待 Minecraft API（Mojang）审批通过、配置真实 Azure OAuth 后，再按第 14 节做真实 Microsoft OAuth 全链路测试。完整手动步骤与预期见 `client-mod/MANUAL_ACCEPTANCE.md`。
+
+### 17.5 测试与构建（本轮实际结果）
+
+- 后端全量回归：**125 passed**（阶段一原 111 项全部通过 + 客户端令牌 8 项 + 阶段二契约 2 项 + 新增 `tests/test_dev_real_uuid_binding.py` 4 项：① 模拟微软验证登录创建 / 复用已验证账号、绑定真实 UUID、可生成绑定该 UUID 的客户端令牌、UUID 不匹配 me/mine/download 仍 403、参数校验、禁用账号拒绝；② 管理员把 TestAuthor / TestUser / TestAdmin 绑定到真实 UUID / 正版名后 `dev-login` 返回真实 UUID、旧令牌自动 401、新令牌绑定真实 UUID、TestAuthor 上传并按真实 UUID 授权 / 客户端列表与下载成功、他人令牌 UUID 不匹配 403、绑定冲突 409、非法 / 未知 422 / 404、清除绑定后不能生成令牌；③ 生产模式模拟登录与两个管理员接口全部 403 `dev_test_login_disabled`，不创建 / 不修改任何账号；④ Web 登录页模拟表单、OAuth 不再被 dev 隐藏、系统设置开发绑定面板、页脚文案、OpenAPI 路径契约）。原有 `test_platform_meta.py` 与 `test_identity_profile_oauth.py` 中各 1 项旧“dev 时严格隐藏 Microsoft”断言按新需求更新；其余原回归全部不改通过。
+- 客户端：`mc_gradle build` **BUILD SUCCESSFUL**；`client-mod/build/libs/ysm-client-0.2.0.jar`（reobf，69 KB 级；mods.toml `version="0.2.0"`）；JUnit **44 passed + 1 skipped（真实后端端到端默认跳过）**；真实后端端到端 **1 passed**（本轮后端改动不影响独立客户端令牌流程，若需最终重跑记录见 PROGRESS.md 顶部）。`gradle.properties` 无未注释 `org.gradle.java.home`、无任何本机 JDK 路径。
+- `node --check backend/app/static/app.js` 通过。
+
+### 17.6 界面修复（2026-12-30）：模拟登录按钮与开发测试账号绑定入口
+
+- **修复“点击模拟微软验证登录只刷新页面”**：`#dev-sim-login-btn` 由 `type="submit"` 改为 **`type="button"`**（点击不再触发浏览器原生表单提交 / 整页刷新），并改为在 `bindEvents()` 中**直接**给按钮绑定 click（`devSimBtn.addEventListener("click", ...)`）、给表单绑定 submit（回车触发，`event.preventDefault()`）；`onDevSimulatedLoginSubmit()` 增加防重复提交标志 `state.devSimSubmitting` 与响应校验（缺 `access_token` / `user` 报错），成功后 `persistAuth` 写入 localStorage 并 `enterApp()` 进入控制台。文档级 submit 委托中旧的 dev-sim 分支已移除，避免与直接监听重复触发。
+- **修复系统设置找不到“开发测试账号绑定”入口**：面板显示条件改为后端接口**实际可用性**——`loadSettings()` 对管理员总是先请求 `GET /api/admin/dev-test-accounts`：返回 200（开发模式）→ `state.devTestAccountsAvailable = true` 并渲染三行绑定面板；返回 403（生产）→ 面板完全不渲染。不再依赖可能过期的 `state.devTestLoginEnabled` 缓存；同时在加载/清空登录态时重置该标志。
+- **静态资源缓存破坏**：`index.html` 的样式 / 脚本引用改为 `/admin/styles.css?v=20261230`、`/admin/app.js?v=20261230`，避免浏览器继续使用旧版 `app.js`（旧版没有模拟登录监听与绑定面板）导致入口缺失 / 点击刷新。
+- **真实浏览器回归（headless Chrome 137 + CDP，临时后端 + 临时数据，已清理）**：登录页开发测试区可见；模拟登录按钮 `type=button`；填入 UUID `aaaaaaaa-…` + `RealSteve` 点击后**未刷新页面**、`#app-screen` 显示、`localStorage['yes.token']` 保存 193 字节 JWT、顶部显示 `RealSteve / 玩家`；退出后点 TestAdmin 快捷登录进入管理员；进入「系统设置」可见 `#dev-test-accounts-card` 标题“开发测试账号绑定（仅本地测试）”与 3 行；把 TestUser 改为 UUID `bbbbbbbb-…` / `RealUser` 点保存 → 行状态显示“已验证”、输入框回填新值、`/api/auth/dev-login user` 返回的新 UUID 即 `bbbbbbbb-…`；全部断言通过（`BROWSER_SMOKE_OK=true`）。
+- 自动化测试补充：`test_dev_real_uuid_binding.py` 模拟登录用例新增断言 `token == access_token`、`token_type=bearer`、`expires_in=604800`、返回 JWT 可访问 `/api/auth/me` 与 `/api/profile`（有效会话）；Web 契约新增模拟按钮 `type="button"`、直接 click / submit 监听、`devSimSubmitting`、`devTestAccountsAvailable`、静态资源版本化参数等断言；`test_platform_meta.py` 更新样式表引用断言。**后端全量 125 passed；客户端 44 passed + 真实后端端到端 1 passed（默认 45 项中 1 skipped）；`mc_gradle build` BUILD SUCCESSFUL；`node --check app.js` 通过。**
+
+## 18. 阶段二修订：不自动执行任何 YSM 指令，只给明确提示（2026-12-30）
+
+### 18.1 行为约束
+
+- **客户端只负责下载、校验、落盘和提示**：下载 / 校验 / 替换模型完成后，**不会自动执行任何 YSM 指令**（包括 `/ysm model reload`、`/ysm auth` 或任何其它 `/ysm ...` 命令），**不自动重载 YSM，不自动切换玩家当前模型**；任何场景（单人、局域网、独立服务器）下都不调用命令执行 API。
+- 代码核对：`client-mod/src/main` 中没有 `performCommand` / `sendCommand` / `runCommand(` / `ClientCommandHandler` / `executeCommand` 等命令执行调用；`ClientCommands` 只注册本模组自己的 `/ysmplatform` 与 `/model-platform` 客户端命令；`ClientConfig` 没有任何 `auto_reload` / reload 相关配置项（配置仍只有 `platformBaseUrl`、`syncCooldownSeconds`、`requestTimeoutSeconds`、`maxDownloadBytes`、`ysmModelDirectoryOverride` 五项）。提示文本里的 `执行 /ysm model reload` 只是给玩家的文字建议，客户端不会执行它。
+- 保留原有全部下载 / 安全逻辑：受控下载（Bearer 客户端令牌 + `X-Minecraft-UUID`、跨源重定向丢弃两个头）→ `.tmp/*.part` 临时文件 → 大小 / SHA-256 / YSGP 文件头校验 → 通过才原子替换 → 失败保留旧模型与旧清单 → 本地只留当前生效版本 → 授权撤销 / 删除只清理平台管理目录中清单记录的模型文件；令牌 / UUID 校验逻辑未改（UUID 不匹配 403“该令牌属于其他正版账号”，不保存；令牌无效 / 撤销 401 保留本地旧模型）。
+
+### 18.2 完成提示文案（`core/SyncMessages`，纯函数只生成文本）
+
+| 场景 | 聊天栏提示（均带 `[YSM 平台] ` 前缀） | 颜色 |
+| --- | --- | --- |
+| 新模型下载完成 | `模型「<模型名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换` | 绿色 |
+| 模型更新完成（含改名） | `模型「<模型名>」已更新，请重载/重启游戏后生效` | 金色 |
+| 授权撤销 / 模型被删除清理完成 | `模型「<模型名>」授权已撤销/已清理，重载后生效` | 灰色 |
+| 下载 / 校验 / 替换失败 | `模型「<模型名>」同步失败：<原因>`（`oldVersionKept=true` 且原因未写“已保留”时追加“（旧版本已保留）”） | 红色 |
+| 手动同步无变化 | `同步完成：已是最新（<N> 个授权模型）`；自动同步无变化静默 | 绿色 |
+
+- 多个模型同批完成：**每个受影响模型各一条提示**（每行都含具体模型名），既避免刷屏又保证可识别。
+- 下载中动作栏仍显示 `正在下载 <模型名>：<百分比> (<已下载>/<总量> MiB)`（节流约 150–200ms）；`/ysmplatform help` 明确说明不会自动执行任何 YSM 指令 / 不自动重载 / 不自动切换 / 不做广播。
+- 任何提示不包含完整客户端令牌；不自动切换玩家当前模型。
+
+### 18.3 代码改动与测试
+
+- 新增 `client-mod/src/main/java/com/yesmodel/platform/client/core/SyncMessages.java`（纯文本构造器：`installedText / updatedText / removedText / failedText / build`，不依赖 Minecraft 类，不引用任何命令 / 网络 / 文件 API）；`ClientSyncService.deliverOutcome` 改为调用 `SyncMessages.build(outcome, manual)` 后只做 `player.displayClientMessage(...)`（聊天栏）与动作栏进度，移除了旧的 `joinNames` 拼接；`sendHelp` 更新为明确不自动执行 YSM 指令。
+- 新增 `SyncMessagesTest` **7 项**：新模型提示精确文案（含“请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换”）、更新提示精确文案、撤销清理提示、失败保留旧版本追加规则与原因、同批多模型逐条可识别、手动无变化计数 / 自动无变化静默、提示不含令牌且不包含“已自动重载 / performCommand”等；原有 `ModelSynchronizerTest` 12 项（含 SHA-256 / 大小 / 类型校验失败保留旧模型、更新替换只留当前版本、撤销清理不碰玩家文件）全部继续通过；`PlatformApiClientTest` / `SessionAndFilesTest` 等令牌与 UUID 校验测试未改继续通过。
+- 更新 `backend/tests/test_phase2_client_contract.py`：断言 `SyncMessages` 中三条完成提示 / 失败文案的精确措辞与“只生成聊天栏提示文本、不执行任何命令”说明；断言 `client-mod/src/main` 不含 `performCommand / sendCommand / runCommand( / ClientCommandHandler / executeCommand / autoReload / auto_reload / AUTO_RELOAD`；断言 `ClientConfig` 无 `reload` 配置项；断言 `ClientSyncService` 使用 `SyncMessages.build(` 且说明“不执行任何 /ysm 指令”。
+- **测试结果**：后端全量 **125 passed**；客户端 JUnit **51 passed + 1 skipped**（原 44 项 + `SyncMessagesTest` 7 项；真实后端端到端默认跳过，单独执行仍 1 passed）；`mc_gradle build` **BUILD SUCCESSFUL**；`node --check backend/app/static/app.js` 通过；产物 `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf 后，0.2.0）。
+- 文档同步：`SPEC.md` 第 13 节、`PROGRESS.md` 顶部、`client-mod/README.md`（顶部摘要、§5.6 提示、§5.6 末尾不执行说明）、`client-mod/MANUAL_ACCEPTANCE.md`（下载完成 / 更新 / 清理提示与“下载完成后按提示自行重载 / 切换”的验收步骤）。
+
+## 19. 阶段二最终收尾与文档确认（2026-12-30，不开始阶段三）
+
+### 19.1 阶段二边界（已确认）
+
+- **交付范围**：仅后端 / Web 客户端令牌与开发模式本地联调支持 + `client-mod/`（Minecraft 1.20.1 / Forge 47.3.0，Java 17，modId `ysm_platform_client`，版本 `0.2.0`）仅客户端基础模组。
+- **明确没有（代码中不存在，契约测试锁定）**：
+  - 无广播、无联机同步、无网络频道 / payload 分发；
+  - 无 YSM 协议实现，不引用 / 不调用任何 YSM 类、不读写 YSM 配置，只向 YSM 会扫描的模型目录写入标准 `.ysm` 文件；
+  - **无 `/ysm auth`、无自动执行任何 `/ysm` 指令**（包括 `/ysm model reload`）、**不自动重载 YSM、不自动切换模型**；`ClientConfig` 无 `auto_reload` / `autoReload` 配置项；提示里的 `执行 /ysm model reload` 仅为给玩家的操作建议文字；
+  - 无 `server-plugin`、无 `ysm-adapter`（没有 Spigot / Paper 插件、没有服务端模组）。
+- **客户端只负责**：独立客户端令牌 + `X-Minecraft-UUID` 鉴权 → 受控下载到 `.tmp/*.part` → 大小 / SHA-256 / YSGP 文件头校验 → 通过才原子替换 → 失败保留旧模型与旧清单 → 本地只留当前生效版本 → 授权撤销 / 模型删除只清理平台管理目录中清单记录的文件（不碰玩家自有文件）→ 聊天栏 / 动作栏提示（不执行命令）。
+- **最终提示文案**（`core/SyncMessages` 纯文本生成，全部带 `[YSM 平台] ` 前缀，不含完整客户端令牌）：
+  - 新模型：`模型「<模型名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换`（绿）
+  - 更新：`模型「<模型名>」已更新，请重载/重启游戏后生效`（金）
+  - 撤销 / 删除清理：`模型「<模型名>」授权已撤销/已清理，重载后生效`（灰）
+  - 失败：`模型「<模型名>」同步失败：<原因>`（红；旧版本保留时追加 `（旧版本已保留）`）
+  - 手动无变化：`同步完成：已是最新（<N> 个授权模型）`；自动无变化静默；同批多模型每个模型各一条提示。
+- **可移植构建**：`client-mod/gradle.properties` 不含 `org.gradle.java.home` 或任何本机 JDK 绝对路径（仅有注释说明）；项目要求 **JDK 17**（Gradle 8.8 + ForgeGradle 6，本机通过 `JAVA_HOME` 或仓库外用户级 `gradle.properties` 提供，详见 `client-mod/README.md` 与本节构建记录）。
+- **`.gitignore` 核对（`git check-ignore -v` 实际命中）**：`backend/data/yes.db` → `backend/.gitignore` 的 `data/`；`backend/storage/**`（含上传模型）→ `storage/`；`*.ysm`（根 `.gitignore`，任何位置的模型上传文件）；`backend/.env` → `.env`；`client-mod/build/**`（含 jar）→ `build/`；`client-mod/.gradle/**` → 显式规则；`client-mod/run/**` → 显式规则；`*.pem`、`api_keys*.txt`、`secrets/` → 密钥类排除。仓库内无数据库 / 存储 / 上传模型 / `.env` / 密钥 / 本机 JDK 路径。
+
+### 19.2 自动化验证结果（本轮实际执行）
+
+| 项目 | 结果 |
+| --- | --- |
+| 后端全量 `pytest`（`backend/`：`.\.venv\Scripts\python.exe -B -m pytest -q -p no:cacheprovider --disable-warnings`） | **125 passed, 46 warnings**（阶段一原 111 项全部通过 + `test_client_tokens.py` 8 + `test_phase2_client_contract.py` 2 + `test_dev_real_uuid_binding.py` 4） |
+| `mc_gradle build`（`client-mod`） | **BUILD SUCCESSFUL** |
+| 客户端 JUnit 默认运行 | **51 passed, 1 skipped**（52 项：`SyncMessagesTest` 7、`ModelSynchronizerTest` 12、`PlatformApiClientTest` 10、`YsmFileValidatorTest` 6、`YsmDirectoryLocatorTest` 6、`SessionAndFilesTest` 5、`PlatformUrlTest` 5、`RealBackendIntegrationTest` 1 默认跳过） |
+| 真实后端端到端 `RealBackendIntegrationTest`（临时 Uvicorn + 临时 SQLite / 存储，`DEV_TEST_LOGIN_ENABLED=true`，端口 8765） | **1 passed**（`fullIndependentClientTokenFlowAgainstRealBackend`；本轮 62eb058 后已重跑通过，临时数据已清理、端口已关闭） |
+| `node --check backend/app/static/app.js` | 通过 |
+| 真实浏览器 UI 回归（headless Chrome + CDP，临时后端 / 数据已清理） | 通过：模拟微软验证登录点击后进入控制台并保存 JWT；TestAdmin 登录后系统设置显示 3 行开发测试账号绑定面板，修改 TestUser 保存后显示已验证且 `dev-login user` 返回新 UUID |
+| 构建产物 | `client-mod/build/libs/ysm-client-0.2.0.jar`（reobf 后；modId `ysm_platform_client`，version `0.2.0`） |
+
+### 19.3 边界路径测试覆盖（已自动化验证）
+
+| 边界场景 | 测试位置 | 覆盖断言 |
+| --- | --- | --- |
+| 令牌绑定 UUID ≠ 当前游戏 UUID → 拒绝 | 客户端 `PlatformApiClientTest.uuidMismatchIsRejectedWithExactMessage`；真实后端 `RealBackendIntegrationTest.fullIndependentClientTokenFlowAgainstRealBackend`；后端 `tests/test_client_tokens.py`、`tests/test_dev_real_uuid_binding.py` | me / mine / download 均返回 403 `client_token_uuid_mismatch`“该令牌属于其他正版账号”；客户端本地不保存令牌；后端断言响应码与精确文案 |
+| 令牌已撤销 / 无效 → 拒绝同步并保留本地旧模型 | 客户端 `PlatformApiClientTest.revokedOrUnknownClientTokenSurfaces401WithGuidance`；后端 `tests/test_client_tokens.py`（撤销 / 重新生成 / 重复撤销）；真实后端 E2E（重新生成后旧令牌 401、撤销后 401；撤销令牌后本地旧模型仍在，新令牌继续 unchanged） | 401 + 中文提示“客户端令牌无效或已被撤销，请在网页「账号管理 → 客户端令牌」重新生成并重新执行 /ysmplatform login 绑定”；不删除已下载模型 |
+| 作者更新模型文件 → 重新下载并原子替换，只留当前版本 | 客户端 `ModelSynchronizerTest.updateReplacesContentAndKeepsOnlyCurrentVersion`（及 `metadataOnlyRenameDoesNotRedownload`、`missingLocalFileIsRedownloaded`）；真实后端 E2E：作者更新文件 → 同步替换且旧版本不保留 | 新内容写入校验通过后替换，目录中只留一个当前版本 `.ysm`，清单更新；仅改名不重下 |
+| 类型 / 大小 / SHA-256 校验失败或下载异常 → 保留旧模型 | 客户端 `ModelSynchronizerTest.hashMismatchKeepsOldModelAndOldManifest`、`sizeMismatchKeepsOldModel`、`invalidYsmTypeIsRejectedEvenWhenHashAndSizeMatch`、`downloadFailureKeepsOldModelAndCleansTempFile`、`invalidMetadataIsReportedWithoutDownloadOrDeletion`、`staleFilesFromPreviousFailedCleanupAreRetried` | 旧 `.ysm` 内容与旧清单原样保留、无 `.part` 残留；`SyncOutcome.failed` 标记 `oldVersionKept=true`，`SyncMessagesTest.failedValidationKeepsOldVersionNoticeAndReason` 断言提示 `模型「<名>」同步失败：<原因>（旧版本已保留）` |
+| 授权撤销 / 模型删除 → 只清平台管理目录，不碰玩家自有文件 | 客户端 `ModelSynchronizerTest.revokedOrDeletedModelsAreRemovedButPlayerOwnedFilesAreUntouched`；真实后端 E2E：作者立即撤销授权 → 客户端只清理平台管理目录模型，玩家自己放在 `custom/` 的 `.ysm` 仍在 | 只删除清单记录的平台管理目录文件；`custom/my-own.ysm` 保留；提示 `模型「<名>」授权已撤销/已清理，重载后生效` |
+| 完成提示不自动执行命令 | 客户端 `SyncMessagesTest` 7 项；`backend/tests/test_phase2_client_contract.py` | 提示只由 `SyncMessages.build` 生成并经 `displayClientMessage` 显示；主源码无 `performCommand / sendCommand / runCommand( / ClientCommandHandler / executeCommand / autoReload / auto_reload / AUTO_RELOAD`；`ClientConfig` 无 `reload` 键 |
+
+### 19.4 已验证 vs 仍需手动在真实游戏里确认
+
+- **已自动化验证（无需重复确认逻辑）**：见 19.2 / 19.3——后端全部回归、客户端 JUnit、真实后端端到端、Gradle 构建、令牌 / UUID 校验、下载校验 / 替换 / 失败保留旧模型 / 清理只清平台目录、开发测试登录与系统设置绑定面板的浏览器交互。
+- **尚待你在真实图形 1.20.1 Forge + YSM 客户端手动确认的项目**（本机无正版启动会话 / 无头 OpenGL 环境，未自动运行图形客户端）：
+  1. Forge 47.3.0 + YSM 2.6.5 + `ysm-client-0.2.0.jar` 真实启动不崩溃，模组加载成功。
+  2. 游戏内 `/ysmplatform set-url / status / login（含读剪贴板）/ sync / browser / logout / help` 与 `/model-platform` 别名的聊天栏 / 动作栏实际显示；`status` 能看到当前玩家名与真实 UUID。
+  3. 下载进度动作栏与完成提示实际显示：新模型 `模型「<名>」已下载，请重载 YSM（或执行 /ysm model reload / 重进世界）后自行切换`；更新 `模型「<名>」已更新，请重载/重启游戏后生效`；清理 `模型「<名>」授权已撤销/已清理，重载后生效`；并确认**客户端没有自动执行任何 `/ysm` 指令、没有自动重载、没有自动切换模型**。
+  4. 按提示自行执行 `/ysm model reload`（OP / 作弊权限）或重进世界 / 重启游戏后，按 **Alt + Y** YSM 模型列表能看到下载的模型，并**手动切换**生效；更新后重启 / 重载才加载新版；撤销清理后重载列表不再有该模型。
+  5. 文件实际落在 `config\yes_steve_model\custom\ysm-platform\<当前游戏真实 UUID>\`，玩家自有 `custom\my-own.ysm` 在授权撤销后仍保留。
+  6. 真实正版账号链路：`/ysmplatform status` UUID → 网页“模拟微软验证登录”或 TestAdmin → 系统设置「开发测试账号绑定（仅本地测试）」→ 生成客户端令牌 → 游戏内绑定；令牌不匹配（另一 UUID 的令牌）提示“该令牌属于其他正版账号，未保存令牌”；网页撤销令牌后同步提示重新生成且旧模型保留；生产模式 `DEV_TEST_LOGIN_ENABLED=false` 时开发入口全部消失 / 接口 403。
+  7. 真实 Microsoft OAuth 全链路（等待 Mojang API 审批与 Azure 应用配置，当前本地只用开发测试登录替代）。
+
+### 19.5 阶段三注意事项（2026-12-30 路线已调整；阶段三最小实现见第 21 节）
+
+- 原阶段三「单人 / 局域网客户端广播 + YSM 网络协议适配」**已取消 / 降级为远期可选**，不再作为主线：不再研究、不实现、不发送 YSM 网络数据包 / 频道，禁止臆造 YSM 协议、频道名或 payload（原因见第 20.1 节）。
+- **新阶段三主线为 Spigot/Paper 1.20.1 服务端插件**（已实现 `server-plugin/` 0.3.0，见第 21 节与 `STAGE3_RESEARCH.md`）：面向正版在线独立服务器（`online-mode=true`，服务端 UUID 可信），只通过后端公开 API Key 查询接口 `GET /api/users/lookup/{uuid}` 做查询与提示，不直接读取平台数据库；不伪造 YSM 网络包、不发送任何自有客户端 payload、不绕过客户端、不做假安全；不假定 `/ysm` 命令存在，不预设任何外部命令。
+- 原阶段四 Forge 服务端模组降为**远期可选社区扩展**，不作为主线，不要求设计。阶段二客户端边界保持不变：不自动执行 `/ysm model reload` / `/ysm auth` / 任何 YSM 指令、不自动重载、不自动切换模型、不实现本地广播、独立服务器下等待服务端插件 / 服主配置配合。
+
+## 20. 路线调整（历史记录）：取消客户端广播，阶段三改为 Spigot/Paper 服务端插件（2026-12-30 实施前仅文档）
+
+> **历史记录**：本节记录阶段三实施前的路线调整与规划，其中“待开始 / 无 `server-plugin/` / 仅文档”等表述仅代表当时状态，**已被第 21 节阶段三实际实现取代**；方向性边界（取消客户端广播 / YSM 协议、仅正版在线、不做商业化等）继续有效。阶段三实际实现、配置与手动验收以第 21 节、`STAGE3_RESEARCH.md`、`server-plugin/README.md` 为准。
+
+### 20.1 明确方向调整：原阶段三客户端广播取消 / 降级
+
+- **原阶段三「单人 / 局域网客户端广播 + YSM 网络协议适配」：❌ 取消 / 降级为远期可选，不再作为主线。未开始、不再研究、不实现。**
+- **明确不再研究、不实现、不发送 YSM 网络数据包 / 频道**；**禁止臆造 YSM 协议、频道名或 payload**；不创建 `ysm-adapter`。
+- **原因记录**：模型文件一旦下载到本地，客户端侧无法做可靠 DRM；单人 / 局域网强制广播属于**假安全**；风险高、收益低；本地文件控制权在玩家手里，局域网场景只能靠玩家自觉。
+- 不自行恢复客户端广播或 YSM 数据包方案；如文档与旧记录冲突，以本节路线调整方向为准（历史阶段记录仅作存档）。
+
+### 20.2 新阶段三主线规划：Spigot/Paper 1.20.1 服务端插件（待开始，先调研）
+
+- **定位**：面向**正版在线独立服务器**（`online-mode=true`，服务端 UUID 可信）；强制正版在线，不做离线 / 盗版服务器。
+- **配置规划（`config.yml`）**：`api_base_url`、`api_key`、超时、缓存等；API Key 安全存储，不暴露到日志。
+- **职责规划（只规划，本次不实现）**：
+  - 监听 `PlayerJoinEvent`，**异步**调用后端 `GET /api/users/lookup/{uuid}`，使用 `X-API-Key` 鉴权（后端既有契约，不新增后端接口）。
+  - 获取该玩家授权模型列表；服务端缓存 / 日志 / 可选通知玩家。
+  - 与客户端模组配合：客户端仍只负责下载、校验、落盘、提示，**不自动执行 `/ysm` 指令、不自动切模**。
+  - **不伪造 YSM 网络包**；如需让 YSM 生效 / 刷新，先调研 YSM 1.20.1 服务端已有命令、权限和配置机制，再决定插件可安全调用的服务端命令或提示方式。
+  - 若服主希望限制未授权模型使用，按 YSM 服务端原生权限 / 配置能力处理；**插件只做查询与辅助，不做客户端绕过或假安全**；不直接读平台数据库。
+- 当前仓库**没有 `server-plugin/` 目录与代码**；后续另开会话先完成调研，再做单人 / 局域网最小验证原型，最后实现插件。
+
+### 20.3 客户端模组边界保持不变
+
+- 不自动执行 `/ysm model reload`、`/ysm auth` 或任何 YSM 指令；不自动切换模型；不实现本地广播。
+- 独立服务器下等待服务端插件 / 服主配置配合；保留阶段二已完成的独立客户端令牌、UUID 校验（不匹配 403“该令牌属于其他正版账号”不保存）、玩家独立目录、临时下载 → 校验 → 成功替换、失败保留旧模型、本地只留当前生效版、撤销 / 删除只清平台管理目录、完成提示（只文本、不含完整客户端令牌）。
+
+### 20.4 Forge 服务端模组
+
+- 标记为**远期可选社区扩展，不作为主线，不要求本次设计**；当前无实现。
+
+### 20.5 其他既定边界
+
+- 强制正版在线，不做离线 / 盗版。
+- 不做平台交易、支付、订单、抽成；授权支持作者手动填 UUID。
+- 开源默认不含个人微软配置（不内置 Client ID / Tenant / Secret 等）。
+- 生产必须 `DEV_TEST_LOGIN_ENABLED=false`（本地测试才允许 `true`）；Mojang API 审批未完成前，真实 OAuth 最后一步 403 属正常。
+
+### 20.6 阶段三开始前待调研清单（只写入文档，本次不执行代码）
+
+1. YSM 1.20.1 服务端是否提供可用的命令 / 权限 / 配置用于模型授权、刷新或玩家提示；具体命令、权限等级、在线执行限制。
+2. Paper/Spigot 1.20.1 插件异步 HTTP 请求、超时、失败重试、缓存策略。
+3. 玩家进服查询失败 / 后端不可达时的降级提示。
+4. API Key 安全存储（`config.yml` 不暴露到日志）。
+5. 是否只做 lookup + 通知，还是根据调研结果安全调用 YSM 服务端命令。
+6. **明确不调查 / 不实现 YSM 自定义网络数据包伪造。**
+
+### 20.7 本次变更范围
+
+- 仅更新文档：`README.md`、`SPEC.md`、`PROGRESS.md`、`client-mod/MANUAL_ACCEPTANCE.md`、`client-mod/README.md`（路线 / 边界说明）。
+- 不开始阶段三代码实现、不创建 `server-plugin/` 目录、不改业务代码、不重写已有功能；本次文档提交不 push。
+
+## 21. 阶段三旧路线（已废弃）：Paper/Spigot 1.20.1 服务端插件（2026-12-30，历史记录）
+
+> **⚠️ 已废弃并已物理删除（2026-12-30）**：Paper/Spigot 插件路线已取消；`server-plugin/` 0.3.0 已在独立清理提交 `28b2a66` 中用 `git rm -r server-plugin/` 物理删除（构建产物一并删除，不重写 git 历史）；仅由该插件使用的后端 `GET /api/users/lookup/{uuid}?include=version` 增量及测试也已回退。本节仅作历史存档，文中路径 / 构建 / 验收说明不再适用。当前阶段三为 **Forge 1.20.1 服务端模组 `server-mod/` Phase 3A（已实现）**，见第 24 节与新的 `STAGE3_RESEARCH.md`。
+
+### 21.1 范围与边界
+
+- **新增 `server-plugin/` 0.3.0**：标准 Gradle 8.8（Groovy DSL）+ JDK 17 的经典 Bukkit 插件（`io.papermc.paper:paper-api:1.20.1-R0.1-SNAPSHOT` `compileOnly`，Gson 由服务端提供），`api-version: '1.20'`，产物 `server-plugin/build/libs/ysm-platform-server-0.3.0.jar`（约 46 KB）。
+- **仅正版在线独立服务器**：`onEnable` 检查 `Server#getOnlineMode()`；`online-mode=false` 时记录 ERROR `检测到 online-mode=false：不支持离线 UUID，仅正版在线。YsmPlatformBridge 已停用，不会伪造玩家 UUID。` 并停用插件（不注册监听 / 命令）。插件不使用离线 UUID，不做盗版 / 离线兼容。
+- **后端只读 lookup（现有 `X-API-Key` 鉴权不变）**：`GET /api/users/lookup/{uuid}?include=version`，`X-API-Key` 头；成功返回该 UUID 全部**有效授权且模型可用**的 `{id,name,version}`，无授权返回空数组；缺 / 错 / 禁用 Key 401；UUID 非法 422。**后端最小增量**：只新增可选 `include=version`；不传时保持阶段一精确 `{uuid,models:[{id,name}]}` 契约（既有测试未改动仍通过）；不返回下载地址 / 路径 / 哈希 / 作者 / 授权详情等敏感字段。插件兼容未升级旧后端（缺失 `version` 视为空）。
+- **进服查询**：`PlayerJoinEvent` → `Player#getUniqueId()`（正版在线服务端可信 UUID）→ 守护线程池异步 HTTP（不阻塞主线程）→ 按 UUID TTL 缓存（成功 `cache-seconds` 默认 300；失败短缓存 `failure-cache-seconds` 默认 15）→ 同 UUID in-flight 并发去重 → 固定并发线程（默认 2）+ 有界队列（默认 32）限流，队满立即降级且不缓存拒绝 → 结果切回主线程后只向玩家本人聊天栏提示已授权模型名称 / 版本（`notify-player` 默认 true；最多展示 8 个、清理 `§` / 控制字符 / 截断）；不向其他玩家广播。
+- **失败降级**：超时 / 无法连接 / 401 / 403 / 429 / 5xx / 非法 JSON / UUID 不一致 / 响应过大 / 限流等只记录安全 WARN（不含 API Key / 原始响应体），不踢人、不阻止进服、不向玩家刷失败消息；同 UUID 的限流 / 回调异常日志 60 秒节流；不跟随 HTTP 重定向（防 Key 外泄）；响应体上限 1 MiB。
+- **管理员命令**（权限 `ysmplatform.admin`，默认 `op`，`plugin.yml` 声明 + 执行器二次校验）：`/ysmplatform lookup <在线玩家名>` 实时查询并输出模型 id / 名称 / 版本；`/ysmplatform reload` 重载 config.yml 并清空缓存（格式错误保留原配置）；`/ysmplatform status` 查看状态、缓存 / 统计并异步探测后端可达性（用 nil UUID 实时 lookup，同时验证网络与 API Key）。输出永不含 API Key 明文。
+- **配置 `config.yml` 默认安全**：`api-base-url: ""`、`api-key: ""`（留空 = 后端查询未启用）、`lookup-timeout-seconds: 3`、`cache-seconds: 300`、`failure-cache-seconds: 15`、`notify-player: true`、`trigger-client-sync: false`、`max-concurrent-requests: 2`、`max-queued-requests: 32`、`log-level: "INFO"`、`command-templates: []`。API Key 只保存在配置文件与 HTTP 请求头，日志 / 命令 / `toString` 均脱敏；非法 URL（非 http/https、带 userinfo / query / fragment）或含空白 / 控制字符的 Key 被拒绝并禁用远程查询。
+- **默认不自动执行外部命令**：`command-templates` 默认空；如服主填写，仅在一次新的成功查询且模型数 ≥ 1 时在主线程为每个模板执行一次控制台命令；占位符只支持 `{player}`（服务端在线玩家名）与 `{uuid}`，不支持模型名 / Key；模板含控制字符 / 非法占位符会被拒绝；插件不预设、不拼写任何 `/ysm` 指令，不假定 `/ysm` 存在。
+- **不发送 YSM 协议 / 自有客户端 payload**：不研究、不实现、不发送任何 YSM 网络数据包 / 频道 / payload；插件不注册任何频道、不调用 `sendPluginMessage`；`trigger-client-sync` 仅为默认 `false` 的未实现占位，设为 `true` 只记录 WARNING 并在 `status` 显示已忽略；`client-mod/` 本阶段零改动。Paper→Forge 47.3.0 的源码层面可行路径与实际 API 名称、未验证风险见 `STAGE3_RESEARCH.md` 第 3 节；待未来有真实图形 Forge 客户端环境后再作为可选扩展评估。
+- **其他边界**：不自动切模、不做客户端广播；不发送客户端令牌 / 网页 JWT 给服务器或其他玩家；保留后端 API Key 鉴权、客户端令牌 UUID 校验、现有下载 / 校验 / 提示逻辑；不新增支付 / 订单 / 购买 / 抽成；不直接读平台数据库；不修改阶段一 / 二已有业务逻辑（除后端 lookup 可选 `version` 增量）。
+
+### 21.2 配置示例（`plugins/YsmPlatformBridge/config.yml` 关键项）
+
+```yaml
+api-base-url: "http://127.0.0.1:8000"      # 生产改为 https://你的平台域名
+api-key: "ysm_替换为后台生成的APIKey"
+lookup-timeout-seconds: 3
+cache-seconds: 300
+failure-cache-seconds: 15
+notify-player: true
+trigger-client-sync: false                  # 未实现，保持 false
+max-concurrent-requests: 2
+max-queued-requests: 32
+log-level: "INFO"
+command-templates: []                       # 默认不执行任何外部命令；插件不预设 /ysm
+```
+
+首次启动生成的完整 `config.yml` 含中文注释，可在 `server-plugin/src/main/resources/config.yml` 查看默认值。API Key 在平台后台「API Key」创建，明文只显示一次，不要提交到 Git / 截图。
+
+### 21.3 自动化与真实冒烟结果（本轮实际执行）
+
+| 项目 | 结果 |
+| --- | --- |
+| 后端全量 `pytest`（`backend/`，`.\.venv\Scripts\python.exe -m pytest -q`） | **128 passed, 46 warnings**（原 125 项全部通过 + 新增 `tests/test_stage3_plugin_lookup.py` 3 项；原 `test_models_access.py` 默认 lookup 精确契约未改动仍通过） |
+| 客户端 `mc_gradle build` | **BUILD SUCCESSFUL**；客户端源码本阶段未改动；JUnit 默认 **51 passed + 1 skipped**（真实后端 E2E 默认跳过） |
+| 服务端插件 `mc_gradle build`（`server-plugin/`） | **BUILD SUCCESSFUL**；JUnit **42 passed**（0 failed / 0 skipped：配置 7、lookup HTTP 14、命令权限 11、加入协调 10）；jar `server-plugin/build/libs/ysm-platform-server-0.3.0.jar` |
+| 真实 Paper 1.20.1 冒烟（`paper-1.20.1-196.jar`，Java 17.0.8，临时目录，未提交） | `online-mode=true` 插件加载启用；默认配置 `status / reload / lookup Steve（离线）` 正常；配置真实临时后端后 `ysmplatform status` 显示“后端探测：可达，API Key 有效（HTTP 200，耗时 88 ms）”；后端停止后 `status` 显示“后端探测：失败 —— 无法连接后端...插件已降级：不踢人、不阻止进服”，服务器持续正常运行；`online-mode=false` 时插件记录 `不支持离线 UUID，仅正版在线` 并停用；Paper 全日志不含 API Key 明文 |
+| 实际验证边界 | 本机没有图形 Minecraft 客户端 / 正版游戏会话：**真实正版玩家进服聊天栏显示**仅由 Mockito 单元测试覆盖，待人工验收；**Spigot 1.20.1 实机**未运行（仅用 Bukkit 公共 API，预期兼容）；**自有客户端 payload / Forge 47.3.0 客户端联动**本阶段未实现、未验证；真实 Microsoft OAuth 与真实图形客户端 + YSM 的手动验收仍按阶段二清单 |
+
+### 21.4 非开发者手动验收步骤
+
+#### 准备
+
+1. **启动后端（本地测试模式）**：双击仓库根目录 `start-backend.cmd`；确认黑色窗口显示服务运行在 `http://127.0.0.1:8000`，浏览器打开 `http://127.0.0.1:8000/api/health` 能看到 `{"status":"ok",...}`。本地测试需 `.env` 中 `DEV_TEST_LOGIN_ENABLED=true`（生产必须 false；生产用 Microsoft OAuth 管理员登录）。
+2. **创建 API Key**：浏览器打开 `http://127.0.0.1:8000/admin/` → 本地测试模式点 **TestAdmin** 管理员登录 → 侧栏「API Key」→ 新建（例如名称 `paper-local`）→ 复制只显示一次的 `ysm_...` 明文，妥善暂存。
+3. **准备一个授权模型给测试玩家**：用作者账号（TestAuthor 或真实作者）上传一个 `.ysm` 模型；记下准备进服的**正版账号真实 UUID**，在模型的「授权管理」→「手动授权」填入该 UUID。若暂时没有模型，进服提示应显示“当前账号没有已授权的模型。”也属正常。
+4. **准备 Paper 1.20.1**：下载 Paper 1.20.1（官方 <https://papermc.io/downloads/paper>），放到一个空文件夹；新建 `eula.txt` 写 `eula=true`；`server.properties` 保持 **`online-mode=true`**（默认）；安装 Java 17。首次可先运行 `java -jar paper-1.20.1-196.jar --nogui` 生成配置（本验收用 build 196 冒烟通过），看到 `Done (...)` 后在控制台输入 `stop` 关闭。
+5. **放入插件**：把 `server-plugin/build/libs/ysm-platform-server-0.3.0.jar` 复制到该 Paper 文件夹的 `plugins/` 目录；重新启动服务器。
+
+#### 步骤与预期
+
+1. **首次启动（默认空配置）**：控制台应出现
+   - `[YsmPlatformBridge] Enabling YsmPlatformBridge v0.3.0`
+   - `... v0.3.0 已启用：后端查询未启用（未配置 api-base-url 与 api-key）...外部命令模板=未配置（不执行任何外部命令）...trigger-client-sync=false...`
+   - 生成 `plugins/YsmPlatformBridge/config.yml`。此时不会请求后端、不会踢人，玩家进服无授权提示。
+2. **配置后端**：打开 `plugins/YsmPlatformBridge/config.yml`，把 `api-base-url` 改为 `"http://127.0.0.1:8000"`，`api-key` 改为步骤 2 的 `ysm_...`（保留引号；不要改 `trigger-client-sync` / `command-templates`）。保存后在服务器控制台执行：
+   - `ysmplatform reload`：预期输出 `[YSM 平台] 配置已重载：后端查询已启用（地址 http://127.0.0.1:8000，API Key 已配置且不显示）...`、`缓存已清空...`。
+   - `ysmplatform status`：预期在 `正在探测后端可达性...` 之后出现 `[YSM 平台] 后端探测：可达，API Key 有效（HTTP 200，耗时 ... ms）。`；状态里 API Key 只显示“已配置（已脱敏，不显示）”，绝不出现 `ysm_...` 明文。
+3. **正版玩家进服**：用步骤 3 授权的**正版账号**登录 Minecraft 1.20.1（Forge 客户端可装 YSM 与阶段二客户端模组；也可先用原版客户端验证服务端插件）→ 多人游戏连接 `127.0.0.1:25565`（端口以 `server.properties` 为准）→ 进入后：
+   - **仅该玩家本人**聊天栏出现 `[YSM 平台] 当前账号已授权 N 个模型：<模型名>（<版本>）、...`；若未授权任何模型则显示 `[YSM 平台] 当前账号没有已授权的模型。`。其他在线玩家不会收到该提示。
+   - 控制台会有该玩家进服查询日志（成功为 FINE，默认 INFO 级别不显示；失败会在控制台出现一条 `授权查询失败（已降级，不踢人、不阻止进服）...`）。管理员可执行 `ysmplatform lookup <该玩家名>`：预期输出 `玩家 <名>（<UUID>）授权查询成功，耗时 ... ms：`、`已授权模型（N 个）：`、` - #<id> <模型名>（版本 <版本>）`；没有模型时输出 `（无有效授权模型）`。再次 `ysmplatform status` 可看到缓存条目 / 请求 / 成功计数变化。
+   - 非 OP 玩家执行 `/ysmplatform ...` 应收到无权限提示（`ysmplatform.admin` 默认仅 OP）。可给普通玩家临时 OP 验证完整命令。
+4. **手动触发客户端同步**：本阶段**不支持从服务端触发客户端同步**（`trigger-client-sync` 是未实现的占位，即使改为 `true` 也只在控制台出现 WARNING 并被忽略，`status` 显示已忽略，玩家不会收到任何频道消息）。客户端同步仍按阶段二方式由玩家自己执行 `/ysmplatform sync`（客户端需已用独立客户端令牌登录、平台地址指向同一后端）；服务端插件只负责查询 / 提示授权模型，不代替客户端下载，不执行任何 `/ysm` 指令、不切模。
+5. **后端不可达降级**：回到后端黑色窗口按 `Ctrl+C` 停止后端（或临时把配置 `api-base-url` 改为不可用端口并 `reload`）。让玩家重新进服（或控制台执行 `ysmplatform status`）：
+   - 预期控制台出现一次 `WARN ... 授权查询失败（已降级，不踢人、不阻止进服） ... 原因=无法连接后端`；`status` 显示 `[YSM 平台] 后端探测：失败 —— 无法连接后端（耗时 ... ms）。插件已降级：不踢人、不阻止进服。`，服务器与插件保持启用。
+   - 玩家**正常进服不被踢**；聊天栏不出现失败报错（也不会收到授权列表提示）；不会向其他玩家发任何内容。后端故障期间进服请求会被失败短缓存（默认 15 秒）抑制，避免重复刷日志。
+   - 重新启动后端，等待 15 秒以上或执行 `ysmplatform reload`，再执行 `ysmplatform status` 应恢复“后端探测：可达，API Key 有效”。
+6. **离线模式守卫**：停止服务器，把 `server.properties` 的 `online-mode` 改为 `false` 后启动：控制台预期出现 `ERROR ... 检测到 online-mode=false：不支持离线 UUID，仅正版在线。YsmPlatformBridge 已停用，不会伪造玩家 UUID。`，随后插件停用（`ysmplatform` 命令不可用属预期）。验收完把 `online-mode` 改回 `true` 重启。
+7. **安全自检**：在服务器控制台 / `logs/latest.log` 中搜索你的 API Key 明文，应**搜不到**；`status` / `reload` / `lookup` 输出中同样没有。检查 `plugins/YsmPlatformBridge/config.yml` 的 `command-templates` 保持 `[]`（默认不执行任何外部命令）；`server-plugin` 不依赖 / 不调用 YSM 命令，不注册任何频道。验证完成后关闭测试服务器与后端；不要把含真实 API Key 的配置提交到 Git。
+
+### 21.5 本轮改动文件
+
+- 后端：`backend/app/routers/users.py`、`backend/app/schemas.py`（可选 `include=version` 最小增量）、新增 `backend/tests/test_stage3_plugin_lookup.py`。
+- 服务端插件：新增 `server-plugin/`（`build.gradle`、`settings.gradle`、`gradle.properties`、Gradle wrapper、`src/main`、`src/test`、`README.md`）。
+- 文档与忽略：新增 `STAGE3_RESEARCH.md`；更新 `README.md`、`SPEC.md`、`PROGRESS.md`、`.gitignore`。
+- `client-mod/` 未改动；没有本机绝对路径进入仓库；未 push。
+
+## 22. 修复：软删除账号不再占用 UUID + 恢复被误删账号（2026-12-30）
+
+### 22.1 问题与根因
+
+- 现象：绑定真实正版 UUID 的账号被软删除后，重新注册 / 开发者测试账号绑定提示“该 Minecraft UUID 已被账号 `<旧用户名>` 绑定”；管理后台「用户管理」默认只展示未删除账号，已删除账号不可见也无法恢复。
+- 根因：旧 `users` 索引 `uq_users_verified_minecraft_uuid(minecraft_uuid) WHERE minecraft_verified_at IS NOT NULL` 只按“已验证”过滤，没有排除 `deleted_at IS NOT NULL` 的墓碑行，旧已验证账号软删除后仍占用 UUID；同时 `dev-test-accounts` 绑定冲突查询也未过滤 `deleted_at`。检查确认 SQLite `users.minecraft_uuid` 列本身无全局 `UNIQUE`（全局唯一的仍是 `username`），实际阻塞来自旧部分唯一索引；`init_database()` 迁移现在会删除旧索引。
+
+### 22.2 修复内容
+
+- **新部分唯一索引**（ORM 与 `init_database()` 同步，SQLite / PostgreSQL）：
+  ```sql
+  CREATE UNIQUE INDEX uq_users_minecraft_uuid_active
+  ON users (minecraft_uuid)
+  WHERE deleted_at IS NULL;
+  ```
+  软删除墓碑保留原 UUID 与验证时间供审计 / 恢复，但不占用 UUID；未删除账号间共享同一非空 UUID 仍被数据库拒绝。
+- **幂等迁移**：`init_database()` 自动 `DROP INDEX IF EXISTS uq_users_verified_minecraft_uuid` → 处理旧约束下可能存在的活跃重复（按 UUID 分组，优先保留已验证 > active > id 较小者；其余仅清空 `minecraft_uuid` 并保留账号，不删除任何数据）→ `CREATE UNIQUE INDEX IF NOT EXISTS uq_users_minecraft_uuid_active ... WHERE deleted_at IS NULL`。应用启动与 `scripts/migrate_phase2.py` 均执行同一迁移，可重复运行；`server-plugin/` 与 `client-mod/` 未改动。
+- **重新注册 / 绑定**：
+  - 真实 Microsoft OAuth 与本地 `dev-login/simulate-microsoft` 查找已验证账号时过滤 `deleted_at IS NULL`：软删除账号不再拦截同一正版 UUID，重新验证会创建新的已验证账号（旧墓碑保留 `deleted`）；并发 `IntegrityError` 回退也只查未删除账号。
+  - 新约束下历史“未验证手填 UUID + 同一 UUID 已验证账号”不能并存：新验证账号接管前，历史同 UUID 的未验证未删除账号仅释放 `minecraft_uuid`（不删除、不升级、仍可原密码登录）；迁移也会对旧库活跃重复做同样消歧。
+  - `PATCH /api/admin/dev-test-accounts/{account}` 冲突检查改为其他 `deleted_at IS NULL` 且 UUID 相同的账号：已软删除账号不再误报占用；活跃账号占用仍返回 409 `minecraft_uuid_conflict`。
+- **管理员恢复**：
+  - `POST /api/admin/users/{user_id}/restore`（管理员 JWT；非破坏性、无需删除确认、幂等）：清除 `deleted_at`、`status=active`，保留用户名 / 角色 / UUID / 验证时间 / 授权 / 通知 / 仍为 active 的客户端令牌；返回 `AdminUserOut`。若 UUID 已被另一个未删除账号占用 → 409 `detail.code=minecraft_uuid_conflict`（不修改）；若显示名被其他未删除账号占用 → 自动追加后缀；不存在 404；未删除账号调用原样返回。
+  - 管理后台「用户管理」加载 `/api/admin/users?include_deleted=true`，已软删除账号显示徽标“已软删除（可恢复）”与「恢复账号」按钮，点击调用恢复接口后刷新；其他账号操作保持不变。
+- **本机数据已恢复**：实际 SQLite `backend/data/yes.db` 已执行迁移并恢复被误删的已验证账号 `id=8`（`ambiel_f6bf60` / 显示名 `Ambiel` / `status=active` / `deleted_at=NULL`，保留真实正版 UUID、验证时间、active 客户端令牌与 active 授权）；更早的未验证旧墓碑 `id=5 / ambiel` 保持 `deleted`（不占用 UUID）。修改前已备份到被忽略的 `backend/.test_runs/yes.db.pre-uuid-fix-*.bak`；数据库与备份均未提交。
+
+### 22.3 自动化验证
+
+- 新增 `backend/tests/test_uuid_soft_delete_restore.py` 9 项：全新库部分唯一索引（未删除重复被 DB 拒绝；软删除后同 UUID 可新建；多个墓碑可共存）；旧索引存在 + 已删除已验证墓碑迁移后旧索引移除 / 新索引生效 / 新活跃账号可同 UUID；软删除后 dev 模拟登录重新注册新账号且旧墓碑保留；历史未验证同 UUID 账号释放占用并可原密码登录；dev 测试账号绑定忽略已删除账号但仍阻止活跃占用；管理员恢复后 active、原 JWT / 客户端令牌恢复可用、默认列表重现、幂等、权限与 404；UUID 已被新账号占用恢复 409 且不修改；显示名冲突自动加后缀；用户管理前端加载 include_deleted 与恢复按钮契约。
+- `backend/tests/test_microsoft_oauth.py` 新增真实 OAuth Mock 软删除后同 UUID 重新注册创建新账号 1 项，并断言历史未验证同 UUID 账号释放 UUID；`test_platform_meta.py` 更新迁移断言（旧索引不存在、新索引 `WHERE deleted_at IS NULL`、历史重复消歧保留账号）并把恢复接口加入 OpenAPI 契约。
+- 后端全量 **138 passed, 46 warnings**；`node --check backend/app/static/app.js` 通过。本次不 push，等验收后另行提供临时 Token。
+
+## 23. 阶段三路线纠正：取消 Paper/Spigot 插件，改为 Forge 1.20.1 服务端模组（2026-12-30，仅文档 + 调研）
+
+> **历史存档说明**：本节记录路线纠正时点（提交 `ef32f46`）的决策与调研摘要；其中“`server-plugin/` 未删除 / `server-mod/` 尚未实现 / 后端 `include=version` 保留 / 待确认问题”等表述已被后续确认与实施取代。最终状态：`server-plugin/` 已由清理提交 `28b2a66` 物理删除，后端 `include=version` 已回退，Forge 服务端模组 Phase 3A 已实现，见第 24 节。
+
+### 23.1 立即执行事项与旧代码处置
+
+- **暂停 / 停止 Paper/Spigot 插件实现**：不再编写任何 `server-plugin/` 代码。检查 `git status` 时工作区干净，**没有未提交的 `server-plugin/` 文件**；旧 Paper 插件代码是上一轮已提交快照（`fd7b309`，`server-plugin/` 0.3.0），本轮**没有删除已提交代码**（遵守“本次只做路线文档 + 调研文档”），只在根文档与 `server-plugin/README.md` 标注已废弃并保留为历史存档，不构建、不使用、不继续维护；如需物理删除旧目录 / 回退后端 `include=version` 增量，需另开代码清理任务确认。
+- **本轮只做**：路线文档更新（`README.md`、`SPEC.md`、`PROGRESS.md`、`server-plugin/README.md` 废弃标记）+ 重写 `STAGE3_RESEARCH.md` 为新 Forge 1.20.1 服务端模组调研文档。**未创建 `server-mod/` 或任何 Forge 服务端模组代码；未改 `backend/`（业务代码 / 测试 / 数据库）、`client-mod/`、`server-plugin/` 源码；未重写阶段一 / 二；未 push。**
+- **保留**：阶段一、阶段二全部功能（OAuth / 市场 / 管理后台 / 管理员恢复账号 / 客户端令牌同步 / 下载校验替换提示等）与既有测试；`client-mod/` 0.2.0 不变。
+
+### 23.2 新方向与安全模型
+
+- **新阶段三**：Forge 1.20.1 服务端 + YSM 2.6.5 模组 + 本平台 Forge 服务端模组 / 兼容层；仅面向正版在线 Forge 服务器（`online-mode=true`，服务端 UUID 可信）。
+- **防小人不防君子，不做 DRM / 不做强控**：平台负责按正版 UUID 查询授权、客户端凭独立客户端令牌下载授权模型并落到玩家本地 YSM 目录并提示；模型一旦到服务端或客户端本地，服主 / 玩家如何复制、分发、修改，平台不负责，和本地局域网一样。平台接口权限仍保留：lookup 必须 `X-API-Key`；非公开模型不通过公开接口泄露；客户端令牌 `X-Minecraft-UUID` 校验继续保留；不向服务器 / 其他玩家发送客户端令牌或网页 JWT。
+- **明确边界**：不研究、不伪造、不发送 YSM 网络数据包 / 频道 / payload；同服玩家能否看到彼此模型依赖 YSM 原生服务端机制；不自动执行 `/ysm` 指令（默认不执行；除非后续确认安全且由服主显式配置）；不自动切模；不做客户端广播；不做平台支付 / 订单 / 抽成；服务端模组只用服务端 API Key 调后端 lookup，不直读数据库。
+
+### 23.3 调研结论要点（完整调研、来源与证据等级见 [STAGE3_RESEARCH.md](STAGE3_RESEARCH.md)）
+
+1. **Forge 构建**：Forge 1.20.1 + Forge 47.x；JDK 17（64 位），ForgeGradle 6.0.54（沿用 `client-mod` 实测基线）/ Gradle 8.8 / official mappings 1.20.1 / `reobfJar`；`META-INF/mods.toml`（Forge 1.20.1 格式，非 NeoForge）。服务端专用模组可构建为 universal jar，但应独立模块 / 独立 jar（建议 `server-mod/`、modId `ysm_platform_server`），`displayTest="IGNORE_SERVER_VERSION"`；不要把服务端代码塞进现有 `client-mod/`。专用服务器可用 MDK `runServer` 或正式 Forge 安装器 `--installServer` 运行；YSM 2.6.5 单 jar 同时装客户端与服务端（Windows / Linux x64）。
+2. **YSM 2.6.5 服务端原生机制**：服务端工作目录 `config/yes_steve_model/custom/`（无需授权）与 `.../auth/`（需 `/ysm auth` 授权）是模型放置目录；服务端启动扫描并生成 `cache/server` / `server_index` 等缓存（服务端配置 `world/serverconfig/yes_steve_model-server.toml`，含分发带宽 / 线程 / 超时等）。YSM 原生同步方向是 **服务端 → 客户端**：放在服务端 YSM 目录的模型由 YSM 原生同步给连入客户端，其他客户端不必手动预先放置该 `.ysm`；只存在某玩家本地的模型不会被 YSM 服务端自动上传分发，其他客户端没有该模型时无法看到（除非也主动放置 / 下载）。稳定 2.6.5 的 `/ysm auth` 控制能否使用 auth 模型，不是防提取 DRM。
+3. **可靠性风险**：官方 issue #444（仍 open）报告 YSM 2.6.5 专用服务器出现客户端只收到索引、模型数据 0 字节、永久“同步中”，Linux / Windows 服务端均复现；因此不能把原生同步当成平台保证，目标环境必须实测。3.0 快照（`dev/1.20` 默认分支）已改变目录 / 配置 / 按需同步，且官方标注不稳定；阶段三钉选 2.6.5 稳定版。
+4. **YSM 服务端命令 / 权限**：存在 `/ysm` 命令，`/ysm model reload`（OP≥2，全局重扫并分发变更）、`/ysm auth <targets> add|remove|all|clear`（OP≥2，改 YSM 授权）、`/ysm model set`（OP≥2，强制切模，含 `ignore_auth`）等；`/ysm ping` 无权限但只做版本检查。未发现适合平台自动调用的安全“单玩家刷新 / 提示”命令 → **平台模组默认不自动执行任何 `/ysm` 指令**，不自动 `auth`、不自动 `model set`；未来如允许 reload 仅服主显式配置、默认关闭。
+5. **平台服务端模组最小职责（调研建议，下一阶段再实现）**：监听 `PlayerEvent.PlayerLoggedInEvent`，取 `ServerPlayer#getUUID()`（服务端可信），异步 `GET /api/users/lookup/{uuid}?include=version` + `X-API-Key`，超时 / TTL 缓存 / 失败短缓存 / 同 UUID 去重 / 并发限流 / 失败降级（不踢人、不阻塞主线程、不刷屏、日志不含 Key），结果用于安全日志、管理员命令查询 / 状态、可选仅通知管理员。**可选服务端下载 / 准备授权模型到 YSM 目录目前缺少后端接口**（现有 lookup 仅元数据，下载接口要求用户 JWT 或客户端令牌，服务端 API Key 不能直接下载），如做需新增 API Key + 目标 UUID 有效授权的受控下载契约、校验哈希 / 大小 / 原子写 / 路径白名单，默认关闭；写入 `custom` 或 `auth`、自动 reload 均需服主明确决策并实机验证原生同步与 issue #444。**可选自有客户端通道**（Forge SimpleImpl）源码上可行但需改 `client-mod` 并重新验收，非 MVP 必须（客户端本来进服就会同步）。
+6. **降级方案**：若原生同步不可行 / 不可靠，服务端模组只做查询 / 记录 / 通知；客户端各自用现有令牌流程下载自己的授权模型（本人可见）；同服可见性由服主自行把模型放到服务端 YSM 目录或使用 YSM 原生方式处理，平台不保证同服互见、不做假安全或伪造协议。
+
+### 23.4 本轮变更与下一步
+
+- 本轮改动文件（均为文档）：`STAGE3_RESEARCH.md`（重写为 Forge 服务端模组调研）、`README.md`（本节 + 顶部 / 能力表 / 旧第 21 节废弃标记）、`SPEC.md`（路线 / 旧第 15 节废弃标记 + 新第 17 节）、`PROGRESS.md`（最新路线纠正记录）、`server-plugin/README.md`（顶部废弃标记）。提交信息：`docs: pivot stage3 to Forge server mod, drop Paper plugin`；**不 push**。
+- 旧 `server-plugin/` 代码、`backend/`、`client-mod/` 未在本轮修改；后端既有回归基线仍为 **138 passed, 46 warnings**，`client-mod` 仍为 **51 passed + 1 skipped**（本轮仅文档，不重跑全部构建）。
+- 当时的待确认问题已全部答复并实施（见第 24 节与 `STAGE3_RESEARCH.md` 第 6 节）：`server-plugin/` 已删除；使用 `server-mod/`、modId `ysm_platform_server`；Forge 基线 47.3.0；MVP 仅 Phase 3A；后续可选均默认关闭不实现；当前无多客户端真实验收环境，issue #444 待手动验收。
+
+## 24. 阶段三 Phase 3A 实现：Forge 1.20.1 服务端模组 `server-mod/`（2026-12-30，已完成）
+
+> **历史说明**：Phase 3A 仅完成查询 / 缓存 / 管理员命令的 MVP；随后用户纠正方向并要求 Phase 3B 自动下载模型 + 自动调用 YSM 授权/刷新，当前有效交付与边界以第 25 节与 `server-mod/README.md`（0.2.0）为准。本节保留 Phase 3A 实现 / 清理 / 测试记录。
+
+### 24.1 清理废弃 Paper 路线（独立提交 `28b2a66`）
+
+- `git rm -r server-plugin/` **物理删除**整个旧 Paper/Spigot 插件目录（源码 / Gradle wrapper / README 共 27 个文件）并删除本地构建产物（`server-plugin/build`、`.gradle` 等忽略目录一并移除）；**未重写 git 历史**，旧代码仍可在提交 `fd7b309` 历史中查看。
+- 回退后端 `include=version` 增量：`backend/app/routers/users.py`、`backend/app/schemas.py` 恢复到阶段三之前版本（移除 `LookupDetailOut` / `LookupModelDetailOut` / `include` 参数分支）；删除仅测试该增量的 `backend/tests/test_stage3_plugin_lookup.py`（3 项）。该增量无其他调用方（新 Forge 模组不请求它）。`GET /api/users/lookup/{uuid}` 恢复原精确契约：`{"uuid":"...","models":[{"id":1,"name":"..."}]}`，`X-API-Key` 鉴权 / 401 / 422 / 有效授权过滤 / 脱敏不变；阶段一 / 二与账号 UUID 修复测试全部保留。
+- `.gitignore` 移除 `server-plugin/` 条目，新增 `server-mod/build/`、`server-mod/.gradle/`、`server-mod/run/`。
+- 文档同步：Paper/Spigot 插件路线已取消并删除，阶段三主线为 Forge 1.20.1 服务端模组。
+
+### 24.2 新模块 `server-mod/`（modId `ysm_platform_server`，0.1.0，Phase 3A MVP）
+
+- **构建**：Forge 1.20.1 + Forge 47.3.0 基线（与客户端一致；47.4.x 仅兼容说明 / 可选验证，不阻塞）；JDK 17（64 位）；ForgeGradle 6.0.54 + Gradle 8.8 + official mappings 1.20.1 + `reobfJar`；foojay 0.7.0 自动解析工具链；`server-mod/gradle.properties` **不写本机 JDK 路径**（通过 `JAVA_HOME` 或仓库外用户级 `org.gradle.java.home` 提供 JDK17，README 已说明）。`META-INF/mods.toml`：modId `ysm_platform_server`、version `0.1.0`、`displayTest="IGNORE_SERVER_VERSION"`、依赖 forge `[47,)` / minecraft `[1.20.1,1.21)`；`pack.mcmeta` pack_format 15。产物 `server-mod/build/libs/ysm-platform-server-mod-0.1.0.jar`（约 53 KB，不含 Forge / Gson / NightConfig 依赖）。
+- **仅专用服务器启用**：`@Mod` 构造时检查 `FMLEnvironment.dist == Dist.DEDICATED_SERVER`；物理客户端 / 集成服务器（单人或 LAN 内置服）只打印一次禁用说明、不注册事件、不读配置、不做查询；`mods.toml` `IGNORE_SERVER_VERSION` 使未装本模组的客户端不显示红叉。
+- **配置 `config/ysm_platform_server.toml`**（首次启动由 `SettingsStore` 用 NightConfig TOML 生成带中文注释的默认文件；缺失键追加不覆盖已有值；非法值回退默认并输出不含 Key 值的配置提示）：
+  - `api_base_url: ""`（默认空 = 后端查询未启用；仅 http/https 绝对地址，可带路径前缀，拒绝 userinfo/query/fragment）；
+  - `api_key: ""`（默认空；只保存在配置文件与 `X-API-Key` 请求头；日志 / 命令 / 状态 / 异常 / `toString` 永不打印；含空白或控制字符时拒绝并禁用远程查询）；
+  - `lookup_timeout_seconds: 3`（1..60）；
+  - `cache_seconds: 300`（0..86400，成功结果按 UUID TTL 缓存）；
+  - `failure_cache_seconds: 15`（0..3600，失败短缓存，避免后端故障刷日志 / 刷请求）；
+  - `max_concurrent_requests: 2`（1..16）、`max_queued_requests: 32`（0..1024，0 = 不排队，满则立即限流降级）；
+  - `notify_ops: true`（进服查询成功仅向在线 OP（权限等级 ≥2）发一行摘要，0 模型也有提示；不发普通玩家、不广播、失败不通知）；
+  - `require_online_mode: true`（**正版在线检查开关，默认安全**：服务端 `MinecraftServer#usesAuthentication()` 为 false 且开关为 true 时，启动 / reload 明确 WARN `检测到服务端 online-mode=false：不支持离线 UUID，仅正版在线；已拒绝自动查询与管理员查询（不会伪造玩家 UUID）`，自动查询 / 手动 lookup / status 探测全部拒绝；仅测试环境可显式 false，会额外警告不推荐）。
+- **进服查询**：`@Mod` 实例监听 `PlayerEvent.PlayerLoggedInEvent`（`MinecraftForge.EVENT_BUS`，仅 dedicated）→ `event.getEntity() instanceof ServerPlayer` → `ServerPlayer#getUUID()`（online-mode 下服务端可信，不信任客户端自报）与 `getGameProfile().getName()` → `PlatformRuntime.onPlayerJoin`：在线守卫通过且网关启用时调用 `LookupService.lookup(uuid,false)`，立即返回 `CompletableFuture`，HTTP 在守护线程池执行（不阻塞服务器主线程）；成功回调经 `MinecraftServer#execute` 切回主线程后才通知 OP。
+- **HTTP lookup**：JDK 17 `java.net.http.HttpClient`（HTTP/1.1、连接 / 请求超时 = `lookup_timeout_seconds`、`Redirect.NEVER` 不跟随重定向防 Key 外泄）`GET {api_base_url}/api/users/lookup/{uuid}`，请求头 `X-API-Key`、`Accept: application/json`、`User-Agent: ysm-platform-server-mod/0.1.0 (Forge 1.20.1)`；Gson 解析并严格校验返回 `uuid` 等于请求 UUID、`models` 为数组、正整数 id、非空名称（忽略未来可能扩展的额外字段；当前后端仅返回 id/name）；响应体上限 1 MiB。状态映射：SUCCESS / UNAUTHORIZED(401) / HTTP_ERROR(403,429,其他非 200) / TIMEOUT / UNREACHABLE / INVALID_RESPONSE / NOT_CONFIGURED / RATE_LIMITED / INTERRUPTED / SHUTDOWN。
+- **缓存 / 并发 / 限流**：成功 TTL `cache_seconds`；可缓存失败短 TTL `failure_cache_seconds`；同 UUID `inFlight` 合并返回同一 future；固定线程池 + `ArrayBlockingQueue`（容量 0 用 `SynchronousQueue`）+ `AbortPolicy`，满则 `RATE_LIMITED` 不缓存拒绝结果；`probe()` 使用 nil UUID 实时请求且不写缓存；`close()` 完成为 `SHUTDOWN`、清缓存、shutdownNow；统计 requests / successes / failures / cacheHits / deduplicated / rejected。
+- **失败降级**：超时 / 无法连接 / 401 / 5xx / 非法响应 / 响应过大 / 限流等只写安全 WARN（不含 Key / 原始响应体），同 UUID 限流 / 回调异常日志 60 秒节流；不踢人、不阻止进服、不向玩家 / OP 发失败消息；服务端继续运行。成功后仅打 DEBUG 摘要；`notify_ops` 为 true 时主线程向在线 OP 发送 `[YSM 平台] 玩家 <名>（<uuid>）进服查询成功：已授权 N 个模型：...`（模型名清理 `§` / 控制字符并截断，最多展示 8 个；0 个提示“当前没有已授权的模型”）。
+- **管理员命令（Brigadier，`/ysmplatform`，OP 权限等级 ≥ 2，控制台可用；注册 `.requires` + 处理器二次校验）**：
+  - `/ysmplatform lookup <在线玩家名>`：离线守卫未通过 → 明确拒绝；玩家不在线 / 后端未启用 → 提示；否则实时强制刷新查询，完成后切回主线程输出玩家名、UUID、耗时、`#id 名称` 列表（无模型提示无有效授权模型；失败输出安全原因）；仅回复命令执行者（`sendSuccess(..., false)`），不通知其他 OP，不泄露 Key。
+  - `/ysmplatform status`：输出版本 / 专用服务器 Phase 3A、正版在线校验结果（通过 / 未通过 / 检查已关闭）、后端查询开关、API 地址、API Key 仅“已配置（已脱敏，不显示）/未配置”、超时缓存并发队列通知 OP、缓存条目与统计、配置提示；在线校验通过且后端启用时异步 `probe()` 输出 `后端探测：可达，API Key 有效（HTTP 200，耗时 ... ms）` 或 `后端探测：失败 —— <安全原因>（耗时 ... ms）。已降级：不踢人、不阻止进服。`；离线校验未通过时拒绝探测并说明。
+  - `/ysmplatform reload`：重新读取 TOML、重新评估正版在线守卫、重建 `LookupService` 并关闭旧服务 / 清空缓存；格式错误或应用异常保留原配置 / 原服务并回复失败；成功回复脱敏摘要、缓存已清空、警告与配置提示。
+- **明确不做（Phase 3A 范围外，本阶段未实现）**：不下载 / 不放置 / 不修改服务端模型文件；不自动执行任何 `/ysm` 指令（`/ysm model reload` / `/ysm auth` / `/ysm model set` 均不调用）；不自动切模；不修改 `client-mod/`；不注册任何自定义频道 / 不发送任何 payload / 不广播通知客户端；不解析 / 不伪造 YSM 协议、不引用 YSM 类；不做 DRM / 强控；不做支付 / 订单 / 抽成。后续可选：服务端模型准备（先补后端 API Key 受控下载接口，默认关闭，需服主显式确认写 `custom/` 可能被本服 YSM 玩家拿到 / 使用的风险，平台不自动 `/ysm auth`，`/ysm model reload` 仅未来显式配置且默认关闭、本阶段不实现）；自有 Forge SimpleChannel 通知客户端（需升级 `client-mod`，本阶段不实现；只依赖已装客户端现有进服同步）。
+- **安全模型**：防小人不防君子，不做 DRM；平台按正版 UUID 查询授权、客户端凭独立客户端令牌下载并落盘提示；模型到服务端或本地后的复制 / 分发 / 修改平台不负责；平台自身 API 权限保留（lookup 必须 `X-API-Key`、非公开模型不公开泄露、客户端令牌 UUID 校验）。YSM 原生同步调研结论、issue #444 待真实环境手动验收、后续可选服务端模型放置风险与默认关闭策略均记录在重写后的 `STAGE3_RESEARCH.md`。
+
+### 24.3 自动化测试、构建与真实冒烟
+
+| 项目 | 结果 |
+| --- | --- |
+| 后端全量 `pytest`（清理回退后） | **135 passed, 46 warnings**（原 138 − 回退 Paper `include=version` 测试 3；阶段一 / 二与账号 UUID 修复全部保留） |
+| 客户端 `mc_gradle cleanTest` + `test`（未改 `client-mod/`） | **BUILD SUCCESSFUL**；JUnit **51 passed + 1 skipped**（52 项，真实后端 E2E 默认跳过）；jar `client-mod/build/libs/ysm-client-0.2.0.jar` |
+| 服务端模组 `mc_gradle clean` + `build` | **BUILD SUCCESSFUL**；JUnit **39 passed**（0 failed / 0 errors / 0 skipped）：`ServerSettingsTest` 7（默认配置生成 / 读取 / 校验 / 脱敏 / 缺键追加 / 重载 / 非法 TOML 不泄露 Key）、`LookupServiceTest` 13（成功 GET 路径与 X-API-Key / 401 与 500 不泄露 Key 与响应体 / 超时且不阻塞调用线程 / 不可达 / 10 种非法响应 / 过大响应 / 成功 TTL 与强制刷新与 probe 不缓存 / 失败短缓存不重复日志 / 并发同 UUID 去重 / 有界并发队列限流 / 302 不跟随 / 缺配置零请求 / close 完成为 SHUTDOWN）、`AdminCommandHandlerTest` 9（OP 权限拒绝零操作 / lookup 参数与玩家与后端状态 / 离线拒绝查询与探测 / future 完成后投递且模型名清理无 Key / 空结果与失败降级 / status 脱敏统计与异步探测成功 / 探测失败降级 / 远程禁用与非法 Key 脱敏 / reload 转发与失败保旧配置）、`PlatformRuntimeTest` 10（默认配置零请求 / 离线模式明确警告且拒绝自动查询 / 显式关闭检查警告并允许 / 成功后仅通知 OP 且名称清理 / notify_ops=false 静默 / 未完成 future 不通知且主线程调度 / 失败静默与限流日志节流 / 空模型通知 / reload 换网关关旧网关与坏配置保旧 / 启动坏配置回退安全默认且不泄露 Key / OP 通知格式有界注入安全） |
+| 真实 Forge 1.20.1-47.3.0 专用服务器冒烟（`gradlew runServer` 临时目录，Java 17，`online-mode=true`，用后清理且未入库） | 模组在专用服务器加载并初始化：日志输出 `ysm_platform_server v0.1.0 ...` 与配置摘要（默认 `api_base_url/api_key` 空 → 后端查询未启用；`require_online_mode=true`）；首次生成 `config/ysm_platform_server.toml`（含全部默认键与中文注释，API Key 为空）；RCON 执行 `/ysmplatform status` 输出正版在线校验通过 / 后端未启用 / 缓存统计，`/ysmplatform reload` 输出配置已重载与缓存已清空，`/ysmplatform lookup Steve` 输出玩家当前不在线，`stop` 正常停服 |
+| JS 语法检查 | `node --check backend/app/static/app.js` 通过 |
+
+### 24.4 仍需手动验收项（不阻塞 Phase 3A）
+
+- 真实正版玩家进入 Forge 1.20.1 专服触发 `PlayerEvent.PlayerLoggedInEvent` 后的后端查询日志 / 在线 OP 聊天栏摘要（事件、异步回调、主线程投递由单元测试覆盖；真实客户端会话未在本机运行）。
+- 真实后端 API Key 探测（`/ysmplatform status` 在 Forge 专服 + 真实 FastAPI 后端下的 HTTP 200 / 401 / 后端停止降级）与在线玩家 `/ysmplatform lookup <玩家>` 实测（HTTP 行为已由 13 项 mock HTTP 测试覆盖；Forge 冒烟只覆盖默认空配置）。
+- Forge 47.4.x 兼容性（可选验证，不阻塞；基线 47.3.0 已构建并冒烟）。
+- YSM 2.6.5 专用服务器原生同步 + 多台真实客户端 + issue #444 风险（当前无多客户端 + 专服验收环境；Phase 3A 不依赖同步，也不修改 YSM 目录 / 不执行 `/ysm`）。
+- 后续可选服务端模型准备 / 客户端自有通道未实现，不在本阶段验收；真实 Microsoft OAuth 与阶段二图形客户端 + YSM 手动验收仍按原清单。
+
+### 24.5 本轮改动文件
+
+- 清理提交 `28b2a66`：删除 `server-plugin/` 全部 27 个跟踪文件、删除 `backend/tests/test_stage3_plugin_lookup.py`、回退 `backend/app/routers/users.py` / `backend/app/schemas.py`、`.gitignore` 移除旧插件条目。
+- Phase 3A 提交：新增 `server-mod/`（`build.gradle`、`settings.gradle`、`gradle.properties`、Gradle wrapper、`README.md`、`src/main/resources/META-INF/mods.toml`、`pack.mcmeta`、`src/main/java/...` 20 个源文件、`src/test/java/...` 5 个测试与支持文件）；`.gitignore` 新增 `server-mod/build/`、`server-mod/.gradle/`、`server-mod/run/`；更新 `README.md`、`SPEC.md`、`PROGRESS.md`、`STAGE3_RESEARCH.md`。`backend/`（除清理回退外）、`client-mod/` 无功能改动；**不 push**。
+
+## 25. 阶段三 Phase 3B：服务端自动下载模型 + 自动调用 YSM 原生授权与刷新（2026-12-30，已完成）
+
+> **历史说明**：本节记录 Phase 3B（`server-mod/` 0.2.0）的实现与边界；其中“授权撤销 / 无引用时立即删除平台管理文件”以及 `rescan` 立即清理的语义已被 Phase 3C（0.3.0）的 `pending_cleanup` 宽限期队列取代。当前有效行为、配置、命令与手动验收以第 26 节和更新后的 `server-mod/README.md` 为准。
+
+### 25.1 方向与边界
+
+- 用户纠正 Phase 3A“只查询 / 不下载 / 不执行 YSM 指令在独立服务器无实际意义”：Phase 3B 在保留 Phase 3A 查询 / 缓存 / 异步 / 离线守卫 / 管理员状态的基础上，自动把该玩家被授权的平台模型下载、校验、放到服务端 YSM 模型目录，并自动以服务端控制台权限调用 YSM 原生授权 / 刷新命令。
+- 客户端模组保持现有逻辑不变（只下载自己授权模型到本地并提示，不自动执行任何 YSM 指令）；保留“防小人不防君子、不做 DRM”；仍保留平台 API Key、客户端令牌 UUID 校验、非公开模型不通过公开接口泄露。
+- 不伪造 YSM 网络数据包 / 协议；只使用 YSM 2.6.5 原生控制台命令与文件机制（不引用 YSM 类 / 不调用内部 API / 不开自定义频道 / 不自动切模 / 不做支付订单）：下载校验 / 文件替换 / YSM 命令 / 授权 / 刷新；不做 DRM / 防服主提取。
+
+### 25.2 YSM 2.6.5 实际调研结论（已写入 STAGE3_RESEARCH.md）
+
+- 调研证据：官方 Modrinth `2.6.5-forge+mc1.20.1` jar（`mods.toml` / 命令反馈文本 / 实际生产 Forge 1.20.1-47.3.0 专服 RCON 运行）、官方 issue #444、官方 Wiki、第三方可读源码镜像 OpenYSM-D（只核对服务端目录 / 命令 / 模型 ID 逻辑，未使用或记录任何网络包格式）。
+- **模型目录**：YSM 2.6.5 递归扫描 `config/yes_steve_model/{builtin,custom,auth}/`；只有 `auth/` 下模型标记 `isAuth=true`，由 YSM auth 机制控制使用；`custom/` 模型无需授权。平台把模型放到 `config/yes_steve_model/auth/ysm-platform/platform-<平台模型id>.ysm`；YSM 服务端配置在 `world/serverconfig/yes_steve_model-server.toml`。
+- **YSM 模型 ID**：对 `.ysm` 文件是相对扫描根目录的路径（含 `.ysm`，`/` 分隔）；`auth/ysm-platform/platform-3.ysm` 的模型 ID 是 **`ysm-platform/platform-3.ysm`**（不加 `auth/` 前缀、不省略扩展名）。文件夹格式模型 ID 是 `ysm.json` 所在目录相对路径；本模组只生成单个 `.ysm`。
+- **授权命令真实语法 / 权限**：`ysm auth <targets> add|remove <model_id>`、`ysm auth <targets> all|clear`；权限等级 ≥2（服务端控制台源权限 4 可用）；`<targets>` 是 `EntityArgument.players()`，只接受**在线玩家名 / 选择器**，不是离线 UUID；`add` 检查 `ServerModelManager.getServerModelInfo().containsKey(model_id)`，不存在输出 `not exist` 且不生效。本模组使用进服在线 `ServerPlayer` 的可信 profile 名（`online-mode=true` 下正版名）并二次校验玩家 UUID 在线。
+- **必须加引号**：实际 RCON 执行 `ysm auth Steve add ysm-platform/platform-3.ysm` 未加引号报 `Expected whitespace to end one argument, but found trailing data`（`StringArgumentType.string()` 未加引号不接受 `/`）；加引号 `ysm auth Steve add "ysm-platform/platform-3.ysm"` 才进入玩家解析（无在线玩家返回 `No player was found`）。本模组对模型 ID 做双引号 + 反斜杠转义。
+- **重载命令真实行为**：`ysm model reload` 控制台可用（权限 ≥2），同步返回 `Starting to reload...`，实际约 1 秒后服务端日志输出 `【YSM】All models have been reloaded, use time: ...`（异步；实际还把完成消息发服务器日志 `minecraft/MinecraftServer`，不回发起命令的 source）；有 `one another reloading task in progress`（中文“已有其它重载任务正在进行”）忙碌反馈；失败消息 `重载模型失败 / Reloading task failed`。实际 YSM 关闭重载时不会识别新放入文件 → 新模型 auth add 会 `not exist`。因此本模组顺序为：**文件就绪 → 派发合并 `/ysm model reload` → 观察真实完成日志（或失败 / 超时）→ 再执行 auth add / remove**；授权命令自身立即同步玩家 auth capability，不需要每个模型各刷新一次。重载忙碌自动延后合并重试，时间窗超过 `reload_timeout_seconds` 才失败。
+- **为什么不用 all / clear**：会把服主手动授给玩家的其它 YSM 模型一并改掉；本模组只 remove 清单中自己成功 add 的模型 ID，保护服主手动授权。
+- **服务端原生同步风险**：issue #444（2.6.5、Forge 47.4.23、`online-mode=false` 报告，Linux/Windows 复现，open）只记录为待真实多客户端手动验收风险；Phase 3B 只负责文件准备 / 原生 auth / 原生 reload，不伪造协议，不保证修复 YSM 上游同步；3.0 快照目录 / 配置不同，不混用。
+
+### 25.3 后端增量（最小、仅 API Key）
+
+- 新文件 `backend/app/routers/server.py`，在 `backend/app/main.py` 注册；`backend/app/schemas.py` 新增 `ServerLookupModelOut` / `ServerLookupOut`（不动旧 `LookupOut`）。
+- `GET /api/server/lookup/{minecraft_uuid}`（仅 `X-API-Key`，401 缺 / 错 / 禁用 Key）：只返回该 UUID 当前有效授权（`active` / 未到期 `pending_revoke`）且模型可用（`active` / `taken_down` / 未到期 `pending_delete`）的完整描述：`id, name, version, source_type, file_size, sha256_hash, download_url, requires_api_key`。私有模型对已授权 UUID 可用；`download_url` 仅出现在这个 API Key 接口；未授权 / 其它玩家不返回；`Cache-Control: no-store`。
+  - 上传模型：`download_url = /api/server/models/{id}/download?player_uuid=<canonical>`（相对路径由服务端模组与 `api_base_url` 拼接，不依赖反向代理 Host），`requires_api_key=true`。
+  - 外链模型：这里才返回原始 `download_url`，`requires_api_key=false`（服务端模组直连外链时不得携带平台 Key）。
+- `GET /api/server/models/{model_id}/download?player_uuid={uuid}`（仅 `X-API-Key`）：仅上传模型；再次校验模型存在 / 可下载 + 该 UUID 对模型有效授权；无授权 / 过期 / 删除 / 不存在统一 404 不确认存在；缺失本地文件 404 不回显路径；外链模型 409 要求走外链地址；成功返回文件（`X-Content-SHA256`、`Cache-Control: no-store`、下载文件名 `platform-<id>.ysm`）；日志不打印 Key。
+- 旧 `GET /api/users/lookup/{uuid}` 精确 `{uuid, models:[{id,name}]}` 契约 / 旧测试全部不回归；客户端令牌 / 网页 JWT、公开市场不泄露外链 / 私有模型逻辑未改。
+
+### 25.4 服务端模组 Phase 3B（`server-mod/` 0.2.0）
+
+- 新增 / 修改核心类：`AuthorizedModel`（扩展 version / sourceType / fileSize / sha256Hash / downloadUrl / requiresApiKey + 严格元数据校验）；`LookupService` 改用 `/api/server/lookup/{uuid}` 解析完整元数据；`ModelDownloadService`（JDK HttpClient 异步下载，平台上传地址带 `X-API-Key`、不跟随重定向，外链不带 Key 且可跟随重定向；`.ysm` 目标名 / Content-Length / 声明大小 / 实际大小 / SHA-256 / YSGP v1-v3 文件头校验；临时文件失败清理，不碰最终目标）；`YsmFileValidator`；`ModelSyncService`（核心状态机：清单 / 文件复用 / 原子替换 / 并发去重 / 异步下载后主线程应用 / 自动授权撤销 / 清理 / 重载合并）；`PlatformManifest` + `ManifestStore`（`config/ysm_platform_server_manifest.json`，原子写，损坏备份 `.corrupt-<ts>.bak` 重建空清单而不删文件）；`ServerScheduler` / `SyncReport` / `ModelSyncStatus` / `ModelSyncHandler`；`PlatformRuntime` 挂接异步同步处理器并扩展 `requestModelSync/requestModelRescan/modelSyncStatus`；`AdminCommandHandler` 新增 sync / rescan 与 status 同步状态 / 最近错误；`BrigadierCommands` 注册 `sync <player>` / `rescan`；`ForgeServerScheduler`、`ForgeYsmCommandBridge`（服务端控制台源 `createCommandSourceStack().withSource(捕获 source)` + 重载期间 Log4j root appender 观察实际 YSM 完成日志）、`YsmPlatformServerMod` 装配。
+- 新增配置默认值：`auto_download_models=true`、`auto_auth_enabled=true`、`auto_reload_enabled=true`、`keep_unreferenced_models=false`、`download_timeout_seconds=60`、`max_model_size_mb=100`、`reload_debounce_ms=1000`、`reload_timeout_seconds=30`；旧 TOML 自动补新键注释，不覆盖已有值；API Key 仍不出现在日志 / 命令 / 状态 / 异常 / 清单。
+- 行为：
+  - **下载 / 放置**：`auth/ysm-platform/platform-<模型 id>.ysm`；清单 + 实际文件大小 / SHA-256 与后端一致 → 复用不下载；缺失 / 不一致 / 作者更新 → 异步下载到同目录 `.part` → 严格校验 → 主线程再次校验 + `ATOMIC_MOVE` 替换 → 清单更新；下载 / 临时校验失败保留旧文件和旧清单、删除临时文件、不授权 / 不刷新；同模型同版本 `inFlightDownloads` 合并只下载一次；目标存在但不在清单（服主手动文件）→ 拒绝覆盖并报错，不下载、不授权；仅删除清单记录且位于 `auth/ysm-platform/platform-<数字>.ysm` 的平台管理文件，绝不删服主文件 / 其它 YSM 文件。
+  - **自动授权**：服务端控制台级源执行 `ysm auth <玩家名> add "<ysmModelId>"`（模型 ID 带引号）；离线 / 命令失败 / `not exist` / 权限错误均不记入清单；`auto_auth_enabled=false` 不改 YSM 授权 / 不清理文件，只下载并刷新等待服主手动授权。
+  - **合并刷新**：`ReloadCoordinator` 按 `reload_debounce_ms` 窗口合并多个玩家 / 多个模型请求为一次 `ysm model reload`；YSM 忙碌反馈 → 回队合并稍后重试直到超时；新文件 / 替换 / 删除 → 先一次重载，等真实完成（通过实际完成日志或命令反馈）后再授权；纯授权变更 / 撤销清理后必要时再合并刷新一次，同批文件已经刷新过不会重复；重载失败或超时 → 错误日志 + 最近错误，跳过新模型授权，不崩服；`auto_reload_enabled=false` 不调用重载命令并明确提示需服主手动刷新。
+  - **更新 / 撤销 / 清理**：作者更新同 id 新 version / hash / size → 替换同路径文件（YSM ID 稳定）→ 重载 → add；后端不再返回的模型 → 下次该玩家进服或手动 sync → remove 该玩家清单中的旧 YSM ID → 若无其他平台玩家引用且 `keep_unreferenced_models=false` → 删除平台文件 / 移除清单 → 合并刷新；仍被其他平台玩家引用则保留；`keep_unreferenced_models=true` 保留文件 / 清单；撤销 / 删除只操作平台清单，不执行 all/clear，不碰服主手动授权 / 文件。
+  - **管理员命令**：`lookup <player>` 仅查询展示；`sync <player>` 强制实时查询并触发完整 查询→下载校验→合并重载→授权/撤销→清理→必要时刷新 流程并异步回复摘要；`rescan` 校验平台清单 / 文件（缺失 / 损坏报告、按保留策略清理未引用平台文件、必要时刷新）；`status` 扩展 Phase 3B 开关、YSM 是否加载 / 版本、平台管理模型数 / 授权记录 / 待刷新等待数 / 重载进行中 / 活动中同步数 / 最近错误；`reload` 重读 TOML / 重建查询服务 / 清查询缓存（不自动重载 YSM）。全部 OP≥2（注册 `.requires` + 处理器二次校验）。
+
+### 25.5 测试、构建与真实专服验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 后端全量 `pytest`（含 Phase 3B 新测试） | **139 passed, 46 warnings**（59.13s）：原 135 全通过 + `tests/test_stage3b_server_download.py` 4 项（旧 lookup 契约保持不变 / 私有模型只对已授权 UUID 返回完整元数据 / 外链只在 API Key lookup 披露 / 下载二次校验 API Key + 有效授权 + 撤销缓冲与到期 / 下架 / 删除 / 缺失文件 404 不泄露路径 / 外链下载端点 409） |
+| 服务端模组 `mc_gradle clean` + `build` | **BUILD SUCCESSFUL**；JUnit **64 passed**（0 failed / 0 errors / 0 skipped）：`ServerSettingsTest` 7（含新配置默认值 / 缺键追加 / 非法值 / 脱敏）、`LookupServiceTest` 14（含新完整元数据严格解析 / 非法类型拒绝）、`ModelDownloadServiceTest` 4（平台 Key 仅发平台 / 外链不带 Key 且跟随重定向 / 错误 SHA / 错误 YSGP 头 / 大小不符 / 401 不泄露 Key 或响应体且旧目标不变、临时清理 / 超大元数据零请求）、`ManifestStoreTest` 3、`ModelSyncServiceTest` 14（新模型原子放置 + 异步重载完成后才授权、复用不下载、作者更新原子替换、下载 / 临时校验失败保旧、并发同模型下载去重、多模型 / 多玩家合并一次重载、撤销 remove + 无引用清理且不碰服主文件、他玩家引用保留 / keep 模式、三开关独立、目标冲突不覆盖、rescan 损坏报告与清理、重载失败跳过授权 / 忙重试、YSM 缺失零下载 / 非法元数据不删旧授权）、`AdminCommandHandlerTest` 11（含 sync / rescan / status 同步状态与权限）、`PlatformRuntimeTest` 11（含 join 成功委托同步处理器 / notify_ops=false 不影响同步 / 离线守卫同时阻止查询与同步） |
+| 服务端产物 | `server-mod/build/libs/ysm-platform-server-mod-0.2.0.jar`（约 126 KB，reobf，mods.toml 版本 0.2.0） |
+| 客户端 `mc_gradle cleanTest` + `test` | 最终强制重跑 **51 passed + 1 skipped**、BUILD SUCCESSFUL；`client-mod/` 零改动，jar `client-mod/build/libs/ysm-client-0.2.0.jar` |
+| 真实 Forge 1.20.1-47.3.0 正式 Installer 专服 + 实际 YSM 2.6.5 jar 冒烟（临时 ignored 目录，用后清理，不提交） | YSM + Phase 3B 0.2.0 正常加载；生成 YSM `config/yes_steve_model/{builtin,custom,auth,cache}` 与 `world/serverconfig/yes_steve_model-server.toml`；真实 `.ysm`（后端测试模型 3，2,495,016 字节）放到 `auth/ysm-platform/platform-3.ysm` 后 YSM `cache/server` 26→27；RCON 实际验证：`ysm model reload` 控制台源可用，返回 `Starting to reload...` 后约 1s 服务端日志 `All models have been reloaded`；未加引号 `ysm auth Steve add ysm-platform/platform-3.ysm` 报 trailing data，加引号 `ysm auth Steve add "ysm-platform/platform-3.ysm"` 语法通过并返回 `No player was found`（无在线玩家环境，实际玩家 add/remove 待游戏内验收）；Phase 3B `/ysmplatform status` 输出 `ysm_platform_server 0.2.0`、YSM 已加载 `2.6.5-forge+mc1.20.1`、平台管理模型=1、三开关 true；`/ysmplatform rescan` 识别清单中无引用的平台模型、删除 `platform-3.ysm`、更新清单为空、触发一次真实 `ysm model reload`，通过 Log4j 观察真实完成日志后 rescan `success=true removedFiles=1 errors=0 reloadRequested=true message=YSM 模型已刷新`；随后 status 显示平台管理模型=0 / 待刷新等待=0 / 重载进行中=false，YSM `cache/server` 回到 26；`/ysmplatform reload` 重读配置并补齐新键注释；`/ysmplatform sync Steve` 在无在线玩家时明确提示不在线；日志无 API Key |
+| JS 语法 | `node --check backend/app/static/app.js` 通过 |
+
+> 说明：真实专服冒烟使用实际生产 Forge + 实际 YSM 2.6.5 jar；ForgeGradle dev `runServer` 使用 official mappings，直接加载生产 YSM jar 会在 Mixin refmap 处失败（YSM `@Shadow` SRG 字段名不匹配），因此真实验收请使用正式 Forge Installer 安装的专服，不要用 dev `runServer` 判断 YSM 兼容性。本机没有真实正版图形客户端 / 在线玩家会话，自动进服下载 + auth add/remove + 客户端可见性仍需按 25.6 手动验收。
+
+### 25.6 管理员命令与游戏内验收步骤（真实 Forge 1.20.1 专服 + YSM 2.6.5）
+
+1. 正式安装 Forge 1.20.1-47.3.0 专服，`server.properties` `online-mode=true`，同意 EULA；`mods/` 放 `ysm-2.6.5-forge+mc1.20.1-release.jar` 与 `ysm-platform-server-mod-0.2.0.jar`；启动确认 `config/yes_steve_model/` 目录生成、日志有 YSM 加载与 `ysm_platform_server v0.2.0 ... Phase 3B`。
+2. 平台后端更新到含 `/api/server/*` 的版本并启动；管理员后台创建一个 API Key（`ysm_` 明文只显示一次）。上传/确保存在至少一个 `.ysm` 模型（`source_type=upload` 或 `url` 均可），在平台把该模型授权给测试正版玩家的 UUID；模型可以是私有（`is_public=false`）——服务端模组仍可对其授权 UUID 查询到完整元数据。
+3. 修改专服 `config/ysm_platform_server.toml`：`api_base_url` 指向真实后端、`api_key` 填新 Key；`/ysmplatform reload`，再 `/ysmplatform status` 应看到正版在线校验通过、后端探测可达 / API Key 有效、YSM 已加载版本、`auto_download_models=true`、`auto_auth_enabled=true`、`auto_reload_enabled=true`、平台管理模型=0。确认日志 / 命令输出无 Key 明文。
+4. 正版测试玩家 A（已装 YSM 2.6.5 与 `client-mod` 0.2.0）使用其已授权正版账号进入专服；观察专服控制台日志应出现 `平台管理模型已就绪 modelId=<id> ... ysmId=ysm-platform/platform-<id>.ysm`、`已请求 YSM 原生重载`、约 1 秒后的 `YSM 重载完成`、`已自动授予平台管理的 YSM 授权 player=<玩家名> modelId=ysm-platform/platform-<id>.ysm`；`config/yes_steve_model/auth/ysm-platform/platform-<id>.ysm` 存在且 SHA-256 与平台模型一致；`config/ysm_platform_server_manifest.json` 记录模型与 A 的 UUID 授权；`/ysmplatform status` 显示平台管理模型=1 / 授权记录=1 / 最近错误空；在线 OP 若 `notify_ops=true` 收到摘要。
+5. 玩家 A 在游戏内 YSM 模型选择界面应能看到并使用该 auth 模型（真实 auth 授权由 `ysm auth` 完成，客户端 auth 列表由 YSM 原生包同步）；另一台装了 YSM 的客户端玩家 B（未获该模型授权）进服后，若原生同步正常，YSM 可能缓存到服务端模型资源供渲染 A 使用，但 B 不能在 auth 列表中选用该模型；验证 YSM 2.6.5 原生同步是否完成（检查客户端 `cache/client`、不卡“同步中”；若复现 issue #444 记录现象，不修改协议）。
+6. 管理员在游戏内 / 控制台测试：`/ysmplatform lookup <玩家>`（仅查询展示）、`/ysmplatform sync <在线玩家>`（强制实时查询 → 下载校验 → 重载 → 授权 / 撤销 → 清理并回复摘要）、`/ysmplatform rescan`、`/ysmplatform status`（看最近错误 / 待刷新 / 管理数量）；非 OP 玩家执行应提示无权限（或命令不可见）；不安装 YSM 启动时 sync 应明确日志错误但不崩服。
+7. 更新验证：平台作者上传同模型新版本（`version` / 文件内容或哈希变化）→ 对在线玩家执行 `/ysmplatform sync`（或等待 `cache_seconds` 过期后重进；自动进服查询有 TTL 缓存）→ 服务端日志重新下载、SHA-256 更新、清单版本变化、合并重载一次；确认文件替换为新哈希、旧临时文件不存在、玩家可选到新版本（YSM 客户端缓存刷新）。
+8. 撤销 / 删除验证：平台撤销玩家 A 对该模型的授权（立即或等待 7 天缓冲结束 / 删除模型）→ 等 `cache_seconds` 过期后重进或 `/ysmplatform sync A` → 日志应 `remove "ysm-platform/platform-<id>.ysm"`（不含 `clear`/`all`），A 不再能在 auth 列表选用；若没有其他平台授权玩家引用该模型且 `keep_unreferenced_models=false`，平台文件被删除且清单移除，YSM 重载后 `cache/server` 对应缓存移除；若仍有玩家 B 的平台授权引用则文件保留；若先手动把 `keep_unreferenced_models=true` 再撤销，文件与清单保留用于以后复用。服主自行放在 `config/yes_steve_model/auth/` 或 `custom/` 的模型、以及服主手动 `/ysm auth` 授给玩家的其它模型必须保持不变。
+9. 失败 / 降级验证：临时停后端或填错 Key → `status` / 查询应显示安全错误、不踢人不禁用服务器；下载过程中断 / 后端返回篡改内容 → 旧模型保持可用、临时文件清理、日志不输出 Key / 响应体；关闭 `auto_download_models` / `auto_auth_enabled` / `auto_reload_enabled` 任一开关并 `/ysmplatform reload`，确认对应不下载 / 不授权 / 不重载并给出明确降级提示。
+
+### 25.7 仍需手动验收项（不阻塞自动化交付）
+
+- 真实正版玩家图形客户端进服触发 `PlayerLoggedInEvent` 自动下载 / 自动 auth / 重载 / OP 摘要全链路（本机无正版客户端会话，仅验证了真实专服命令 / 文件 / 重载日志集成与 64 项单元测试）。
+- 真实客户端之间 YSM 2.6.5 原生同步可视化、auth 模型可选 / 不可选行为、issue #444 回归（无多客户端主体验收环境）。
+- 游戏内 `/ysmplatform sync|rescan|status` 异步最终回复显示（控制台 RCON 已验证初始回复 / rescan 服务端完成；RCON 协议不保留延迟消息送达，玩家聊天最终摘要需游戏内确认）；Forge 47.4.x 可选验证。
+- 真实平台作者更新 / 撤销 / 删除在真实客户端上的端到端体验按 25.6 第 7-9 步验收。
+
+### 25.8 本轮改动文件与提交
+
+- 后端：`backend/app/routers/server.py`（新增）、`backend/app/schemas.py`、`backend/app/main.py`、`backend/tests/test_stage3b_server_download.py`（新增）；旧 `/api/users/lookup`、客户端令牌 / 网页 JWT 未改。
+- 服务端模组：`server-mod/` 版本 `0.2.0`（`gradle.properties`、`build.gradle` 产物版本、`src/main/java/...` 新增 `ModelSyncService` / `ModelDownloadService` / `PlatformManifest` / `ManifestStore` / `YsmFileValidator` / `FileHashes` / `ServerScheduler` / `SyncReport` / `ModelSyncStatus` / `ModelSyncHandler` / `DownloadOutcome` / `ModelArtifactDownloader` / `YsmCommandBridge` / `ForgeServerScheduler` / `ForgeYsmCommandBridge`，修改 `AuthorizedModel` / `LookupService` / `PlatformRuntime` / `AdminCommandHandler` / `BrigadierCommands` / `ForgeServerHost` / `YsmPlatformServerMod` / `ServerSettings` / `SettingsStore`；测试新增 `ModelDownloadServiceTest` / `ManifestStoreTest` / `ModelSyncServiceTest` 并扩展 `LookupServiceTest` / `AdminCommandHandlerTest` / `PlatformRuntimeTest` / `ServerSettingsTest` / `TestSupport`）；`server-mod/README.md` 重写为 Phase 3B 操作与验收手册。
+- 文档：`README.md`、`SPEC.md`、`PROGRESS.md`、`STAGE3_RESEARCH.md` 更新 Phase 3B 边界、调研结论、实际实现、测试与手动验收步骤。
+- 提交：`stage3b: server auto model download + ysm auth/reload`（本地提交，不 push）。未改阶段一 / 二既有业务逻辑与 `client-mod/`；未 push。
+
+## 26. 阶段三 Phase 3C 增量：无人授权平台管理模型宽限期自动清理（2026-12-30，`server-mod/` 0.3.0，已完成）
+
+### 26.1 总原则 / 边界
+
+- 在现有 `backend/`、`client-mod/`、`server-mod/` 增量修改，保留 Phase 3A 查询 / 缓存 / 管理员命令与 Phase 3B 自动下载 / 校验 / 原子放置 / 仓库原生 `ysm auth` / 合并 `ysm model reload` / 作者更新替换 / 平台清单等功能；**不重写**现有模块，不删除后端源文件，不删除客户端本地文件。
+- 不修改、不重打包任何 `.ysm` 文件；全仓无修改 `<free>` / `<hash>` 标签的代码（服务端下载校验只读检查 YSGP 头 / 大小 / SHA-256）；不碰 `<free>`；不做客户端广播；不伪造 YSM 协议 / 数据包 / 频道，只使用已确认的真实 YSM 2.6.5 原生命令语法。
+- 仅删除**平台管理清单内、位于 `config/yes_steve_model/auth/ysm-platform/` 的平台管理模型副本**与**平台自己授予的 YSM auth 残留**；绝不删除清单外文件、服主手动放入的服务端 YSM 文件 / 手动授权、后端源文件、客户端文件；不删除 API Key / 数据库等任何内容；不 push。
+- Phase 3B 的“授权撤销时立即删除无引用平台文件”和 `rescan` 立即清理语义已被本阶段取代：零引用先进入 `pending_cleanup` 宽限期队列，只有到期且再次确认满足安全条件才删除。
+
+### 26.2 已知引用如何追踪 / 明确限制
+
+- 服务端清单 `config/ysm_platform_server_manifest.json` 持久化：
+  - 平台管理模型字段：`platformId`（平台模型真实 id）、`name`、`version`、`sourceType`、`fileSize`、`sha256`（平台原始 SHA-256）、`relativePath`（相对 YSM auth 根目录，如 `ysm-platform/platform-3.ysm`）、`ysmModelId`、`updatedAt`、`downloadedAtMillis`（下载时间）、`cleanupState`（`active` / `pending_cleanup`）、`zeroReferencedAtMillis`（变为 0 引用的时间）、`cleanupDueAtMillis`（宽限期到期时间）、`cleanupCanceledAtMillis`（人工取消固定时间）、`knownReferencingPlayerUuids`（已知引用该模型的玩家 UUID 集合）。
+  - `players`：每个玩家 UUID 的平台已授予 YSM 模型 ID 集合（用于清理平台 YSM auth 残留；与已知授权引用分开）。
+  - `knownAuthorizations`：本服务端成功 lookup 观察过的玩家 UUID → 玩家名、最新授权平台模型 ID 集合、更新时间（已知引用权威来源；未下载 / 未管理的授权 id 也保存，待模型下载时 seed 引用）。
+- 更新引用时机：自动进服 lookup 成功（`syncPlayer` 内部先记录观察）、手动 `/ysmplatform sync <在线玩家>`（强制实时查询后记录）、管理员 `/ysmplatform lookup <在线玩家>` 成功（仅记录观察，不下载 / 不授权）、玩家进服 / 退出（`PlayerLoggedInEvent` / `PlayerLoggedOutEvent` 只更新在线状态并触发清理检查）；玩家通过平台后端的真实授权变化需下次查询（进服等待 `cache_seconds` 过期或手动 sync 强制刷新）才能被服务端观察到。退出不移除已知授权引用（只更新在线状态）。
+- 有该模型 id 出现在玩家最新成功查询结果中 → 加入 / 更新该 UUID 引用（宽限期内若模型 `pending_cleanup` 立即取消待清理，清 0 时间 / due）；不再出现 → 从该玩家引用移除；某平台管理模型引用数变为 0 且 `keep_unreferenced_models=false` 且未处于待清理 / 未被人工取消固定 → 标记 `pending_cleanup`（记录 0 引用时间与 `now + cleanup_grace_days` 到期时间），**不立即删除**。
+- **明确限制（写入文档）**：服务端只知道本服务器来过 / 成功查询过 / 已记录的玩家；**“无人授权 / 引用数为 0”仅指本服已知玩家中没有该模型的有效引用，不代表全站所有注册用户均无授权，也不代表某离线玩家在平台后台的授权一定已被撤销**（离线玩家的撤销在下一次成功查询前不可知；若其仍被引用则不会清理）。未在平台授权记录中的其它玩家本地 / 客户端缓存资源、服主手动授权 / 文件都不由平台清理逻辑管理。
+
+### 26.3 清理触发、宽限期、安全范围
+
+- 新增配置（`ServerSettings` / `SettingsStore` / `config/ysm_platform_server.toml`；旧 TOML 自动补键注释，不覆盖已有值；非法值回退默认并输出不含 Key 的提示）：
+  - `auto_cleanup_enabled = true`：自动清理开关。`false` 时定时检查 / 进服退出 / `cleanup run` / `cleanup_on_server_stop` 均不删除任何模型（零引用模型可仍标记待清理但不会执行；`cleanupRun` 返回 `自动清理已关闭（auto_cleanup_enabled=false），未删除任何模型`）。
+  - `cleanup_grace_days = 3`（默认 3 天；允许 0..3650，支持小数，如 `0.001` ≈ 86.4 秒、`0.000011574` ≈ 1 秒用于测试；0 = 到期时间立即，但仍只在变为 0 后的下一次清理检查执行，不会在归零同一刻立即删除）。
+  - `cleanup_check_interval_hours = 6`（默认 6 小时；允许 0.0001..168，支持小数用于测试；最小调度间隔实现下限 100ms）。
+  - `cleanup_on_server_stop = false`（默认 false；`true` 时 `ServerStoppingEvent` 正常停止流程执行一次**已到期**清理，跳过 YSM reload，下次启动扫描生效；仍遵循 `auto_cleanup_enabled`、`keep_unreferenced_models`、宽限期、清单 / 引用 / 在线残留条件）。
+  - 既有 `keep_unreferenced_models`（默认 false）保留为永久保留覆盖：`true` 时零引用平台模型不进入待清理且永不自动删除 / 不清理；`auto_reload_enabled` 仍控制删除后是否合并调用 `/ysm model reload`。
+- 触发检查时机：
+  1. 玩家进服 / 退出（`onPlayerPresence` 更新在线集合后立即运行已到期检查）；
+  2. 定时任务（`cleanup_check_interval_hours` 周期，每次完成后按当前配置重排下一次；`/ysmplatform reload` 应用新配置后通过 `onConfigurationReloaded` 重排并根据新保留 / 开关策略重新评估零引用旧模型）；
+  3. 管理员 `/ysmplatform cleanup run`（手动执行已到期清理；仍严格遵循宽限期 / 清单 / 引用 / 保留 / 开关）；
+  4. 可选服务器停止 `cleanup_on_server_stop=true`（`PlatformRuntime.close` → `ModelSyncService.onServerStopping`，仅到期项）；
+  5. `/ysmplatform cleanup status` 只读查看；`/ysmplatform cleanup cancel <model>` 取消待清理；`/ysmplatform rescan` 对零引用旧模型只入队 pending，不直接删。
+- 到期清理逐项再次确认与执行（`runCleanupInternal` 服务端线程；清单 / 文件 / 命令状态机不阻塞主线程网络 / 下载，清理文件 I/O 与命令在主线程安全执行）：
+  1. `auto_cleanup_enabled=true` 且 `keep_unreferenced_models=false`；模型仍存在于清单、`cleanupState=pending_cleanup`、`cleanupDueAtMillis <= now`；若清理前发现 `knownReferenceCount > 0` 则取消 pending 并保留文件（防御性再次确认）。
+  2. `relativePath` 必须匹配 `ysm-platform/platform-<数字>.ysm` 且解析后位于平台管理目录 `config/yes_steve_model/auth/ysm-platform/` 内（越界 / 非法清单路径跳过并报错，不删除）。
+  3. 清理平台 YSM auth 残留：遍历清单 `players` 中 `ysmModelIds` 仍含该模型 `ysmModelId` 的记录；玩家需同时满足在线集合有该 UUID 且服务端 `findOnlinePlayer(playerName)` 返回同一 UUID；在线者执行真实原生命令 `ysm auth <玩家名> remove "<ysmModelId>"`（带引号，权限 4 控制台源；绝不 `all` / `clear`，不碰服主手动授权），成功则从该玩家授权清单移除 / 空记录清理并计数 `removedGrants`；命令失败记录错误保留 pending；若有任何残留玩家离线则整个模型本次清理延后（`deferred`，日志 `result=deferred_offline_residual_auth player=<uuid>`，保留 pending 与文件，不假造离线目标；下次进服 / 定时 / cleanup run 重试）。清除后 YSM 原生 remove 会重置该玩家当前正在使用的 auth 模型（如适用）。
+  4. 在线安全：除上述平台残留外，平台无法观察服主手动 YSM 授权或玩家客户端当前选择；平台只保证在自身可追踪的引用为 0、平台残留清除后才删除自身管理副本，不把它当作 DRM / 对所有客户端缓存的远程删除（“防小人不防君子”）。
+  5. 删除 `Files.deleteIfExists(target)`：仅清单记录的平台管理副本；文件已缺失视为已清理并移除清单项；成功移除清单条目并记录 INFO：`平台管理模型自动清理成功 modelId=<平台id> ysmId=<YSM模型ID> path=<相对路径> knownRefs=0 zeroReferencedAt=<ISO时间> cleanupDueAt=<ISO时间> graceDays=<天数> fileExisted=<true/false> result=success`；失败记录 WARN / 最近错误并保留 `pending_cleanup`、清单与 due 供下次重试（`result=delete_failed error=<异常类名>`），不崩服；同时保存清单（即使删除失败，已完成的 auth 残留清理状态也持久化）。
+  6. 合并 reload：同一次清理检查内所有到期模型依次处理；只要至少一个模型从清单移除（文件删除或已缺失清理）且 `auto_reload_enabled=true` + `ysm.isAvailable()` → 通过 `ReloadCoordinator` 合并触发**一次** `ysm model reload`（复用真实日志观察 / 忙碌重试 / 超时降级）；不会每个模型单独 reload。`auto_reload_enabled=false` 提示需手动 `/ysm model reload`；YSM 未加载提示下次启动 / 重载生效；`cleanup_on_server_stop` 跳过 reload 并记录 `服务器停止时清理完成；YSM 将在下次启动扫描时移除模型`。
+- 管理员命令（保留原 `/ysmplatform lookup|sync|rescan|status|reload`；新增均 OP 权限 ≥2，Brigadier `.requires` + 处理器二次校验，控制台可用）：
+  - `/ysmplatform cleanup status`：显示 `auto_cleanup_enabled`、`keep_unreferenced_models`、`cleanup_grace_days`、`cleanup_check_interval_hours`、平台管理模型数、已知玩家数、待清理数量；逐项显示模型 `#平台id` / 名称 / `ysmId` / 相对路径 / `已知引用=N` / 剩余宽限期（天 / 时 / 分 / 秒）/ 0 引用时间 / 到期时间，并提示“只追踪本服务器来过/查询过的玩家；0 引用不代表全站注册用户均无授权”；无待清理显示 `当前没有待清理模型。`。
+  - `/ysmplatform cleanup run`：管理员手动执行已到期清理；异步完成后回复 `CleanupReport` 摘要（`pendingChecked / cleanedModels / removedFiles / removedGrants / deferred / errors / reloadRequested / message` + 错误）；未到期模型不会被删；配置关闭 / keep 保留 / 无到期时给出明确说明；删除失败保留 pending 并回复错误。
+  - `/ysmplatform cleanup cancel <model>`：取消某平台管理模型的待清理；选择器支持平台数字 id、`platform-<id>.ysm`、相对路径 `ysm-platform/platform-<id>.ysm`、完整 YSM 模型 ID（Brigadier greedy string，可带引号）；成功清 pending / 时间并设置 `cleanupCanceledAtMillis` 固定为 active，直到未来出现新的授权引用（added 时清除固定标志）并再次归零才会重新入队；不存在或非待清理返回失败。
+  - `status` / `reload` 摘要补充自动清理配置项；`/ysmplatform lookup` 成功也会更新已知引用观察（不下载 / 不授权）。
+
+### 26.4 测试、构建与真实专服验证
+
+| 项目 | 结果 |
+| --- | --- |
+| 服务端模组 `mc_gradle clean` + `build` | **BUILD SUCCESSFUL**；JUnit **77 passed**（0 failed / 0 errors / 0 skipped）：`ServerSettingsTest` 8（含 4 个新清理配置默认值 / 小数宽限期 / 小数间隔 / 非法回退）、`LookupServiceTest` 14、`ModelDownloadServiceTest` 4、`ManifestStoreTest` 4（含旧 Phase 3B 清单 grants→knownAuthorizations 迁移、pending 字段保存 / 加载往返）、`ModelSyncServiceTest` 21（原 14 + 7 清理测试：引用归零 pending / 宽限期恢复取消 / 再次归零重置 / 到期删除；多到期模型在线残留 YSM auth remove + 文件删除 + 合并一次 reload；离线残留延后到上线触发清理；删除失败保留 pending 重试；`auto_cleanup_enabled=false` / `keep_unreferenced_models=true` / `cleanup_on_server_stop=false|true` 开关行为；定时检查 / 进服 / 退出触发；`cleanup cancel` 固定 / 新引用循环 / 未知与非 pending 失败；原撤销 / rescan 测试适配为 pending 宽限）、`AdminCommandHandlerTest` 14（原 11 + cleanup status / run / cancel 权限与脱敏 / 空队列与关闭 / lookup 观察）、`PlatformRuntimeTest` 12（原 11 + presence / logout / observe / cleanup / stop / reload 委托） |
+| 服务端产物 | `server-mod/build/libs/ysm-platform-server-mod-0.3.0.jar`（152,252 字节，reobf；`mods.toml` 版本 0.3.0） |
+| 后端全量 `pytest` | **139 passed, 46 warnings**（Phase 3B 139 项基线；本轮后端仅更新登录页 / FastAPI 描述 / 静态注释过时阶段文案，无 API 逻辑变更 / 无新增后端源文件删除；实际执行见本轮验证） |
+| 客户端模组 | `client-mod/` 零改动；强制重跑 `mc_gradle cleanTest` + `test` **51 passed + 1 skipped**、BUILD SUCCESSFUL；jar `client-mod/build/libs/ysm-client-0.2.0.jar` 未变 |
+| JS 语法 | `node --check backend/app/static/app.js` 通过（bundled node） |
+| 真实 Forge 1.20.1-47.3.0 正式 Installer 专服 + 实际 YSM 2.6.5 jar（Phase 3C 0.3.0 临时 ignored 目录，用后清理） | 模组加载日志 `ysm_platform_server v0.3.0 ... 查询/下载校验/自动 YSM 授权与合并刷新/宽限期自动清理`；旧 Phase 3B 默认配置自动补齐 Phase 3C 键 `auto_cleanup_enabled = true`、`cleanup_grace_days = 3.0`、`cleanup_check_interval_hours = 6.0`、`cleanup_on_server_stop = false`；预置真实平台模型（2,495,016 字节 `.ysm`，清单为 `pending_cleanup` 且已过宽限期、已知引用 0）后 RCON `/ysmplatform cleanup status` 显示自动清理配置、待清理模型=1、模型 #3 test、ysmId / 路径 `ysm-platform/platform-3.ysm`、已知引用=0、剩余宽限期=0秒、0 引用时间 / 到期时间；`/ysmplatform cleanup run` 触发真实清理日志 `平台管理模型自动清理成功 modelId=3 ysmId=ysm-platform/platform-3.ysm path=ysm-platform/platform-3.ysm knownRefs=0 zeroReferencedAt=... cleanupDueAt=... graceDays=3 fileExisted=true result=success` → `已请求 YSM 原生重载（ysm model reload）` → 真实 YSM `All models have been reloaded, use time: 669.016ms` 被 Log4j 捕获 → 清理报告 `success=true pendingChecked=1 cleanedModels=1 removedFiles=1 removedGrants=0 deferred=0 errors=0 reloadRequested=true message=YSM 模型已刷新`；随后 `/ysmplatform status` 显示 `ysm_platform_server 0.3.0`、YSM 已加载 `2.6.5-forge+mc1.20.1`、平台管理模型=0、待清理模型=0、重载进行中=false；`/ysmplatform cleanup status` 显示当前没有待清理模型；清单清除为 `models:{} players:{} knownAuthorizations:{}`，平台文件 `platform-3.ysm` 已删除，YSM `cache/server` 回到 **26** 个内置缓存；`/ysmplatform reload` 重读并包含新配置摘要；`/ysmplatform cleanup run` 的异步最终回复在 RCON 协议下未保留送达（服务端日志已完整记录报告），游戏内玩家聊天最终摘要仍需真实玩家确认；全程无 API Key |
+
+### 26.5 顺带确认结果（不扩展范围）
+
+- **旧 Paper/Spigot 残留**：`server-plugin/` 在本轮开始时已不存在（`Test-Path` false、`git ls-files server-plugin` 无输出、无 ignored 残留）；无需清理，不重写历史 / 不 force push。
+- **`.ysm` `<free>` / `<hash>`**：全仓源码 grep `<free>` / `<hash>` / free_tag / hash_tag 无修改代码命中；本模组只读写平台模型文件字节与校验 YSGP 文件头 / 大小 / SHA-256，不解析 / 不修改 `<free>` / `<hash>` 标签，不重打包 `.ysm`。`client-mod/` 保持原逻辑未改。
+- **登录页 / 平台描述过时文案**：`backend/app/static/index.html` 登录页 pill 由“阶段一 · 后端 + API + Web 后台”改为通用 `模型授权 · 正版验证 · Forge 服务端自动同步`；功能 04 `API Key 查询` 改为 `服务端自动同步` 说明；侧边栏状态小字改为通用 `在线 · Forge 1.20.1 服务端兼容`；FastAPI `create_app` 描述改为通用平台说明；`app.js` 顶部注释去掉阶段一。`index.html` 登录页页脚已是通用说明 `YES Model Platform · 模型授权 · 分发 · Forge 客户端同步`；后端测试 `test_dev_real_uuid_binding.py` 继续断言旧过时文案不存在。
+- **`.gitignore` 核查**：实际 `git check-ignore -v` 验证 `backend/data/yes.db`、`backend/data/uploads/`、`backend/storage/`、`backend/.env`、`backend/.venv/`、`backend/.test_runs/`、`client-mod/.gradle/`、`client-mod/build/`、`server-mod/.gradle/`、`server-mod/build/`、`server-mod/run/` 均被忽略（`backend/.gitignore` 另有 `data/`、`storage/`、`.env`、`.venv/`、`.test_runs/` 规则）；`.env` / `*.env`、`*.db`、`*.ysm`、storage / uploads、secrets / key 证书等未跟踪；仓库无本机 JDK 绝对路径入库（`server-mod/gradle.properties` 仅说明用 JAVA_HOME 或仓库外用户级配置）；无临时 Token / 真实 Key 入库。
+
+### 26.6 手动验收步骤（真实专服，模拟撤销授权 → 0 引用 → 宽限期 → 清理）
+
+1. 使用真实 Forge 1.20.1-47.3.0 正式 Installer 专服 + `ysm-2.6.5-forge+mc1.20.1-release.jar` + `ysm-platform-server-mod-0.3.0.jar`；`server.properties` `online-mode=true`；后端含 Phase 3B `/api/server/*`；配置 `api_base_url` / `api_key` 并对真实测试玩家 A 授权一个 `.ysm` 模型（模型可私有）。启动后确认 `config/ysm_platform_server.toml` 包含 Phase 3C 四个新键，`/ysmplatform status` 显示版本 0.3.0 / YSM 2.6.5 / 自动清理开启 / 宽限期 3 天 / 检查间隔 6 小时。
+2. **快速模拟宽限期**（避免等 3 天）：在专服 `config/ysm_platform_server.toml` 临时设 `cleanup_grace_days = 0.001`（≈86.4 秒；或 `0.000011574` ≈1 秒）、`cleanup_check_interval_hours = 0.0001`（360 毫秒，便于看定时触发；不需要定时也可设 6 并只靠 `cleanup run`），`/ysmplatform reload`。生产建议恢复默认 3 / 6。也可以保持默认 3 天，到期后手动 `/ysmplatform cleanup run`。
+3. 正版玩家 A（已装 YSM 2.6.5 + 客户端模组）进服并成功同步该模型：日志 `平台管理模型已就绪` / `已自动授予...`；A 游戏内可选并看到模型；`/ysmplatform cleanup status` 此时应无待清理（或该模型非 pending）。在线 OP 收摘要。
+4. 平台后台**立即撤销** A 对该模型的授权（或删除模型）。等待 `cache_seconds` 过期后让 A 重新进服，或执行 `/ysmplatform sync A` 强制刷新查询；日志应出现查询结果不再含该模型、`已撤销平台管理的 YSM 授权 player=A ...`，以及 `平台管理模型进入待清理 state=pending_cleanup modelId=<id> ... knownRefs=0 zeroReferencedAt=<时间> cleanupDueAt=<时间> graceDays=<配置>`；A 在 YSM 中不再能选择该模型。
+5. 立即执行 `/ysmplatform cleanup status`：应显示该模型 `pending_cleanup`、`已知引用=0`、`剩余宽限期=<配置>`、路径 / ysmId 为 `ysm-platform/platform-<id>.ysm`。此时手动 `/ysmplatform cleanup run`：若宽限期未到，报告应 `cleanedModels=0`、`removedFiles=0`，文件仍存在（不立即删除）。
+6. **宽限期内恢复引用（可选验证 cancel/恢复）**：在平台重新给 A 授权同一模型 → 等缓存过期后 A 重进或 `/ysmplatform sync A` → 日志 `引用恢复，已取消待清理`，`cleanup status` 待清理项消失，文件保留；或管理员 `/ysmplatform cleanup cancel <模型id>` 取消某模型待清理（固定直到未来新引用循环），`cleanup status` 不再显示，宽限期后也不会自动删除该固定模型。
+7. **到期清理**：重新撤销授权并让 A 查询（或对已 pending 的模型等宽限期/短宽限配置到期）→ 等定时检查（若配置短间隔）或管理员 `/ysmplatform cleanup run` / 触发玩家进服退出检查。到期日志应出现（若 A 仍持有平台 YSM auth 残留）：在线时先真实 `ysm auth A remove "ysm-platform/platform-<id>.ysm"` 清理残留（若 A 已离线，日志 `result=deferred_offline_residual_auth`，文件保留待 A 上线 / 下次检查，不会假造离线目标）；随后 `平台管理模型自动清理成功 modelId=<id> ysmId=... path=ysm-platform/platform-<id>.ysm knownRefs=0 zeroReferencedAt=... cleanupDueAt=... graceDays=... fileExisted=true result=success`，一次 `ysm model reload`（真实 YSM 日志约 1 秒完成）被捕获，清理报告 `cleanedModels=1 removedFiles=1 ... errors=0 reloadRequested=true`；`cleanup status` 显示平台管理模型减 1 / 无待清理，`config/yes_steve_model/auth/ysm-platform/platform-<id>.ysm` 已删除，YSM `cache/server` 对应缓存移除；A 不再能选择该模型。
+8. **保护范围验证**：在 `auth/`（例如 `auth/owner-manual.ysm`）与 `custom/` 放服主自己的模型文件，并用服主手动 `/ysm auth` 给玩家授权一个非平台模型；执行撤销 / 到期清理后确认这些文件与手动授权保持不变；`auth/ysm-platform/` 内未记录在清单的 owner 文件也保持不变；目标路径若被服主文件占用，平台同步拒绝覆盖且清理绝不删除。后端源文件、客户端本地文件同样不变。
+9. **开关 / 失败降级验证**：`auto_cleanup_enabled=false` + reload → 即使到期执行 `cleanup run` / 定时 / 退出 / stop 也不删除（报告 `自动清理已关闭...`）；`keep_unreferenced_models=true` → 零引用模型不进入待清理并保留（报告保留说明）；`cleanup_on_server_stop=false` 停止不清理到期项，设为 `true` 且 `auto_cleanup_enabled=true` / keep=false 后在宽限期已到期时正常 `stop` 会执行已到期清理（不调用 YSM reload，下次启动扫描生效）；将平台管理目标替换为不可删除的非空目录 / 只读文件模拟删除失败 → 日志 `result=delete_failed`，清单仍 pending，修复后下一次 `cleanup run` / 定时重试成功；全程日志 / 命令 / 状态无 API Key。
+10. 多到期模型可在一次 `cleanup run` 中验证仅合并触发一次 `/ysm model reload`（日志 `reloadRequested=true` 且 YSM 重载完成日志只出现一次）；离线玩家残留 auth 场景验证玩家重新上线（进服事件触发）后自动完成清理。
+
+### 26.7 本轮改动文件与提交
+
+- 服务端模组 `server-mod/` 版本 `0.3.0`：新增 `CleanupReport` / `CleanupStatus` / `PendingCleanupEntry`；`PlatformManifest`（已知引用 knownAuthorizations / knownReferencingPlayerUuids、downloadedAtMillis、cleanupState / zeroReferencedAt / due / canceledAt、观察更新 / 标记 pending / cancel / 旧清单迁移）；`ManifestStore`（旧清单字段检测迁移、JSON 解析备份）；`ModelSyncService`（引用观察、在线 presence / logout、定时任务、配置重载重排、到期清理状态机、残留 YSM auth remove、离线延后、失败重试、合并 reload、列出 / 取消待清理、onServerStopping、清理报告 / 日志）；`ModelSyncHandler` 默认扩展；`PlatformRuntime`（presence / logout / observe / cleanup / stop / reload 委托与摘要）；`AdminCommandHandler`（cleanup status / run / cancel、status 清理摘要、lookup 观察、版本 0.3.0）；`BrigadierCommands`（cleanup 子树）；`YsmPlatformServerMod`（版本 0.3.0、PlayerLoggedOutEvent）；`ServerSettings` / `SettingsStore` 四个新清理配置及默认值 / 注释 / 校验；版本 / User-Agent / 描述更新为 0.3.0；测试更新 + 扩展至 77 项（如上）。
+- 后端：`backend/app/static/index.html`、`backend/app/main.py`、`backend/app/static/app.js` 仅过时阶段文案改通用说明，无 API / 数据 / 业务逻辑改动，无源文件删除。
+- 文档：`README.md`（顶部状态 / 能力表 / 自动化结果 / 第 25 节历史说明 / 新增第 26 节）、`SPEC.md`、`PROGRESS.md`、`STAGE3_RESEARCH.md` 追加 Phase 3C 规则 / 限制 / 配置 / 命令 / 验收；`server-mod/README.md` 更新 0.3.0 清理手册与验收步骤。
+- 提交信息：`stage3c: grace-period cleanup for unreferenced platform-managed server models`（本地提交，不 push）。
+
+## 27. 部署适配：EdgeOne Pages 云函数 + Neon PostgreSQL + Cloudflare R2（2026-12-30，已完成，本地提交不 push）
+
+### 27.1 改动摘要（全部为 backend/ 增量，保留阶段一/二/三）
+
+- **EdgeOne Pages 云函数入口**
+  - 新增唯一云函数入口 `cloud-functions/[[default]].py`（根级 catch-all）：这是全仓**唯一**包含平台入口扫描字面标记的源码文件；直接定义 ASGI `app` 并调用 `backend.app.main` 的共享装配函数 `configure_app(app)`，不重写任何业务路由。
+  - `backend/app/main.py` 重构为 `configure_app(application, settings)` + `create_app(settings)`，不再包含 `app` 赋值为 FastAPI 构造的字面标记；本地 `create_app` 仍创建 FastAPI 并装配全部 routers、静态 `/admin`、`/authors/{id}` 与 `/api/health`，并保留模块级 `app = create_app()` 供 `uvicorn app.main:app`。
+  - 仓库根新增 `main.py`（仅 `from backend.app.main import app`，无入口扫描标记）供本地 `uvicorn main:app --reload` 从仓库根启动。
+  - 为什么入口放根级 `cloud-functions/[[default]].py` 而不是 `cloud-functions/api/[[default]].py`：本项目现有路由自带 `/api/*` 前缀并且还有 `/admin`、`/authors/*`；根级 catch-all 不剥离路径前缀，原路由可直接匹配。若放到 `api/` 子目录，平台会剥离 `/api` 前缀导致 `/api/health` 等不匹配。该入口与官方 Python FastAPI 模板同为 Framework/ASGI 模式，平台按源码中的 FastAPI 实例标记识别，不需要自己启动 uvicorn。
+  - `cloud-functions/requirements.txt`：放在云函数根目录（`cloud-functions/`），显式锁定 EdgeOne Python 3.10 运行时可用的依赖：`fastapi==0.162.5`、`starlette==1.7.0`、`pydantic==2.14.4`、`pydantic-core==2.50.5`、`pydantic-settings==2.15.0`、`SQLAlchemy==2.0.59`、`psycopg==3.3.11` + `psycopg-binary==3.3.11`（同步驱动；无需 asyncpg）、`boto3==1.45.10` + `botocore==1.45.10`、`uvicorn==0.54.0`、`PyJWT`、`bcrypt`、`cryptography`、`httpx`、`python-multipart`、`python-dotenv` 及必要传递依赖（anyio/exceptiongroup/greenlet/opentelemetry-api/python-dateutil/six/s3transfer/urllib3 等）。与本地 `backend/requirements.txt`（Python 3.13 实测锁定）分开维护；`backend/requirements.txt` 增加 boto3/botocore 及传递依赖锁定。
+  - `edgeone.json`：`outputDirectory` 指向仅含占位 `.gitkeep` 的 `public/`（避免把仓库源码/文档当静态站点发布；FastAPI 自己从打包进去的 `backend/app/static` 提供 `/admin/` 页面与资源）；`cloudFunctions.python.maxDuration=120`；`cloudFunctions.python.includeFiles` 显式包含 `backend/app/**`、`cloud-functions/backend/app/**` 与 `cloud-functions/vendor/**`；由于 EdgeOne Python 运行时只自动打包 `cloud-functions/` 内的辅助模块，仓库中同步维护 `cloud-functions/backend/app` 部署镜像（与 `backend/app` 完全一致，由 `scripts/sync_edgeone_backend.py` 同步、backend 测试校验一致性），内含全部后端源码与 `static/` 静态资源；入口兼容镜像位于函数根 / `cloud-functions/` 及被扁平为 `app/main.py` 的布局，并自动定位 `backend/app/static`。`cloud-functions/requirements.txt` 固定 `boto3==1.35.99` / `botocore==1.35.99`（直接依赖版本一致）与 `s3transfer==0.10.4`；`cloud-functions/vendor/botocore_extra/runtime_docs`（16 个运行时模块）与 `vendor/boto3_extra/runtime_docs`（13 个模块）是来自对应 1.35.99 wheel 的 docs 子包兜底副本，刻意不命名为 `docs` 以避免 EdgeOne 构建器裁剪 docs 目录；入口在任何 FastAPI / 后端 / boto3 导入之前先执行 `_ensure_optional_dependency_docs()`，在安装包缺少 `botocore.docs` / `boto3.docs` 时把 `runtime_docs` 临时复制到系统临时目录的 `<pkg>/docs` 并预加载对应包、扩展模块搜索路径（进程退出清理），并打印 `[edgeone-bootstrap]` 启动诊断日志；同时 `backend/app/services/object_storage.py` 改为懒加载 boto3/botocore，即使依赖异常缺少 docs，`/api/health` 仍可加载，仅 R2 操作时报明确 `StorageError`。`/admin/` 静态后台：`scripts/sync_edgeone_backend.py` 额外把 `backend/app/static` 的 `index.html` / `app.js` / `styles.css` / `cover-placeholder.svg` 压缩编码为纯 Python 辅助模块 `cloud-functions/vendor/edgeone_static_bundle.py`；入口 `_ensure_static_dir()` 会校验这些文件是否真实存在，若 Cloud Function 构建产物未带入非 `.py` 静态文件，则在冷启动时解码到系统临时目录并作为 `STATIC_DIR` 供 FastAPI `StaticFiles` 挂载（启动日志 `static_dir_source=python_bundle` / `static_bundle_found=true ... materialized=true files=4`）；`GET /admin` 显式 307 相对跳转到 `/admin/`（避免云函数/反代下自动生成错误绝对主机地址），`/admin/`、`/admin/index.html` 与 JS/CSS/SVG 均由挂载提供。
+  - 云函数自身不需要 uvicorn；`uvicorn` 仅作为本地 / 显式清单依赖保留。
+- **数据库：SQLite 本地回退 / Neon PostgreSQL**
+  - `Settings.database_url` 读取环境变量 `DATABASE_URL`；未设置或空字符串时回退 `backend/data/yes.db` 的 SQLite（`DEFAULT_DATABASE_URL`，相对 `sqlite:///./data/yes.db` 也会锚定到 `backend/`，保证从仓库根 `uvicorn main:app` 与 backend 目录内启动指向同一数据库文件）。
+  - `normalize_database_url(raw)` 自动转换 PostgreSQL URL：`postgres://...`、`postgresql://...`、`postgresql+psycopg://...`、`postgresql+asyncpg://...` 等统一规范为 `postgresql+psycopg://...`（保留账号、密码转义与 `sslmode` / `channel_binding` 等查询参数）；项目使用同步 SQLAlchemy 引擎 + psycopg 3，应用运行时使用 Neon **pooled** 连接串（主机通常含 `-pooler`）。
+  - `Settings.migration_database_url` 优先读取 `DATABASE_URL_UNPOOLED`（Neon **Direct** 非 pooled 连接串），未设置时回退 `DATABASE_URL`。迁移入口：`python -m app.cli migrate-db` 或 `backend/scripts/migrate_db.py`；执行 `init_database`（`Base.metadata.create_all` + 幂等就地列/索引/版本快照升级），使用 `build_engine(settings, migration=True)` 的 `NullPool` 一次性连接，结束后释放；只打印 `dialect=postgresql` 与迁移来源（unpooled/direct 或 DATABASE_URL 回退），绝不打印连接串 / 账号 / 密码。
+  - 应用运行时 `build_engine` 对 PostgreSQL：`pool_pre_ping=True`，默认 `pool_size=2`、`max_overflow=3`、`pool_recycle=300s`、`pool_timeout=10s`、`connect_timeout=10s`、`application_name=yes-platform`，小连接池适配 Serverless 多实例（可经环境变量覆盖）；SQLite 保持原 `check_same_thread=False` 与 `PRAGMA foreign_keys=ON`。Neon pooled 连接串只用于应用运行时；**应用启动不再在 PostgreSQL / Neon 上执行 DDL**（仅 `SELECT 1` 检查连通性），线上首次部署 / 升级必须先运行上面的迁移命令（可重复执行）。SQLite 本地仍自动建表 / 就地升级，现有本地 SQLite 数据可直接运行。
+- **对象存储抽象：本地 storage / Cloudflare R2**
+  - 新增 `backend/app/services/object_storage.py` 定义 `StorageBackend` 抽象与两个实现：
+    - `LocalObjectStorage`（默认）：沿用既有本地 `storage_root`（数据库 `system_settings.storage_root`，默认 `./storage`）、原子 `.part → rename` 落盘、`resolve_stored_file` / `remove_stored_file`、旧版 `UPLOAD_DIR` 兼容、安全路径校验与存储迁移流程不变；本地测试 / 后台 storage_root 功能完全保留。
+    - `R2ObjectStorage`：四个环境变量 `R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET` 全部非空时启用；boto3 `client("s3", endpoint_url=settings.r2_endpoint, region_name="auto", aws_access_key_id=..., aws_secret_access_key=..., config=Config(signature_version="s3v4", connect_timeout=5, read_timeout=30, retries=...))`。服务端直接读取环境变量，不把任何密钥写入代码 / 数据库 / 响应 / 日志。
+  - R2 上传：模型（`.ysm`）与封面（jpg/jpeg/png/webp）经 `UploadFile` 分块读取（1MiB chunk）到内存/临时 spool（仅校验用，`SpooledTemporaryFile` 超过 1MiB 落临时文件，上传结束立即关闭；不作为持久存储），同时计算 SHA-256 / 大小 / 文件头，校验 YSGP v1/v2/v3 或封面文件头/扩展名后调用 `client.upload_fileobj(spool, bucket, key, ExtraArgs={"ContentType": ...})` **流式上传**到私有桶；存储对象 key 固定为平台管理 key：模型 `models/<uuid>.ysm`、封面 `covers/<uuid>.<ext>`，数据库 `Model.local_path` / `ModelVersion.local_path` / `Model.cover_image_path` 只保存这个相对 key（不保存 R2 URL、不保存绝对路径）。上传校验失败 / 超限 / 空文件 / 数据库保存失败清理规则沿用本地语义（失败对象 `delete_object` 清理）。
+  - R2 下载（私有桶，绝不设公开读）：普通网页下载 `/api/models/{id}/download`、旧版本 `/api/models/{id}/versions/{vid}/download`、客户端受控下载 `/api/client/models/{id}/download`、封面 `/api/models/{id}/cover` 在后端完成原有鉴权 / 生命周期校验后返回 **307 到短时 presigned GET URL**（`generate_presigned_url("get_object", Params={"Bucket": bucket, "Key": key}, ExpiresIn=R2_PRESIGN_TTL_SECONDS 默认 300 秒，范围 30..3600)`）；client-mod 已支持跟随 307 并在跨域重定向时剥离令牌 / UUID 头（不会把凭据发给 R2）；外链模型仍 307 到原始下载 URL，行为不变。
+  - **Forge 服务端模组兼容**：`/api/server/models/{id}/download` 的平台 HTTP 客户端配置为不跟随重定向，因此 R2 模式下该接口不使用 307，而由后端调用 `get_object` 读取私有对象并通过 `StreamingResponse` **受控代理流**返回 200 原始字节，保留 `Content-Type: application/octet-stream`、`Content-Length`、`Content-Disposition: attachment; filename="platform-<id>.ysm"`、`Cache-Control: no-store`、`X-Content-SHA256: <原始 sha256>`；现有 API Key + 目标 UUID 有效授权双重校验、lookup 契约、客户端令牌 / UUID 校验逻辑完全不变。外部链接模型 lookup 仍返回原始 URL 且 `requires_api_key=false`。
+  - 删除 / 版本保留 / 生命周期清理：`models` 上传失败回滚、删除封面、替换旧封面、`apply_version_retention` 旧版本清理、`run_cleanup` 删除 / 清理（后台 / 管理员手动）与 `rescan` 清理全部通过 `StorageBackend.delete`；R2 只允许删除平台管理前缀 `models/`、`covers/` 下的合法两段 key，拒绝 `..`、绝对路径、旧版裸文件名 / 清单外 key；不会触碰服主手动文件、外链原始对象、客户端本地文件或后端源文件。`storage_migration` 本地迁移逻辑保留用于本地模式，R2 模式下后台设置接口拒绝修改 / 迁移本地 `storage_root`（409），后台存储卡片只读显示 `r2://<bucket>` 与说明。
+  - 部分 R2 配置：四个变量任一已设置但不全时 `r2_partial=True`，应用启动 lifespan 直接抛出明确配置错误（不静默回退本地磁盘）；四个全部留空时本地回退（默认开发 / 测试 / 现有测试）。R2 模式启动不调用 `ensure_storage_layout`、不创建 / 不探测本地 storage 目录，线上不依赖本地持久磁盘与 SQLite；`R2_PRESIGN_TTL_SECONDS` 可调签 URL 有效期。
+- **CORS / Serverless 参数**
+  - 新增 `CORS_ALLOW_ORIGINS`（逗号分隔前端 Origin，可带末尾 `/` 自动去除）；留空 = 不添加 CORS 中间件（推荐 EdgeOne 同域部署，前端 `/admin/` 与 API 都由同一云函数提供，无需 CORS）。配置后启用 `CORSMiddleware`：`allow_origins=白名单`、`allow_credentials=False`（使用 Authorization / X-API-Key / X-Minecraft-UUID 头，不依赖 Cookie）、允许 GET/POST/PUT/PATCH/DELETE/OPTIONS、允许 `Authorization`、`Content-Type`、`X-Minecraft-UUID`、`X-API-Key`、`Accept`、`Origin`，暴露 `X-Content-SHA256`、`Content-Disposition`；非白名单 Origin 不返回允许头。
+  - 连接 / 超时：PostgreSQL connect_timeout 10s、pool_timeout 10s、pool_recycle 300s、boto3 connect_timeout 5s / read_timeout 30s / 2 次重试；`edgeone.json` `maxDuration=120` 适配上传/下载 / 代理流的函数最大时长；现有 `LOOKUP` / `REMOTE_HASH_TIMEOUT_SECONDS` / `CLEANUP_INTERVAL_SECONDS` 等参数不变。**EdgeOne 限制提示**：平台单次请求体默认上限约 6MB（平台硬限制），而项目后台默认模型上传上限为 20MB / 封面 5MB；经现有 `/api/models/upload` 流式转存 R2 的模型大于 6MB 时可能在到达函数前被 EdgeOne 拒绝，线上请将后台 `max_model_upload_bytes` / `MAX_UPLOAD_BYTES` 调到 ≤ 约 5–6MB 的模型做验证，或后续采用 R2 直传（服务端预签名 PUT + 校验登记）方案；外链模型不经过函数上传、不受此限制。大文件下载由预签名 URL 直连 R2（普通网页 / 客户端）；服务端模组代理流受函数 120s 超时限制，超大模型建议关注。
+
+### 27.2 环境变量清单（密钥只存 EdgeOne 环境变量 / 本地 `backend/.env` 或进程环境，绝不提交）
+
+| 变量 | 本地开发默认 / 行为 | 线上 EdgeOne 配置 | 说明 |
+| --- | --- | --- | --- |
+| `DATABASE_URL` | 未设置 / 空 → `sqlite:///backend/data/yes.db` | Neon **pooled** 连接串（`postgresql://...-pooler...` 或 `postgres://...`） | 自动规范为 `postgresql+psycopg://`；线上勿用 SQLite；密码放 EdgeOne 环境变量 |
+| `DATABASE_URL_UNPOOLED` | 可不设 | Neon **Direct** 非 pooled 连接串（运行迁移的机器 / CI 环境变量，不必注入前端；本地执行迁移时设置） | 仅 `migrate-db` / `scripts/migrate_db.py` 使用，未设置回退 `DATABASE_URL` |
+| `DATABASE_POOL_SIZE` / `DATABASE_MAX_OVERFLOW` | 2 / 3 | 建议 1–2 / 1–2（按并发实例数调整） | 应用 PG 连接池；Neon pooled 保持短连接 |
+| `DATABASE_POOL_RECYCLE_SECONDS` / `DATABASE_POOL_TIMEOUT_SECONDS` / `DATABASE_CONNECT_TIMEOUT_SECONDS` | 300 / 10 / 10 | 默认即可 | 回收 / 获取 / 连接超时；`pool_pre_ping=True` 固定启用 |
+| `R2_ENDPOINT` | 留空 → 本地 storage | `https://<account-id>.r2.cloudflarestorage.com` | R2 API endpoint；四个 R2 变量齐全才启用 |
+| `R2_ACCESS_KEY_ID` | 留空 | R2 API Token 的 Access Key ID（建议仅该桶 Object Read & Write） | 只存服务端环境变量 |
+| `R2_SECRET_ACCESS_KEY` | 留空 | R2 API Token 的 Secret Access Key | 只存服务端环境变量，不打印 |
+| `R2_BUCKET` | 留空 | 私有桶名（不要开启 Public Access / 不要公开读） | R2 只存平台管理的 models/ covers/ 对象 |
+| `R2_PRESIGN_TTL_SECONDS` | 300（可选） | 300（可选，30..3600） | 预签名 GET 有效期 |
+| `CORS_ALLOW_ORIGINS` | 留空（同源） | 同域部署留空；前端独立域名时逗号分隔白名单 | 如 `https://app.example.com,https://admin.example.com` |
+| `SECRET_KEY` | 未设置时当前进程随机临时密钥 | **必须**设置随机长密钥（EdgeOne 环境变量） | 用于 JWT 与 Microsoft Client Secret 加密；更换后旧 JWT 失效且需重填 OAuth Secret |
+| `JWT_ALGORITHM` / `ACCESS_TOKEN_EXPIRE_DAYS` / `BCRYPT_ROUNDS` | HS256 / 7 / 12 | 默认即可（`BCRYPT_ROUNDS` 线上可保持默认） | 认证参数 |
+| `DEV_TEST_LOGIN_ENABLED` / `SEED_TEST_ACCOUNTS` | 本地可临时开；默认 false | **必须 false** | 生产禁止开发测试登录 / 测试种子账号 |
+| `BOOTSTRAP_ADMIN_MINECRAFT_UUID` | 可选 | 生产可设首个管理员正版 UUID（也可后台指定） | 首次 Microsoft OAuth 登录自动管理员 |
+| `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖） | 可调；受 EdgeOne 请求体约 6MB 限制，当前流式上传模型请 ≤ 约 5–6MB | 外链哈希也受模型上限约束 |
+| `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | true / 30 | 默认；serverless 可适当调低超时 | 登记外链时是否后端拉取计算 SHA-256 |
+| `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 可设 false 或依赖管理员手动清理；EdgeOne Serverless 后台循环只随实例存活、默认 300s 超过 maxDuration 120s，不可依赖（见 27.10） | 模型 / 授权生命周期清理 |
+| `MICROSOFT_*` OAuth 配置 | 管理后台数据库 `system_settings` | 管理后台填写，不提交环境变量 | 不是本部署新增环境变量；重定向 URI 指向线上域名 `/api/auth/microsoft/callback` |
+| `AVATAR_*`、`APP_NAME`、`LOG_LEVEL` | 既有默认 | 可选 | 保持原功能 |
+
+### 27.3 EdgeOne Pages 部署步骤（GitHub push 自动构建部署）
+
+1. 确认 GitHub 仓库为当前项目根目录（包含 `cloud-functions/[[default]].py`、`cloud-functions/requirements.txt`、`edgeone.json`、`backend/app/`、`public/`、根 `main.py`）；本地提交由开发者完成（本轮不 push）。
+2. 在 EdgeOne Pages 控制台新建项目 → 导入 GitHub 仓库 → 选择部署根目录（仓库根）与生产分支；无需填写自定义构建脚本（使用平台 `edgeone pages build` 自动识别 `cloud-functions` Python 功能；若控制台要求输出目录，使用 `public` / `edgeone.json` 已指定；`cloudFunctions.python.maxDuration` 已设 120，计划需支持 Python 3.10 Runtime 与 120s 函数时长）。
+3. 配置 Production 环境变量：至少 `DATABASE_URL`（Neon pooled）、`R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`、`SECRET_KEY`；生产保持 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`；如前端独立域名设置 `CORS_ALLOW_ORIGINS`。环境变量只保存在 EdgeOne 控制台，不在仓库 / 前端暴露 R2 密钥 / 数据库密码 / JWT 密钥。
+4. **先执行 Neon 迁移再让线上接流量**：在本地已安装依赖的 `backend/` 目录设置 Neon Direct 连接串并运行迁移（见 27.4），确认输出“数据库迁移完成（dialect=postgresql...）”且无密码回显；之后在 EdgeOne 触发部署或重新部署。应用启动只通过 pooled 做 `SELECT 1`，不会自动建表。
+5. 绑定测试域名 / 正式域名，访问 `https://<你的域名>/admin/` 登录页；确认 `/api/health` 返回 `{"status":"ok","service":"yes-platform-backend","version":"0.1.0"}`；生产配置好 Microsoft OAuth（Azure 重定向 URI 为 `https://<你的域名>/api/auth/microsoft/callback`）并登录管理员；按 27.6 验收。
+6. 后续升级：GitHub push → EdgeOne 自动构建部署；若 ORM 表 / 列有变化，先运行迁移再部署。Git 仓库不得提交 `.env`、`*.db`、`storage/`、`uploads/`、Neon / R2 凭据；`.gitignore` 已覆盖。
+
+### 27.4 Neon PostgreSQL 配置与迁移命令
+
+1. 在 Neon 控制台创建项目 / 数据库，复制 **Pooled connection string**（主机通常带 `-pooler`，形如 `postgresql://<user>:<password>@<host>-pooler.<region>.aws.neon.tech/<db>?sslmode=require`）作为 EdgeOne `DATABASE_URL`；复制 **Direct connection string**（不带 `-pooler`）仅在迁移环境作为 `DATABASE_URL_UNPOOLED`（也可临时使用 `DATABASE_URL` 的 direct 串执行迁移）。
+2. 在本地 `backend/` 安装依赖（本地 Python 3.13 用 `backend\requirements.txt` / `.venv`；或任意 Python 3.10+ 环境 `pip install -r backend/requirements.txt`；仅迁移可只装 SQLAlchemy + psycopg-binary）。
+3. 运行迁移（PowerShell 示例，尖括号替换为真实值，不要把真实命令 / 密码提交）：
+
+```powershell
+cd backend
+$env:DATABASE_URL_UNPOOLED = "postgresql://<user>:<password>@<direct-host>/<database>?sslmode=require"
+.\.venv\Scripts\python.exe scripts\migrate_db.py
+# 等价： python -m app.cli migrate-db
+```
+
+Linux / macOS / CI：
+
+```bash
+cd backend
+DATABASE_URL_UNPOOLED="postgresql://<user>:<password>@<direct-host>/<database>?sslmode=require" \
+  python scripts/migrate_db.py
+```
+
+4. 迁移行为：`init_database` 幂等建表（`users` / `models` / `model_versions` / `authorizations` / `api_keys` / `client_tokens` / `system_settings` / 通知等全部 ORM 表）并就地补齐旧列 / 索引 / 当前版本快照；使用 `NullPool` 一次性直连；不会写入测试数据 / 不会打印连接串 / 不删除已有数据。首次建表后可重复执行；表结构缺失时应用接口会报数据库错误，请先重跑迁移。
+5. 迁移完成后验证（本地任意 PostgreSQL 客户端或管理接口）：用户登录 / 市场 / 授权 / 客户端令牌读写正常；Neon 控制台可见数据持久化；应用运行时日志 `db=postgresql`，连接池使用 pooled 主机。
+
+### 27.5 Cloudflare R2 配置
+
+1. Cloudflare 控制台创建 R2 私有桶（如 `yes-platform-models`）；**不要**开启 Public Access / 不要把 R2 自定义公开域名直接暴露桶；桶仅通过服务端 boto3 凭据访问，下载 URL 是后端鉴权后生成的短时预签名 URL。
+2. 创建 R2 API Token（Object Read & Write，限定该桶），记录 Access Key ID / Secret Access Key 与账户 R2 S3 endpoint（`https://<account-id>.r2.cloudflarestorage.com`）；写入 EdgeOne 环境变量 `R2_ENDPOINT`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`（可选 `R2_PRESIGN_TTL_SECONDS`）。
+3. **R2 CORS（浏览器使用预签名 URL 时需要）**：网页前端 `apiBlob` 用 fetch + Bearer 获取下载，307 跨域跳到 R2 私有预签名 URL 时需要 R2 桶允许平台前端 / 同域源站的 GET/HEAD 跨域请求；在 R2 桶 Settings → CORS Policy 添加（将域名替换为你的实际站点的 scheme+host+port，不要用 `*` 对所有人开放）：
+
+```json
+[
+  {
+    "AllowedOrigins": ["https://<your-edgeone-domain>"],
+    "AllowedMethods": ["GET", "HEAD"],
+    "AllowedHeaders": ["Range"],
+    "ExposeHeaders": ["Content-Length", "Content-Range", "Content-Disposition"],
+    "MaxAgeSeconds": 3600
+  }
+]
+```
+
+   （若前端与后端不同域，再把前端 Origin 一并加入 `AllowedOrigins`；`CORS_ALLOW_ORIGINS` 同时需包含前端 Origin。Forge 客户端 / 服务端模组是原生 HTTP 客户端，不受浏览器 CORS 限制；普通浏览器直接新窗口下载也可能不需要 CORS，但 web `apiBlob` fetch 需要。）
+4. 本地开发保持 `R2_ENDPOINT` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` 全部为空 → 使用本地 `backend/storage/`；不要为了本地测试把真实生产凭据写进仓库 `.env`（本地 `.env` 已被忽略，仍建议用临时测试桶 / 测试 Token）。线上四项齐全才启用 R2；缺失任一项启动直接报 `R2 存储配置不完整`，不静默回退本地磁盘。
+5. 验证：上传一个合法 `.ysm` 模型与封面 → 后台存储设置显示 `r2://<bucket>`（只读）；R2 控制台 Objects 出现 `models/<uuid>.ysm`、`covers/<uuid>.<ext>`；数据库 `models.local_path` / `cover_image_path` 保存对应相对 key（无 R2 URL / 密钥）；网页 / 客户端下载端点 307 到带 `X-Amz-Signature` 的短期 URL 并能取回字节；Forge 服务端模组 `/api/server/models/{id}/download` 返回 HTTP 200 原始字节与正确 `X-Content-SHA256`；删除模型 / 封面 / 旧版本 / 生命周期清理后 R2 对应对象消失；外链模型仍保存原始 URL 且未上传 R2；R2 桶未开启公开访问（不带签名的对象 URL 应被拒绝）。
+
+### 27.6 本地开发与线上差异
+
+| 项目 | 本地开发（默认） | 线上 EdgeOne |
+| --- | --- | --- |
+| 启动 | 仓库根 `uvicorn main:app --reload`（SQLite + 本地 storage）；或 `cd backend && uvicorn app.main:app --reload`；或 `edgeone pages dev`（读 `cloud-functions` 入口 + `requirements.txt`） | 平台自动承载 `cloud-functions/[[default]].py` ASGI `app`；GitHub push 自动构建部署；不自己起 uvicorn |
+| 数据库 | `DATABASE_URL` 未设置 → SQLite `backend/data/yes.db`（启动自动 init_database，现有数据保留） | `DATABASE_URL` = Neon pooled；表结构由 `DATABASE_URL_UNPOOLED` Direct 运行 `python -m app.cli migrate-db` / `scripts/migrate_db.py` 建立；应用启动不 DDL |
+| 文件 | 本地 `backend/storage/`（后台 storage_root 可配置 / 迁移；旧 UPLOAD_DIR 兼容）；`.ysm` 落本地磁盘 | 无本地持久存储依赖；R2 私有桶存 `models/` `covers/`；不要求 / 不创建本地 storage；R2_* 全部来自 EdgeOne 环境变量 |
+| 下载 | 后端 `FileResponse` 直接 200 字节（外链 307） | 普通网页 / 旧版本 / 封面 / 客户端端 307 短时预签名 R2 URL；Forge 服务端模组受控下载后端代理流 200 原始字节（兼容不跟随重定向） |
+| 上传 | 本地 .part 临时文件校验后原子 rename | 分块流式暂存校验后 `upload_fileobj` 到 R2 私有桶，数据库存对象 key；受 EdgeOne 单次请求体约 6MB 上限约束（见 27.1 提示） |
+| 配置 | `backend/.env`（不提交）+ 进程环境变量；`DEV_TEST_LOGIN_ENABLED=true` 可本地测试 | 密钥 / 连接串只存 EdgeOne 环境变量；生产 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`；同域无需 CORS，跨域设 `CORS_ALLOW_ORIGINS` |
+| 外链 / 客户端 / 服务端模组 / 清理 | 全部保留原逻辑与原测试 | 全部接口契约、客户端令牌 / UUID 校验、`/api/server/lookup` / 下载契约、YSM 服务端模组逻辑不变；外链仍只存 URL；不修改 `.ysm` 标签 |
+
+### 27.7 测试与构建结果（本轮实际运行）
+
+- 后端全量（SQLite 回退默认模式）：`backend\.venv\Scripts\python.exe -m pytest -q` → **148 passed, 46 warnings**（原 139 项全部保留通过；新增 `backend/tests/test_deployment_adaptation.py` **9 passed**：DATABASE_URL 切换 / SQLite 回退 / Neon URL 自动规范化与 unpooled 迁移回退；Neon PG 连接池参数 `pool_pre_ping`/小池/回收与迁移 NullPool；`migrate-db` CLI 用 unpooled 建表且不打印路径 / 密码；R2 模式通过 Fake R2/S3 mock 完成模型上传 / 封面流式上传 / 真实校验拒绝非法上传 / HEAD+预签名生成；网页下载 307 预签名、封面 307、旧版本路由、客户端令牌下载 307 且错误 UUID 403、服务端 API Key lookup + 受控下载 200 原始字节且 `X-Content-SHA256` 一致、删除封面 / 删除模型清理 R2 对象；真实 boto3 离线生成预签名 URL 含 `X-Amz-Signature`/`X-Amz-Expires` 且不泄露 secret、拒绝越界 key / 旧版裸文件名；R2 部分配置启动失败；本地 storage 回退上传 / 200 字节下载；CORS 白名单与默认关闭；全仓唯一 FastAPI 入口、`cloud-functions/requirements.txt` 依赖与 `edgeone.json` 配置、入口 app 暴露完整现有路由且与根 `main` 一致）。
+- `node --check backend/app/static/app.js` 通过（新增 R2 只读存储卡片）。
+- `cloud-functions/requirements.txt` 版本已按 EdgeOne Python 3.10 的 PyPI `Requires-Python` / cp310 wheel 元数据逐个核对（现有本地 backend 锁定版本中 FastAPI/Starlette/SQLAlchemy/uvicorn/pydantic-settings/python-multipart 的新版本要求 Python ≥3.11，故云函数单独锁定 3.10 可用版本：FastAPI 0.162.5、Starlette 1.7.0、SQLAlchemy 2.0.59、uvicorn 0.54.0、pydantic-settings 2.15.0、python-multipart 0.0.32 等）。
+- `client-mod/`、`server-mod/` 本轮未改动（保留 Phase3B/3C 已提交代码、jar 与既有测试基线）；后端 139 项旧测试（含阶段三服务端 lookup / 受控下载 / 客户端令牌 / OAuth / 存储迁移）全部在 148 中通过。
+- **本机未执行**：`edgeone pages dev` / 真实 EdgeOne 部署构建（本机未安装 EdgeOne CLI / 未登录控制台）、真实 Neon PostgreSQL 连接读写（无 Neon 项目凭据）、真实 Cloudflare R2 桶上传下载（无 R2 凭据；用 mock + 离线预签名生成测试）、真实浏览器跨域预签名 fetch；这些需按下节手动验收。
+
+### 27.8 部署后需要你手动验证的步骤
+
+1. 将本地提交推送到 GitHub（本轮不 push）；EdgeOne Pages 导入仓库，配置 27.2 环境变量，先执行 27.4 Neon 迁移；触发部署并查看构建日志：应识别 `cloud-functions/[[default]].py` 为 Python 云函数入口（仅一个入口，无 `/server` 等额外脏路由），依赖按 `cloud-functions/requirements.txt` Python 3.10 集合安装成功，`/api/health` 200。
+2. 网页可访问：`https://<域名>/admin/` 登录页正常加载 CSS/JS（由后端 `/admin` 静态资源提供，无 404）；配置 Microsoft OAuth 或临时测试环境 dev login 完成登录；作者 / 管理员 / 玩家页面、公开市场 `/api/market/models`、模型详情、授权 / 撤销、通知与既有接口正常。
+3. Neon：登录后创建 / 修改数据（上传模型、授权玩家、创建客户端令牌），刷新页面 / 触发新冷启动后数据仍在；Neon 控制台可查表；日志显示 `db=postgresql`；错误密码不会被日志 / 响应回显；停止或重启函数后数据不丢（不再使用 SQLite）。可用 `migrate-db` 再跑一次确认幂等。
+4. R2：上传一个合法 `.ysm`（建议先 <5MB 以避开 EdgeOne 6MB 请求体上限）与 PNG 封面；确认 R2 桶出现 `models/<uuid>.ysm` / `covers/<uuid>.png` 且桶无公开访问；网页 / 客户端下载能通过 307 预签名 URL 获取完整字节且 sha256 一致；客户端模组登录 / 同步授权模型成功（验证客户端令牌 / UUID 校验）；删除封面 / 删除模型并执行清理后 R2 对象被删除；登记一个外链模型并下载，确认返回原始外链 URL、未写入 R2。
+5. Forge 服务端模组（`server-mod` 0.3.0）：配置 `api_base_url` 指向线上域名、`api_key`；正版专服玩家进服触发 `/api/server/lookup/{uuid}` 并下载 `/api/server/models/{id}/download` 成功（后端代理流 200 原始字节，不能是 307/空文件），真实 YSM 自动下载 / 授权 / reload / 宽限期清理流程与 Phase3C 验收项不变；确认未泄漏 API Key。
+6. 安全 / 边界：未授权 UUID / 错误 API Key / 错误客户端令牌 / 跨域非白名单 Origin 被拒绝；检查 EdgeOne 环境变量中只存在服务端密钥、仓库 Git 中没有 `.env` / `.db` / `storage/` / 上传模型 / 真实凭据；后台存储设置显示 `r2://<bucket>` 只读且不能切换本地 `storage_root`；清理 `.env` 等本地敏感文件不进提交。
+7. 若需要上传 >6MB 模型：当前经 `POST /api/models/upload` 的流式转存会受 EdgeOne 单请求 6MB 平台限制，先将后台 `max_model_upload_bytes` 调到 ≤ 约 5MB 验证，或后续规划 R2 直传（预签名 PUT + 校验登记）方案；下载大模型已走预签名直连 R2，Forge 服务端模组代理下载注意函数 120s maxDuration 与网络速度。
+
+### 27.9 本轮改动文件（提交信息见最终汇报）
+
+- 入口 / 部署配置：新增 `cloud-functions/[[default]].py`、`cloud-functions/requirements.txt`、`edgeone.json`、`public/.gitkeep`、根 `main.py`；更新 `backend/requirements.txt`、`backend/.env.example`。
+- 后端：`app/config.py`（DATABASE_URL / UNPOOLED / pool / R2 / CORS 配置与规范化）、`app/database.py`（psycopg URL / Neon 池 / NullPool 迁移）、`app/main.py`（configure_app / app_lifespan / R2 启动跳过本地目录 / PG 不自动 DDL / CORS）、`app/schemas.py` 未变字段兼容、`app/routers/models.py` / `client.py` / `server.py` / `admin.py`（对象存储上传 / 下载 / 删除 / 管理设置）、`app/services/storage.py`（共享 YSGP 文件头校验）、`app/services/object_storage.py`（新增 StorageBackend / LocalObjectStorage / R2ObjectStorage）、`app/services/lifecycle.py` / `model_versions.py`（存储抽象删除）、`app/cli.py`（migrate-db）、`scripts/migrate_db.py`（新增）、`app/static/app.js`（R2 只读存储卡片）；新增 `tests/test_deployment_adaptation.py` 9 项。
+- 文档：`README.md` 顶部状态 + 本节第 27 节、`PROGRESS.md` 顶部部署适配条目。
+- 不提交任何 `.env` / 连接串 / 密钥 / 数据库 / 上传文件；`client-mod/` / `server-mod/` 未改。
+
+### 27.10 EdgeOne 无原生定时触发时「7 天待删除队列 / 通知」的实际到期机制
+
+- **当前配置事实**：`edgeone.json` 只有 `outputDirectory`、`cloudFunctions.python.maxDuration`、`cloudFunctions.python.includeFiles`，**没有 `schedules` 或任何平台定时触发器配置**；本项目没有实现 EdgeOne 原生 schedule，也没有外部定时任务代码。
+- **`run_cleanup()` 的全部调用入口只有两个**：
+  1. `backend/app/main.py` 的 lifespan 后台任务 `_cleanup_loop`：应用实例启动后先 `asyncio.sleep(CLEANUP_INTERVAL_SECONDS)`（默认 300 秒），再在线程池调用 `run_cleanup()`，之后循环；受 `CLEANUP_BACKGROUND_ENABLED`（默认 `true`）控制。该 asyncio 任务只在当前函数进程存活且未被冻结时推进；EdgeOne Serverless 按请求执行、单次函数 `maxDuration=120s`，默认 300 秒间隔在单次调用内到不了，请求结束后实例也可能被冻结 / 回收，因此**在 EdgeOne 上不能依赖这个循环保证到期清理**（调小间隔也只在该实例持续存活期间有效，仍不是平台级定时任务）。
+  2. 管理员手动接口 `POST /api/admin/cleanup/run`：后台 `/admin/` 的「删除 / 撤销队列」页「立即执行到期清理（物理删除）」按钮触发；要求管理员登录，并提交强确认请求体（`confirm=true`、`acknowledge_immediate=true`、`confirm_text` 为 `清理` / `立即清理` / `cleanup`）。这是当前 EdgeOne 上可靠推进到期状态 / 通知 / 文件清理的实际方式。
+- **惰性检查只做“访问拒绝”，不会推进到期状态**：`authorization_is_effective()` 与 `model_is_downloadable()` 在查询 / 客户端同步 / 下载等读取路径比较 `revoke_after` / `delete_after` 与当前时间；已到期的 `pending_revoke` 授权 / `pending_delete` 模型会立即对这些接口表现为不可用（不再出现在可用授权列表、不能下载等）。但读取时**不会**把数据库状态改成 `revoked` / `deleted` / `purged`、不会发送到期通知、不会删除模型 / 封面 / 旧版本文件、不会执行版本保留清理。`GET /api/admin/queues` 仅按当前状态查询并显示 `execute_after` / `purge_after` / 历史，同样不调用 `run_cleanup()`。
+- **通知实际何时产生**：进入 7 天缓冲时，`request_model_delete` / `request_authorization_revoke` 会立即发“将在 7 天后删除 / 撤销”的通知；真正的到期通知（`model_deleted`、`authorization_revoked` 等）只在 `run_cleanup()` 实际推进已到期项时创建并发送。管理员未手动触发清理前，即使当前时间已超过 `execute_after`，队列中的项仍可能保持 `pending_delete` / `pending_revoke`（文件仍保留在后端存储，但下载 / 可用性检查已按时限拒绝），用户不会收到“已到期删除 / 已撤销”的通知。
+- **当前 EdgeOne 线上操作步骤**：管理员登录 `/admin/` → 打开「删除 / 撤销队列」→ 在到期后点击「立即执行到期清理（物理删除）」并完成确认（或直接带管理员 JWT 调用 `POST /api/admin/cleanup/run`）。一次执行会统一处理所有已到期 7 天缓冲（撤销 / 删除状态、到期通知、物理清理到期文件、已撤销授权标记清理、旧版本保留策略）以及立即删除项；尚未到期的缓冲项不受影响。若需要无人值守的定时到期，需要另行提供外部定时触发（当前仓库未实现、未配置），不能依赖 `edgeone.json` 的 `schedules`（不存在该配置）。
+
+## 28. 收尾修改：账号硬删除 + API Key 删除 + 关闭测试登录前确保真实管理员可登录（2026-12-30）
+
+### 28.1 账号永久删除（硬删除）
+
+- 保留现有 **软删除**（`DELETE /api/admin/users/{user_id}`）：仅标记 `deleted_at` / `status=deleted`，数据库行、用户名 / UUID 墓碑、审计与通知保留，可点「恢复账号」；活跃账号原有操作不变。
+- 新增 **永久删除**：`DELETE /api/admin/users/{user_id}/permanent`，仅管理员（`require_admin`，非管理员带完整确认也返回 403）。后台「用户管理」活跃账号行同时提供「软删除」与「永久删除」；已软删除账号行同时提供「恢复账号」与「永久删除」。
+- 强二次确认（后端 `ensure_confirmation` 再次校验，不能只靠 UI）：`ConfirmationRequest` 必须同时满足：
+  - `confirm=true`；
+  - `acknowledge_immediate=true`（前端专用红色勾选框文案 `我确认永久删除，不可恢复`；缺少返回 422 `confirmation_immediate_required`）；
+  - `confirm_text` 精确匹配目标 `username`、`minecraft_name` 或用户数字 `id`（不区分大小写均允许；不匹配返回 422 `confirmation_text_mismatch`）。
+- 保护规则（在二次确认前检查，后端服务内再次校验；失败返回 409）：
+  - **最后一个活跃管理员**：目标为 `role=admin`、`status=active`、`deleted_at IS NULL` 且排除目标后无其他活跃管理员 → 拒绝 `last_admin`（“不能永久删除最后一个活跃管理员”）。现有禁用 / 降级 / 软删除最后一个管理员的保护保留（`update_user` / `soft_delete_user`）。
+  - **作者 / 任意账号名下仍有模型**：`models.author_id` 是 `ON DELETE RESTRICT` 审计外键。存在 `active` / `pending_delete` 等未处理模型（状态不在 `taken_down/deleted/purged`）→ 409 `author_has_models`，`count` 为未处理数量，提示先转移作者或下架模型（沿用删除作者前必须处理其模型规则）。即使模型已 `taken_down` / `deleted` / `purged`，其历史行仍保留 `author_id` 外键，无法物理删除账号行 → 同样拒绝 `author_has_models` 并提示先转移这些历史模型的作者；不会抛出 500 外键错误或删除模型 / 版本 / 授权审计数据。
+  - **管理员删除自己**：前端确认弹窗显示红色 notice 明确警告“正在永久删除当前登录的管理员账号（你自己）……成功后立即退出且不可恢复”，并要求同样强确认；其他活跃管理员存在时后端允许成功，成功后前端清除本地登录态并回到登录页；若自己是最后一个活跃管理员则按 `last_admin` 409 拒绝。
+- 硬删除行为（`services/accounts.py::hard_delete_user`，同一事务内显式清理后物理删除 `users` 行）：
+  - 真正 `DELETE FROM users WHERE id=...`，不再占用 **用户名**、**Minecraft UUID**（活跃部分唯一索引 `uq_users_minecraft_uuid_active` + `username` 唯一约束）或显示名；之后同一正版 UUID 可以重新通过 Microsoft OAuth / 开发模拟验证注册并登录，同一用户名也可复用。
+  - 物理删除该账号的 **client_tokens**（旧客户端令牌立即失效 → `/api/client/*` 返回 401）、**站内通知**（`notifications.user_id == target.id` 的记录，或 `user_id IS NULL AND player_uuid == target.minecraft_uuid` 的按 UUID 预投递记录；不会回填给未来同 UUID 新账号，也不会误删另一活跃账号同 UUID 通知）、**OAuth 登录兑换码**（`oauth_login_codes.user_id`）；其他账号通知不受影响。
+  - `authorizations.user_id` 显式置 `NULL`（避免 `SET NULL` 外键 / ORM 残留错误），**授权记录按 `player_uuid` 保留**：这是平台既有“按正版 UUID 授权”设计。硬删除后同一 UUID 重新注册的新账号会按 UUID 自动关联 / 继承这些残留有效授权；如需彻底取消，应在硬删除前先在管理员用户列表的「已授权模型」点「取消授权」（或由作者 / 管理员在模型授权管理中撤销），硬删除后仍可由模型作者 / 管理员通过模型授权管理撤销残留记录。不会因残留授权行报错。
+  - 不删除任何模型文件 / 版本 / 其他账号数据；模型授权 / 授权撤销审计不级联删除。`models.author_id` 有外键占用时按上述规则拒绝。
+  - 旧网页 JWT 失效：删除后 `users` 行不存在 → `/api/auth/me` 等返回 401；SQLite 新 schema 的 `users` 表使用 `AUTOINCREMENT`（SQLAlchemy `sqlite_autoincrement=True`），PostgreSQL 使用序列，均不会在硬删除后复用旧 `users.id`，同一 UUID 重新注册得到新 `id`，旧 JWT 的 `sub` 不会命中新账号；旧客户端令牌已被物理删除且哈希不再存在，始终 401。
+  - 管理员操作日志只记录 `user_id` / `operator_id` / 是否自删 / 各类清理计数，不记录密码 / 令牌 / 密钥。
+- 前端：用户表格活跃行和已软删除行均显示「永久删除」；确认弹窗复用 `confirmDestructive`，新增可配置 `immediateText`（硬删除为“我确认永久删除，不可恢复”），影响范围明确列出物理删除、令牌 / 通知失效、UUID / 用户名释放、残留授权说明、自己删除警告；API 成功后若删除的是当前登录账号立即 `clearAuth()` + `showAuth()`。
+
+### 28.2 API Key 永久删除
+
+- 新增 `DELETE /api/admin/api-keys/{key_id}`（仅管理员；非管理员 403；不存在 404），保留 `PATCH /api/admin/api-keys/{key_id}` 禁用 / 重新启用。
+- 强二次确认：`ConfirmationRequest` 必须 `confirm=true`、`acknowledge_immediate=true`、`confirm_text` 匹配 Key 名称 / Key 前缀 / 数字 ID；缺确认 / 缺勾选 / 不匹配分别 422。前端确认弹窗红色勾选文案为“我确认永久删除此 API Key，不可恢复”，明确说明数据库只保存不可逆哈希、删除后不可恢复 / 立即失效 / 列表不再显示 / 明文已不存在。
+- 启用中或已禁用 Key 均可删除；删除为物理删除 `api_keys` 行（204 空响应），列表不再显示；后续携带该 Key 调用 `/api/users/lookup/*`、`/api/server/lookup/*`、`/api/server/models/{id}/download` 等受 API Key 保护接口均返回 **401**。不会影响其他 API Key；如仍需要访问需重新生成新 Key。
+- 前端 API Key 列表每行在「禁用 / 重新启用」旁新增「删除」按钮；成功后从 `state.apiKeys` 移除并重新渲染，toast 提示已永久删除并立即失效。
+
+### 28.3 关闭测试登录前确保真实管理员可登录 / `BOOTSTRAP_ADMIN_MINECRAFT_UUID`
+
+- `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 统一规范为 36 位小写 UUID（支持无连字符 / 大小写混用配置）：
+  - 首次 Microsoft OAuth 登录的新正版 UUID 账号：直接创建为 `role=admin`、`status=active`（既有行为）。
+  - **已存在账号**：OAuth 登录成功时若该 UUID 对应已存在、未软删除、已验证、非 `disabled` 的账号，即使当前是 `player` / 普通作者 / 待审批作者，也提升为 `role=admin`、`status=active` 并记录日志 `bootstrap admin promoted existing account during OAuth login ...`；复用同一账号（保留原 user_id、用户名、显示名、模型、授权、已有令牌），不会重复创建账号。
+  - **启动自愈**：应用 lifespan 在 `init_database` / `ensure_default_settings` 后，对 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 指向的**已存在、已验证、未软删除、status=active** 账号执行同样的管理员提升并记录 `bootstrap admin promoted existing active account at startup ...`；不会创建新账号，不会提升 `disabled` / `deleted` / `pending` 账号（待审批作者需先审批或走 OAuth 登录提升语义）。
+  - 不修改 `password_hash`、不修改 Microsoft OAuth 配置（Client ID / Tenant / Redirect URI / 加密 Secret 原样保留）；已保存的 OAuth 配置只在数据库 `system_settings`，关闭测试登录不会清除。
+- **安全一次性管理员提升 / 数据库修复脚本**：
+  - CLI：`python -m app.cli promote-admin --minecraft-uuid <uuid>`（省略 `--minecraft-uuid` 则读取环境变量 `BOOTSTRAP_ADMIN_MINECRAFT_UUID`）；封装脚本：`backend/scripts/promote_admin.py --minecraft-uuid <uuid>`。
+  - 行为：只提升 `minecraft_uuid` 匹配、`minecraft_verified_at` 非空、`deleted_at IS NULL` 且 `status=active` 的现有账号；已是管理员幂等输出“已经是管理员”；账号不存在 / 未验证 / 非 active 输出安全错误并返回 1，绝不创建 / 恢复 / 修改其他账号或角色；输出仅 username / user_id / 角色变化，不打印连接串或密钥。
+  - 线上修复优先使用 Neon Direct：设置 `DATABASE_URL_UNPOOLED`（未设置回退 `DATABASE_URL`）后运行 `backend/scripts/promote_admin.py`，使用一次性 `NullPool` 连接；本地 SQLite 直接运行同一脚本即可。
+- **本机已完成的实际配置 / 数据检查**：
+  - 本地 ignored `backend/.env` 已改为 `DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`（未提交 `.env`；其他变量与秘密未改动、未打印）。`.env.example` 已更新说明（示例占位 UUID，不含真实凭据）。
+  - 本地 SQLite 实际数据检查：存在活跃已验证账号 `id=8 username=ambiel_f6bf60`、`minecraft_name=Ambiel`、`display_name=Ambiel`、`minecraft_uuid=f6bf60f6-3856-4afd-a8e4-1249e8210bb2`、`role=admin`、`status=active`；`scripts/promote_admin.py` 实跑输出“账号 ambiel_f6bf60（user_id=8）已经是管理员，无需修改。”；另有旧软删除账号 `id=5 username=ambiel` 墓碑保留（未删除测试 / 历史数据）。测试账号数据（admin / test_author / test_player 等）未删除，开发登录开关代码保留（运行时默认关闭）。
+  - 本地 SQLite `system_settings` OAuth 配置检查：`microsoft_oauth_enabled=true`、`microsoft_redirect_uri=http://127.0.0.1:8000/api/auth/microsoft/callback`、Client ID / Tenant 仍存在、未清除或重写；关闭测试登录不丢失 OAuth 配置。
+- **生产模式登录页确认**（`DEV_TEST_LOGIN_ENABLED=false`，自动化测试覆盖）：
+  - `/api/auth/microsoft/status` 返回 `{"enabled": true}`（配置完整启用时）；`/api/auth/dev-login/options` 返回 `{"enabled": false, "accounts": []}`；
+  - `/api/auth/login`（本地密码）403；`/api/auth/dev-login`（TestAdmin / TestUser 快捷登录）403；`/api/auth/dev-login/simulate-microsoft`（模拟微软验证）403；`/api/admin/dev-test-accounts` 及相关修改接口 403。
+  - `/admin/` 登录页：`#dev-login-area` 静态带 `hidden` 且 JS `renderAuthOptions` 在 dev=false 时保持隐藏并把 `#dev-login-buttons` 置空，因此不显示 TestAdmin / TestAuthor / TestUser 快捷按钮，也不显示其内的“模拟微软验证登录”表单；页面无 `login-form` / `register-form` / `login-username` / `login-password` 用户名密码表单；仅显示 `#oauth-login-area` / `#microsoft-login-btn` Microsoft 登录（以及启用 OAuth 的角色选择）。若 OAuth 未配置，仅显示“暂未启用，请联系管理员”提示，不回退密码 / 测试登录。
+- **关闭测试登录后管理员如何登录 / 真实 OAuth 验收前检查清单**：
+  1. 环境变量确认：`DEV_TEST_LOGIN_ENABLED=false`、`SEED_TEST_ACCOUNTS=false`（本地 `.env` 已改；EdgeOne / 其他部署必须在控制台环境变量同步设为 false，并配置 `SECRET_KEY`、`BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2` 等）；保留现有数据库与 OAuth 配置，不删除测试账号数据 / 开关代码。
+  2. 后台 Microsoft OAuth：以管理员身份确认「系统设置 → Microsoft OAuth 配置」已启用、Client ID / Tenant ID / Redirect URI 已保存（可选 Client Secret 若 Azure 应用注册为机密 Web 客户端则保留）。Redirect URI 必须与 Azure 应用注册「身份验证 → 重定向 URI」逐字符一致：本地测试用 `http://127.0.0.1:8000/api/auth/microsoft/callback`（或 `http://localhost:8000/api/auth/microsoft/callback`，取决于实际访问地址且必须与配置一致），线上用 `https://<你的 EdgeOne 域名>/api/auth/microsoft/callback`；不使用查询参数 / 片段，非本机必须 https。
+  3. 确保真实管理员：在关闭测试登录前已设置 `BOOTSTRAP_ADMIN_MINECRAFT_UUID=f6bf60f6-3856-4afd-a8e4-1249e8210bb2` 并重启 / 重新部署（启动自愈），或运行一次性修复：`cd backend; $env:DATABASE_URL_UNPOOLED="postgresql://...direct..."; .\.venv\Scripts\python.exe scripts\promote_admin.py --minecraft-uuid f6bf60f6-3856-4afd-a8e4-1249e8210bb2`（本地 SQLite 直接 `python scripts\promote_admin.py`）。若该活跃真实 UUID 账号尚是 player，脚本会改为 admin；若不存在，先让本人用 Microsoft 登录一次，账号会按 bootstrap 直接创建为 admin。
+  4. 清除旧开发登录缓存的浏览器 token（可选：退出登录 / 清除站点 localStorage），打开 `/admin/`：只应看到 Microsoft 登录按钮 / 角色选择，不应看到任何 Test* 按钮、“模拟微软验证登录”或用户名密码框；确认 `GET /api/auth/dev-login/options` 为 enabled=false，旧 `/api/auth/dev-login` / `/api/auth/login` 返回 403。
+  5. 点击「使用 Microsoft 账号登录」，在微软官方页面用该真实账号登录并完成 Xbox Live / XSTS / Minecraft Services 验证；回调 `/api/auth/microsoft/callback` 后应跳转 `/admin/?oauth=success` 并由前端调用 `/api/auth/microsoft/exchange` 获得 JWT。检查 `GET /api/auth/me` 返回该账号 `role=admin`、UUID 为 `f6bf60f6-3856-4afd-a8e4-1249e8210bb2`、`minecraft_verified=true`；应能打开后台「用户管理 / 系统设置」等管理员页面并成功调用 `/api/admin/*`（如 `/api/admin/settings` 200）。如登录成功但仍非管理员，重新确认环境变量 `BOOTSTRAP_ADMIN_MINECRAFT_UUID` 已生效（重启 / 重新部署）或重跑 `promote_admin.py` 后重新登录。
+  6. 验证 OAuth 配置未丢失：后台系统设置仍显示原 Client ID / Tenant / Redirect URI / 是否已保存 Secret；不因关闭 `DEV_TEST_LOGIN_ENABLED` 或硬删除 / 清理账号而清除 `system_settings`。真实微软 / Minecraft 服务最后一步受 Mojang API 审批等外部条件影响时，按现有 OAuth 错误提示排查（本机自动化仅用 mock 验证流程，不替代真实 Azure / Mojang 登录验收）。
+
+### 28.4 本轮改动文件 / 测试结果
+
+- 后端：`app/services/accounts.py`（`AccountHardDeleteError`、`assert_hard_delete_allowed`、`hard_delete_user`、`active_admin_count`、`promote_bootstrap_admin`）；`app/routers/admin.py`（硬删除端点、API Key 删除端点、导入/日志）；`app/routers/microsoft_oauth.py`（既有活跃账号 OAuth 登录提升日志）；`app/main.py`（启动自愈提升）；`app/cli.py` + `scripts/promote_admin.py`（安全一次性提升 / 修复）；`app/models.py`（SQLite `users.id` AUTOINCREMENT，避免硬删除后 id 复用）；`app/static/app.js`（`immediateText` 确认文案、用户表格永久删除按钮与自删警告 / 退出、API Key 删除按钮 / 确认 / 状态刷新）；`backend/.env.example` 管理员提升说明；本地 ignored `backend/.env` 已按 28.3 改配置（未提交）。
+- 测试：新增 `backend/tests/test_account_and_api_key_hard_delete.py` 8 项（硬删除成功与确认 / 非管理员 / 关联 client_tokens、通知、OAuth 码清理、auth.user_id 置空、旧 JWT / 客户端令牌失效、UUID / 用户名重新注册、残留授权按 UUID 生效与通知不回填；软删除后可永久删除与复用；最后一个管理员 / 自删仅当其他活跃管理员存在；作者有模型及已下架历史外键行保护；API Key 强确认 / 启用中与已禁用删除 / 立即 401 / 列表消失 / 非管理员 403；生产模式登录页只 Microsoft + OAuth 配置保留；启动自愈仅提升 active 已验证账号；promote-admin CLI 成功 / 幂等 / 非 active / 不存在安全拒绝）；`backend/tests/test_identity_profile_oauth.py` 新增既有活跃 player 通过 OAuth 登录提升为同一账号 admin 1 项。
+- 验证结果：后端全量（SQLite 回退默认）**157 passed, 52 warnings**（原 148 项全部保留通过 + 9 项新增 / 扩展）；`node --check backend/app/static/app.js` 通过；`client-mod/` / `server-mod/` 本轮未改动，Gradle 既有测试任务 `test` / 构建正常（无回归）。
+- 提交信息：`stage3c: hard-delete accounts and API keys with verified admin bootstrap`（本地提交，不 push；最终提交号见汇报）。
+

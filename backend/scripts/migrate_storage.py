@@ -32,7 +32,7 @@ from app.services.storage_migration import StorageMigrationError, migrate_storag
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="安全迁移 YES 平台上传模型文件到 storage_root（复制→校验→更新数据库→切换配置）")
+    parser = argparse.ArgumentParser(description="安全迁移 YSM 模型授权平台上传模型文件到 storage_root（复制→校验→更新数据库→切换配置）")
     parser.add_argument("--target", default=None, help="新的 storage_root 目录（绝对路径，或相对 backend 的路径）；省略则迁移到当前生效根目录以收养旧版 UPLOAD_DIR 文件")
     args = parser.parse_args(argv)
 

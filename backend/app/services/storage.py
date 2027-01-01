@@ -391,7 +391,7 @@ def _unlink_quietly(path: Path) -> None:
 async def hash_remote_file(url: str, max_bytes: int, timeout_seconds: float) -> tuple[str, int]:
     """流式读取外链内容以计算 SHA-256 与字节数；内容不落盘、不信任其任何字节。"""
 
-    headers = {"User-Agent": "YES-Model-Platform/0.1 (sha256-registration)"}
+    headers = {"User-Agent": "YSM-Platform/0.1 (sha256-registration)"}
     timeout = httpx.Timeout(
         timeout_seconds,
         connect=min(timeout_seconds, 10.0),

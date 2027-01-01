@@ -29,7 +29,7 @@ MINECRAFT_LOGIN_URL = "https://api.minecraftservices.com/authentication/login_wi
 MINECRAFT_PROFILE_URL = "https://api.minecraftservices.com/minecraft/profile"
 MICROSOFT_SCOPE = "XboxLive.signin"
 MINECRAFT_RELYING_PARTY = "rp://api.minecraftservices.com/"
-USER_AGENT = "YES-Model-Platform/0.1 (+microsoft-oauth-pkce)"
+USER_AGENT = "YSM-Platform/0.1 (+microsoft-oauth-pkce)"
 
 
 @dataclass(frozen=True)

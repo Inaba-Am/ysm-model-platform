@@ -775,7 +775,7 @@ def test_edgeone_static_bundle_fallback_serves_admin_when_non_py_static_files_ar
         "        r = c.get(path, follow_redirects=False)\n"
         "        assert r.status_code == 200, (path, r.status_code, r.text[:100])\n"
         "        assert len(r.content) == size, (path, len(r.content))\n"
-        "    assert '<title>YES' in c.get('/admin/').text\n"
+        "    assert '<title>YSM' in c.get('/admin/').text\n"
         "    print('ADMIN_STATIC_FALLBACK_OK', m._backend_main.STATIC_DIR)\n"
     )
     probe = subprocess.run(

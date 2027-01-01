@@ -43,9 +43,9 @@ from .services.test_accounts import seed_test_accounts
 logger = logging.getLogger("app")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-APP_TITLE = "YES 模型授权与分发平台"
+APP_TITLE = "YSM 模型授权与分发平台"
 APP_DESCRIPTION = (
-    "Minecraft 1.20.1 Forge + YSM 生态的模型授权与分发平台 —— 账号授权、模型市场、客户端与 Forge 服务端兼容。"
+    "YSM PLATFORM — Minecraft 1.20.1 Forge + YSM 生态的模型授权与分发平台：账号授权、模型市场、客户端与 Forge 服务端兼容。"
 )
 APP_VERSION = __version__
 
@@ -128,7 +128,7 @@ async def app_lifespan(app: FastAPI):
                 logger.error("Storage root is invalid or unavailable: %s", exc)
     app.state.dummy_hash = make_dummy_hash(settings.bcrypt_rounds)
     logger.info(
-        "YES backend %s ready | db=%s | storage_root=%s",
+        "YSM PLATFORM backend %s ready | db=%s | storage_root=%s",
         __version__,
         "sqlite" if settings.is_sqlite else "postgresql",
         storage_display,
@@ -201,7 +201,7 @@ def configure_app(application: FastAPI, settings: Settings | None = None) -> Fas
 
     @application.get("/api/health", tags=["运维"], summary="健康检查")
     def health() -> dict[str, str]:
-        return {"status": "ok", "service": "yes-platform-backend", "version": __version__}
+        return {"status": "ok", "service": "ysm-platform-backend", "version": __version__}
 
     @application.get("/", include_in_schema=False)
     def root() -> RedirectResponse:

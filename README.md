@@ -224,7 +224,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 2. EdgeOne Pages 控制台新建项目 → 导入 GitHub 仓库 → 部署根目录选仓库根，生产分支 `main`；无需自定义构建脚本（平台自动识别 `cloud-functions` Python 功能；输出目录 `public`；计划需支持 Python 3.10 Runtime 与 120s 函数时长；`edgeone.json` 已设 `maxDuration=120`）。
 3. 配置 Production 环境变量（见上表），并先完成 Neon 迁移再切流量；部署后绑定域名/使用预览访问方式（默认域名在“含中国大陆”区域需自定义域名或预览 token，见第 1 节）。
 4. 部署后验证：
-   - `GET /api/health` → 200，`{"status":"ok","service":"yes-platform-backend","version":"0.1.0"}`
+   - `GET /api/health` → 200，`{"status":"ok","service":"ysm-platform-backend","version":"0.1.0"}`
    - 函数启动日志：`[edgeone-bootstrap] starting dependency docs check`、`backend_loaded=true`、`entry_ready=true`；若依赖/静态被裁剪应见 `vendor_found=true ... injected=true`、`static_dir_source=python_bundle` / `static_bundle_found=true ... materialized=true files=4`
    - `GET /admin` → 307 `/admin/`；`GET /admin/` → 200 登录页 HTML；`/admin/app.js`、`/admin/styles.css`、`/admin/cover-placeholder.svg` → 200
    - 管理员登录后台完成 Microsoft OAuth 配置、上传/外链登记、授权、玩家领取与下载；验证 R2 上传/封面/预签名下载与后台设置显示 `r2://<bucket>` 只读；核对 EdgeOne 环境变量与仓库均无真实凭据。
@@ -274,7 +274,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
-| `APP_NAME` | YES 模型授权与分发平台 | 应用显示名 |
+| `APP_NAME` | YSM 模型授权与分发平台 | 应用显示名 |
 | `DATABASE_URL` | SQLite `backend/data/yes.db` | 生产用 Neon PostgreSQL pooled（也可 `postgresql+psycopg://...`）；`postgres://`、`postgresql://`、`postgresql+asyncpg://` 自动规范化 |
 | `DATABASE_URL_UNPOOLED` | 未设置回退 `DATABASE_URL` | 仅迁移入口 `migrate-db` / `scripts/migrate_db.py` 使用的 Neon Direct 串 |
 | `DATABASE_POOL_SIZE` / `DATABASE_MAX_OVERFLOW` | 2 / 3 | PG 应用连接池（Serverless 可调小） |

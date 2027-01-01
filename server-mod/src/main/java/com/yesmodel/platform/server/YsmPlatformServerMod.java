@@ -22,7 +22,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * YES Model Platform — Forge 1.20.1 dedicated-server mod (Phase 3B).
+ * YSM PLATFORM — Forge 1.20.1 dedicated-server mod (Phase 3B).
  *
  * <p>Only active on a physical dedicated server. It asynchronously queries the platform backend for the joining
  * player's authorized models using the server-trusted UUID and an API key, caches results, logs safely, optionally

@@ -1,4 +1,4 @@
-# YES 模型授权平台 · Forge 1.20.1 客户端基础模组（阶段二 · 独立客户端令牌版 0.2.0）
+# YSM 模型授权平台 · Forge 1.20.1 客户端基础模组（阶段二 · 独立客户端令牌版 0.2.0）
 
 `client-mod/` 是平台阶段二的**仅客户端** Forge 模组（Minecraft 1.20.1 / Forge 47.3.0，Java 17），
 modId `ysm_platform_client`，产物 `build/libs/ysm-client-0.2.0.jar`。

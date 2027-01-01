@@ -1,5 +1,5 @@
 /* ============================================================
-YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部依赖）
+YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖）
    ============================================================ */
 (() => {
   "use strict";
@@ -3409,10 +3409,10 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     $("public-view-root").innerHTML = `<div class="view view-enter"><div class="loading-state"><span class="spinner"></span>正在加载作者资料…</div></div>`;
     try {
       const author = await api(`/api/authors/${authorId}`, { auth: false });
-      document.title = `${author.display_name || "作者"} · 作者资料 · YES`;
+      document.title = `${author.display_name || "作者"} · 作者资料 · YSM PLATFORM`;
       renderPublicAuthor(author);
     } catch (err) {
-      document.title = "作者不存在或暂不可用 · YES";
+      document.title = "作者不存在或暂不可用 · YSM PLATFORM";
       $("public-view-root").innerHTML = `<div class="view view-enter"><div class="empty-state"><div class="empty-icon">${icon("alert", 27)}</div><h3>作者不存在或暂不可用</h3><p>${esc(err.message || "该作者可能已被禁用、删除，或从未存在。")}</p><a class="btn btn-ghost" href="/admin/">返回模型市场 / 登录</a></div></div>`;
     }
   }

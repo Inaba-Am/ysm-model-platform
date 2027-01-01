@@ -41,6 +41,7 @@ def test_health_openapi_and_required_contract_operations(client):
     health = client.get("/api/health")
     assert health.status_code == 200
     assert health.json()["status"] == "ok"
+    assert health.json()["service"] == "ysm-platform-backend"
 
     spec = client.get("/openapi.json")
     assert spec.status_code == 200
@@ -79,7 +80,7 @@ def test_health_openapi_and_required_contract_operations(client):
     lookup_spec = paths["/api/users/lookup/{minecraft_uuid}"]["get"]
     header_names = {p["name"].lower() for p in lookup_spec.get("parameters", [])}
     assert "x-api-key" in header_names
-    assert spec.json()["info"]["title"].startswith("YES")
+    assert spec.json()["info"]["title"].startswith("YSM")
 
 
 def test_admin_web_assets_are_served_without_external_dependencies(client):

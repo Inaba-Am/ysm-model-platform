@@ -29,7 +29,7 @@ cd <项目根目录>
 
 ```powershell
 curl.exe -s http://127.0.0.1:8000/api/health
-# {"status":"ok","service":"yes-platform-backend","version":"0.1.0"}
+# {"status":"ok","service":"ysm-platform-backend","version":"0.1.0"}
 ```
 
 升级后首次启动会自动迁移旧库：在 `users` 增加 `minecraft_name` / `minecraft_verified_at`，创建 `oauth_states` / `oauth_login_codes`，保留原有账号、模型与授权。旧账号不会自动变成已验证。
@@ -85,7 +85,7 @@ Invoke-RestMethod -Uri "$BASE/api/admin/settings" -Headers $admin | ConvertTo-Js
 准备测试文件：
 
 ```powershell
-Set-Content -LiteralPath .\demo-model.ysm -Value "YES demo model payload v1" -Encoding Ascii
+Set-Content -LiteralPath .\demo-model.ysm -Value "YSM demo model payload v1" -Encoding Ascii
 
 $upload = Invoke-RestMethod -Method Post -Uri "$BASE/api/models/upload" -Headers $admin -Form @{
     name = "手工验收 · 上传模型"; file = Get-Item .\demo-model.ysm
@@ -134,7 +134,7 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 
 1. 管理员登录后台 → **系统设置**，滚动到 **存储设置**：初始应显示 `storage_root=./storage`，当前生效根目录为规范化绝对路径 `backend/storage`，并显示已用 / 可用空间；其下自动存在 `models/`、`covers/`、`tmp/`。
 2. 尝试保存 `../escape`、`C:\Windows\something`、`app/static/storage`、`~` 等：应在卡片内显示 422 校验错误，当前生效路径不变。
-3. 无上传文件时改成一个独立新目录（如 `D:\YESData\storage`）保存会立即生效；之后上传新模型，磁盘位于 `<storage_root>/models/<uuid>.<ext>`，数据库 `models.local_path` 为 `models/<uuid>.<ext>` 相对路径。
+3. 无上传文件时改成一个独立新目录（如 `D:\YSMData\storage`）保存会立即生效；之后上传新模型，磁盘位于 `<storage_root>/models/<uuid>.<ext>`，数据库 `models.local_path` 为 `models/<uuid>.<ext>` 相对路径。
 4. 已有上传文件时改成另一目录并保存：后端返回 409 `storage_migration_required`，后台弹出“迁移存储目录？”确认框，列出旧 / 新路径、文件数量、约多少 MB 以及“复制→校验→更新相对路径→切换配置”流程；点取消则旧配置、旧文件不动。
 5. 点“迁移并切换”：完成后卡片立即显示新根目录，旧文件仍保留；已有模型继续可下载且 SHA-256 一致；外链模型 `local_path` 始终为 NULL，不参与迁移。
 6. 如果升级后存在旧版 `UPLOAD_DIR` 的裸文件名记录，存储卡片显示“发现 N 个旧版上传文件”与“迁移旧版上传文件”按钮；迁移前旧模型仍可下载，迁移后数据库更新为 `models/<文件名>`，旧目录副本保留。
@@ -142,7 +142,7 @@ Invoke-RestMethod -Uri "$BASE/api/users/lookup/$grantUuid" -Headers @{ "X-API-Ke
 
 ```powershell
 .\.venv\Scripts\python.exe scripts\migrate_storage.py
-.\.venv\Scripts\python.exe scripts\migrate_storage.py --target D:\YESData\storage
+.\.venv\Scripts\python.exe scripts\migrate_storage.py --target D:\YSMData\storage
 ```
 
 成功时输出原 / 新根目录、复制并校验数量、复用数量、旧版迁移数量、字节数与旧文件保留说明；失败时退出码非 0，旧配置与旧文件不丢。数据库文件位置仍只由 `DATABASE_URL` 控制，后台修改存储目录不会移动数据库。

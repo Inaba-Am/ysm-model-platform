@@ -32,7 +32,7 @@ from app.services.test_accounts import public_test_account_rows, seed_test_accou
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="创建 / 重置 YES 平台本地测试账号（禁止用于生产）")
+    parser = argparse.ArgumentParser(description="创建 / 重置 YSM 模型授权平台本地测试账号（禁止用于生产）")
     parser.add_argument("--database-url", default=None, help="可选：覆盖 DATABASE_URL")
     parser.add_argument(
         "--reset-passwords",

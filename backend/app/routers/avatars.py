@@ -73,7 +73,7 @@ def get_minecraft_avatar(
             ) as client:
                 upstream = client.get(
                     url,
-                    headers={"User-Agent": "YES-Model-Platform/0.1 Minecraft avatar proxy"},
+                    headers={"User-Agent": "YSM-Platform/0.1 Minecraft avatar proxy"},
                 )
             media_type = (upstream.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
             if upstream.status_code == 200 and upstream.content and media_type.startswith("image/"):

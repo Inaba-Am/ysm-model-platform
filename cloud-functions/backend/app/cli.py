@@ -210,7 +210,7 @@ def cmd_seed_test_accounts(args: argparse.Namespace, settings: Settings) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="python -m app.cli", description="YES 平台运维命令行（阶段一）")
+    parser = argparse.ArgumentParser(prog="python -m app.cli", description="YSM 模型授权平台运维命令行（阶段一）")
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_init = sub.add_parser("init-db", help="建表并写入默认系统设置")

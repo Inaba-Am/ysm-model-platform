@@ -7,7 +7,7 @@ import net.minecraftforge.fml.common.Mod;
 import net.minecraftforge.fml.config.ModConfig;
 
 /**
- * YES 模型授权平台 · Forge 1.20.1 客户端基础模组（阶段二）。
+ * YSM 模型授权平台 · Forge 1.20.1 客户端基础模组（阶段二）。
  *
  * <p>只做客户端：登录 / 令牌、进入世界按已验证 UUID 冷却同步、拉取 /api/models/mine、
  * 动态探测 YSM 模型目录、逐玩家隔离目录、下载进度、临时下载校验通过后再替换、本地只留当前生效版本、

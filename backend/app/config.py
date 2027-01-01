@@ -46,7 +46,7 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "YES 模型授权与分发平台"
+    app_name: str = "YSM 模型授权与分发平台"
 
     # --- 数据库 ---
     # 开发默认 SQLite；生产示例：postgresql+psycopg://user:pass@host:5432/yes

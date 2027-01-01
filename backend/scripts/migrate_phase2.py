@@ -35,7 +35,7 @@ from app.services.settings_service import ensure_default_settings  # noqa: E402
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="YES 平台阶段一增量数据库迁移（保留所有现有数据）")
+    parser = argparse.ArgumentParser(description="YSM 模型授权平台阶段一增量数据库迁移（保留所有现有数据）")
     parser.add_argument("--database-url", default=None, help="可选：覆盖 DATABASE_URL（默认读取 backend/.env / 环境变量）")
     parser.add_argument("--cleanup", action="store_true", help="迁移完成后立即执行一次到期软删除/旧版本清理")
     args = parser.parse_args(argv)

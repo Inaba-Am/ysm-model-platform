@@ -102,6 +102,35 @@ def clean_model_description(value: str | None) -> str:
     return text
 
 
+def _clean_optional_model_label(value: str | None, *, label: str) -> str | None:
+    """模型作者 / 出处等可选短标签：trim、空值归一为 None、拒绝控制字符，最长 100 字符。"""
+
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{label}必须是字符串")
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > 100:
+        raise ValueError(f"{label}不能超过 100 个字符")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise ValueError(f"{label}不能包含控制字符")
+    return text
+
+
+def clean_model_creator(value: str | None) -> str | None:
+    """模型作者（原作者）可选标签；空值保存为 None。"""
+
+    return _clean_optional_model_label(value, label="模型作者")
+
+
+def clean_model_source(value: str | None) -> str | None:
+    """模型出处可选标签；空值保存为 None。"""
+
+    return _clean_optional_model_label(value, label="模型出处")
+
+
 def normalize_username(value: str) -> str:
     if not isinstance(value, str):
         raise ValueError("用户名必须是字符串")

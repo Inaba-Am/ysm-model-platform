@@ -14,6 +14,7 @@ from ..models import Authorization, Model, User, utcnow
 from ..schemas import (
     AuthorizationOut,
     ClaimResultOut,
+    MarketFiltersOut,
     MarketModelOut,
     MarketPageOut,
 )
@@ -47,6 +48,8 @@ def _to_market_out(
         name=model.name,
         description=model.description or "",
         version=model.version or "未标注",
+        model_creator=model.model_creator,
+        model_source=model.model_source,
         author_name=_display_name(author),
         author_display_name=_display_name(author),
         author_verified_badge=author.verified_badge,
@@ -88,6 +91,10 @@ def list_market_models(
     user: OptionalUser,
     response: Response,
     q: Annotated[str | None, Query(max_length=100)] = None,
+    creator: Annotated[str | None, Query(max_length=100)] = None,
+    source: Annotated[str | None, Query(max_length=100)] = None,
+    model_creator: Annotated[str | None, Query(max_length=100)] = None,
+    model_source: Annotated[str | None, Query(max_length=100)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=50)] = 12,
     sort: Annotated[Literal["updated", "newest", "name"], Query()] = "updated",
@@ -97,6 +104,16 @@ def list_market_models(
     base = select(Model, User).join(User, User.id == Model.author_id).where(
         Model.is_public.is_(True), Model.status == "active"
     )
+    creator_filter = (creator or "").strip() or (model_creator or "").strip()
+    source_filter = (source or "").strip() or (model_source or "").strip()
+    if creator_filter:
+        base = base.where(
+            func.lower(func.trim(Model.model_creator)) == creator_filter.lower()
+        )
+    if source_filter:
+        base = base.where(
+            func.lower(func.trim(Model.model_source)) == source_filter.lower()
+        )
     if q is not None and q.strip():
         pattern = f"%{_like_escape(q.strip().lower())}%"
         base = base.where(
@@ -104,6 +121,8 @@ def list_market_models(
                 func.lower(Model.name).like(pattern, escape="\\"),
                 func.lower(Model.description).like(pattern, escape="\\"),
                 func.lower(Model.version).like(pattern, escape="\\"),
+                func.lower(func.coalesce(Model.model_creator, "")).like(pattern, escape="\\"),
+                func.lower(func.coalesce(Model.model_source, "")).like(pattern, escape="\\"),
                 func.lower(func.coalesce(User.minecraft_name, User.username)).like(pattern, escape="\\"),
                 func.lower(User.display_name).like(pattern, escape="\\"),
             )
@@ -127,6 +146,26 @@ def list_market_models(
         page_size=page_size,
         pages=pages,
     )
+
+
+@router.get("/filters", response_model=MarketFiltersOut)
+def list_market_filters(db: DbSession) -> MarketFiltersOut:
+    """当前公开且 active 模型中实际存在的模型作者 / 模型出处去重列表（按名称排序）。"""
+
+    public_active = (Model.is_public.is_(True), Model.status == "active")
+    creators_raw = db.scalars(
+        select(Model.model_creator)
+        .where(*public_active, Model.model_creator.is_not(None), func.trim(Model.model_creator) != "")
+        .distinct()
+    ).all()
+    sources_raw = db.scalars(
+        select(Model.model_source)
+        .where(*public_active, Model.model_source.is_not(None), func.trim(Model.model_source) != "")
+        .distinct()
+    ).all()
+    creators = sorted({value.strip() for value in creators_raw if value and value.strip()})
+    sources = sorted({value.strip() for value in sources_raw if value and value.strip()})
+    return MarketFiltersOut(creators=creators, sources=sources)
 
 
 @router.get("/models/{model_id}", response_model=MarketModelOut)

@@ -156,6 +156,18 @@
         </div>
         <div class="field-row">
           <div class="field">
+            <label for="model-creator">模型作者（原作者，可选）</label>
+            <input id="model-creator" name="model_creator" type="text" maxlength="100" placeholder="例如：Almeta_owx" autocomplete="off">
+            <p class="field-hint">填写作品原作者，可与平台上传账号不同；最多 100 个字符，留空显示“未标注”。</p>
+          </div>
+          <div class="field">
+            <label for="model-source">模型出处（可选）</label>
+            <input id="model-source" name="model_source" type="text" maxlength="100" placeholder="例如：原创 / BlueArchive蔚蓝档案" autocomplete="off">
+            <p class="field-hint">用于公开市场分类筛选；最多 100 个字符，留空显示“未标注”。</p>
+          </div>
+        </div>
+        <div class="field-row">
+          <div class="field">
             <label for="model-version">模型版本（可填）</label>
             <input id="model-version" name="version" type="text" maxlength="64" placeholder="例如：1.0.0；留空保存为“未标注”" autocomplete="off">
           </div>
@@ -289,6 +301,18 @@
         <div class="field">
           <label for="edit-model-description">简介 / 详细介绍</label>
           <textarea id="edit-model-description" rows="4" maxlength="5000"></textarea>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="edit-model-creator">模型作者（原作者，可选）</label>
+            <input id="edit-model-creator" type="text" maxlength="100" placeholder="例如：Almeta_owx" autocomplete="off">
+            <p class="field-hint">填写作品原作者，可与平台上传账号不同；留空显示“未标注”。</p>
+          </div>
+          <div class="field">
+            <label for="edit-model-source">模型出处（可选）</label>
+            <input id="edit-model-source" type="text" maxlength="100" placeholder="例如：原创 / BlueArchive蔚蓝档案" autocomplete="off">
+            <p class="field-hint">用于公开市场分类筛选；留空显示“未标注”。</p>
+          </div>
         </div>
         <fieldset class="field">
           <legend>内容更新（可选）</legend>

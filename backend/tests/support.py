@@ -85,6 +85,8 @@ def upload_model(
     is_public: bool = False,
     version: str | None = None,
     description: str | None = None,
+    model_creator: str | None = None,
+    model_source: str | None = None,
     wrap: bool = True,
 ):
     body = ysm_bytes(content) if wrap else content
@@ -93,6 +95,10 @@ def upload_model(
         data["version"] = version
     if description is not None:
         data["description"] = description
+    if model_creator is not None:
+        data["model_creator"] = model_creator
+    if model_source is not None:
+        data["model_source"] = model_source
     return client.post(
         "/api/models/upload",
         headers=bearer(token),

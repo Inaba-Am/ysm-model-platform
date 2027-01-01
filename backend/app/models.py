@@ -131,6 +131,10 @@ class Model(Base):
     )
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
     version: Mapped[str] = mapped_column(String(64), nullable=False, default=DEFAULT_MODEL_VERSION)
+    # 作品原作者（可选公开展示文本；与平台上传账号 author_id 相互独立）
+    model_creator: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # 模型出处 / 分类（可选公开展示文本，用于公开市场分类筛选）
+    model_source: Mapped[str | None] = mapped_column(String(100), nullable=True)
     is_public: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     # 封面：相对 storage_root 的 covers/<随机id>.<安全扩展名>；无封面为 NULL
     cover_image_path: Mapped[str | None] = mapped_column(Text, nullable=True)

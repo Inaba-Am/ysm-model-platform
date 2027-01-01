@@ -143,6 +143,8 @@ def init_database(engine: Engine) -> None:
                 "updated_at": timestamp_type,
                 "description": "TEXT",
                 "version": "VARCHAR(64)",
+                "model_creator": "VARCHAR(100)",
+                "model_source": "VARCHAR(100)",
                 "is_public": "BOOLEAN",
                 "cover_image_path": "TEXT",
                 "status": "VARCHAR(16)",

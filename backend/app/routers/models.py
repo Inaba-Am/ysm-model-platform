@@ -75,7 +75,13 @@ from ..services.storage_config import (
     MODELS_DIR,
     StorageConfigError,
 )
-from ..utils import clean_model_description, clean_model_name, clean_model_version
+from ..utils import (
+    clean_model_creator,
+    clean_model_description,
+    clean_model_name,
+    clean_model_source,
+    clean_model_version,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +143,8 @@ def _to_model_out(
         name=model.name,
         description=model.description or "",
         version=model.version or DEFAULT_MODEL_VERSION,
+        model_creator=model.model_creator,
+        model_source=model.model_source,
         source_type=model.source_type,
         download_url=_download_url_for(request, model),
         sha256_hash=model.sha256_hash,
@@ -178,9 +186,14 @@ def _raise_lifecycle(exc: LifecycleError) -> None:
 
 
 def _parse_form_metadata(
-    *, name: str | None, description: str | None, version: str | None
-) -> dict[str, str]:
-    cleaned: dict[str, str] = {}
+    *,
+    name: str | None,
+    description: str | None,
+    version: str | None,
+    model_creator: str | None = None,
+    model_source: str | None = None,
+) -> dict[str, str | None]:
+    cleaned: dict[str, str | None] = {}
     try:
         if name is not None:
             cleaned["name"] = clean_model_name(name)
@@ -188,6 +201,10 @@ def _parse_form_metadata(
             cleaned["description"] = clean_model_description(description)
         if version is not None:
             cleaned["version"] = clean_model_version(version)
+        if model_creator is not None:
+            cleaned["model_creator"] = clean_model_creator(model_creator)
+        if model_source is not None:
+            cleaned["model_source"] = clean_model_source(model_source)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     return cleaned
@@ -312,6 +329,8 @@ async def register_url_model(
         name=payload.name,
         description=payload.description,
         version=payload.version,
+        model_creator=payload.model_creator,
+        model_source=payload.model_source,
         is_public=payload.is_public,
         source_type="url",
         download_url=payload.url,
@@ -353,9 +372,17 @@ async def upload_model_file(
     file: Annotated[UploadFile, File()],
     description: Annotated[str, Form()] = "",
     version: Annotated[str, Form()] = DEFAULT_MODEL_VERSION,
+    model_creator: Annotated[str | None, Form()] = None,
+    model_source: Annotated[str | None, Form()] = None,
     confirm_duplicate: Annotated[bool, Form()] = False,
 ) -> ModelOut:
-    cleaned = _parse_form_metadata(name=name, description=description, version=version)
+    cleaned = _parse_form_metadata(
+        name=name,
+        description=description,
+        version=version,
+        model_creator=model_creator,
+        model_source=model_source,
+    )
     try:
         storage = get_object_storage(db, settings)
         storage.prepare()
@@ -398,6 +425,8 @@ async def upload_model_file(
         name=cleaned["name"],
         description=cleaned.get("description", ""),
         version=cleaned.get("version", DEFAULT_MODEL_VERSION),
+        model_creator=cleaned.get("model_creator"),
+        model_source=cleaned.get("model_source"),
         is_public=is_public,
         source_type="upload",
         download_url=None,
@@ -613,6 +642,11 @@ async def update_model(
             model.description = payload.description
         if payload.version is not None:
             model.version = payload.version
+        # PATCH 语义：只有显式提交的字段才更新；空字符串 / null 可清空为 None
+        if "model_creator" in payload.model_fields_set:
+            model.model_creator = payload.model_creator
+        if "model_source" in payload.model_fields_set:
+            model.model_source = payload.model_source
         model.is_public = new_is_public
         if content_changed:
             model.source_type = "url"
@@ -665,6 +699,8 @@ async def update_model_file(
     name: Annotated[str | None, Form()] = None,
     description: Annotated[str | None, Form()] = None,
     version: Annotated[str | None, Form()] = None,
+    model_creator: Annotated[str | None, Form()] = None,
+    model_source: Annotated[str | None, Form()] = None,
     is_public: Annotated[bool | None, Form()] = None,
     unpublish_authorization_action: Annotated[str | None, Form()] = None,
     unpublish_revoke_mode: Annotated[str, Form()] = "immediate",
@@ -675,7 +711,13 @@ async def update_model_file(
 ) -> ModelOut:
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
-    cleaned = _parse_form_metadata(name=name, description=description, version=version)
+    cleaned = _parse_form_metadata(
+        name=name,
+        description=description,
+        version=version,
+        model_creator=model_creator,
+        model_source=model_source,
+    )
     if unpublish_authorization_action not in (None, "keep", "revoke"):
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="unpublish_authorization_action 只能是 keep 或 revoke")
     if unpublish_revoke_mode not in ("immediate", "buffer"):
@@ -752,6 +794,10 @@ async def update_model_file(
             model.description = cleaned["description"]
         if "version" in cleaned:
             model.version = cleaned["version"]
+        if "model_creator" in cleaned:
+            model.model_creator = cleaned["model_creator"]
+        if "model_source" in cleaned:
+            model.model_source = cleaned["model_source"]
         model.is_public = new_is_public
         model.source_type = "upload"
         model.download_url = None

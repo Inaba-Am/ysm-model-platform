@@ -31,6 +31,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     clientTokens: [],
     newClientToken: null,
     market: null,
+    marketFilters: null,
     marketDetail: null,
     notifications: null,
     adminUsers: null,
@@ -421,6 +422,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     state.newApiKey = null;
     state.newApiKeyName = "";
     state.market = null;
+    state.marketFilters = null;
     state.marketDetail = null;
     state.notifications = null;
     state.adminUsers = null;
@@ -1115,6 +1117,22 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     hydrateAuthImages($("view-root"));
   }
 
+  // 模型元数据展示：模型作者（原作者）与模型出处；未填写统一显示“未标注”
+  function modelCreditLinesHtml(item, options = {}) {
+    const clickable = Boolean(options.clickable);
+    const creator = String(item && item.model_creator || "").trim();
+    const source = String(item && item.model_source || "").trim();
+    const valueHtml = (kind, value) => {
+      if (!value) return '<span class="meta-empty">未标注</span>';
+      if (!clickable) return `<span class="meta-plain">${esc(value)}</span>`;
+      return `<button type="button" class="meta-filter-link" data-action="market-filter-${kind}" data-value="${esc(value)}" title="点击按此筛选公开市场">${esc(value)}</button>`;
+    };
+    return `<div class="model-credit-lines">
+      <p class="model-credit-line"><span class="model-credit-label">模型作者：</span>${valueHtml("creator", creator)}</p>
+      <p class="model-credit-line"><span class="model-credit-label">模型出处：</span>${valueHtml("source", source)}</p>
+    </div>`;
+  }
+
   function modelCardHtml(model) {
     const isUrl = model.source_type === "url";
     const sourceTitle = isUrl ? (model.download_url || "") : "后端受控存储";
@@ -1142,7 +1160,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
           <div class="badge-row">
             <span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span>
             <span class="badge">#${esc(model.id)}</span>
-            <a class="badge author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看作者公开资料">作者 ${esc(model.author_name || "#" + model.author_id)}</a>
+            <a class="badge author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看平台上传账号的公开资料">平台作者 ${esc(model.author_name || "#" + model.author_id)}</a>
             ${verifiedBadge(model.author_verified_badge)}
             <span class="badge is-violet">${esc(model.version || "未标注")}</span>
             <span class="badge">授权 ${esc(model.authorization_count ?? 0)}</span>
@@ -1151,6 +1169,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         </div>
       </div>
       ${model.description ? `<p class="model-desc">${esc(model.description)}</p>` : ""}
+      ${modelCreditLinesHtml(model)}
       ${isAdmin ? adminDuplicateDetailsHtml(model) : ""}
       <dl class="model-meta">
         <div><dt>文件大小</dt><dd>${esc(fmtBytes(model.file_size))}</dd></div>
@@ -1241,6 +1260,12 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     const source = document.querySelector('#model-form input[name="source_type"]:checked').value;
     const versionLabel = $("model-version") ? $("model-version").value.trim() : "";
     const description = $("model-description") ? $("model-description").value.trim() : "";
+    const modelCreator = $("model-creator") ? $("model-creator").value.trim() : "";
+    const modelSource = $("model-source") ? $("model-source").value.trim() : "";
+    if (modelCreator.length > 100 || modelSource.length > 100) {
+      showFormError($("model-form-error"), "模型作者与模型出处均不能超过 100 个字符");
+      return;
+    }
     const publicInput = document.querySelector('#model-form input[name="is_public"]:checked');
     if (!publicInput) {
       showFormError($("model-form-error"), "请选择公开或不公开");
@@ -1259,7 +1284,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         $("model-url").focus();
         return;
       }
-      body = { name, url, is_public: isPublic, version: versionLabel, description };
+      body = { name, url, is_public: isPublic, version: versionLabel, description, model_creator: modelCreator || null, model_source: modelSource || null };
       const sha = $("model-sha").value.trim();
       const sizeRaw = $("model-size").value.trim();
       if (sha) {
@@ -1296,6 +1321,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       body.append("is_public", isPublic ? "true" : "false");
       body.append("version", versionLabel);
       body.append("description", description);
+      body.append("model_creator", modelCreator);
+      body.append("model_source", modelSource);
       body.append("file", file);
       path = "/api/models/upload";
       busyText = "正在上传并计算 SHA-256…";
@@ -1339,7 +1366,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       title: `删除模型「${model.name}」？`,
       objectName: model.name,
       objectId: `模型 #${model.id}`,
-      objectMeta: `作者：${model.author_name || "#" + model.author_id} · 来源：${sourceLabel(model.source_type)} · 大小：${fmtBytes(model.file_size)} · 版本：${model.version || "未标注"}`,
+      objectMeta: `平台作者：${model.author_name || "#" + model.author_id} · 来源：${sourceLabel(model.source_type)} · 大小：${fmtBytes(model.file_size)} · 版本：${model.version || "未标注"}`,
       authorizationCount: Number(model.authorization_count || 0),
       impacts: [
         "立即执行：立即撤销全部有效授权；向被授权用户发送站内通知；模型立即从市场 / 我的授权 / 下载中移除（软删除）；文件、封面与旧版本在 7 天后由清理任务物理删除。",
@@ -1635,6 +1662,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     $("edit-model-name").value = model.name || "";
     $("edit-model-version").value = model.version === "未标注" ? "" : (model.version || "");
     $("edit-model-description").value = model.description || "";
+    $("edit-model-creator").value = model.model_creator || "";
+    $("edit-model-source").value = model.model_source || "";
     const publicValue = model.is_public ? "true" : "false";
     const publicRadio = document.querySelector(`#edit-model-form input[name="edit-is-public"][value="${publicValue}"]`);
     if (publicRadio) publicRadio.checked = true;
@@ -1674,6 +1703,12 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     }
     const version = $("edit-model-version").value.trim();
     const description = $("edit-model-description").value.trim();
+    const modelCreator = $("edit-model-creator").value.trim();
+    const modelSource = $("edit-model-source").value.trim();
+    if (modelCreator.length > 100 || modelSource.length > 100) {
+      showFormError($("edit-model-error"), "模型作者与模型出处均不能超过 100 个字符");
+      return;
+    }
     const publicValue = document.querySelector('#edit-model-form input[name="edit-is-public"]:checked');
     if (!publicValue) {
       showFormError($("edit-model-error"), "请选择公开或不公开");
@@ -1739,6 +1774,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         body.append("name", name);
         body.append("version", version);
         body.append("description", description);
+        body.append("model_creator", modelCreator);
+        body.append("model_source", modelSource);
         body.append("is_public", isPublic ? "true" : "false");
         if (model.is_public && !isPublic) {
           body.append("unpublish_authorization_action", unpublishAction);
@@ -1757,7 +1794,14 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
           actionLabel: "更新",
         });
       } else {
-        const payload = { name, version, description, is_public: isPublic };
+        const payload = {
+          name,
+          version,
+          description,
+          is_public: isPublic,
+          model_creator: modelCreator || null,
+          model_source: modelSource || null,
+        };
         if (model.is_public && !isPublic) {
           payload.unpublish_authorization_action = unpublishAction;
           payload.unpublish_revoke_mode = unpublishMode;
@@ -1866,7 +1910,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       title: `下架模型「${model.name}」？`,
       objectName: model.name,
       objectId: `模型 #${model.id}`,
-      objectMeta: `作者：${model.author_name || "#" + model.author_id} · 当前公开：${model.is_public ? "是" : "否"} · 状态：${MODEL_STATUS_LABELS[model.status] || model.status}`,
+      objectMeta: `平台作者：${model.author_name || "#" + model.author_id} · 当前公开：${model.is_public ? "是" : "否"} · 状态：${MODEL_STATUS_LABELS[model.status] || model.status}`,
       authorizationCount: Number(model.authorization_count || 0),
       impacts: [
         "下架后模型立即从公开市场隐藏，作者不能自行重新公开；管理员可在模型管理“恢复下架”（仍保持不公开）。",
@@ -1957,18 +2001,49 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
 
   // ----------------------------- 公开模型市场 -----------------------------
 
+  function emptyMarketState() {
+    return { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated", creator: "", source: "" };
+  }
+  function marketFilterOptions(values, current, allLabel) {
+    const list = Array.isArray(values) ? values.slice() : [];
+    if (current && !list.includes(current)) list.push(current);
+    list.sort();
+    return [`<option value="">${esc(allLabel)}</option>`]
+      .concat(list.map((value) => `<option value="${esc(value)}" ${value === current ? "selected" : ""}>${esc(value)}</option>`))
+      .join("");
+  }
   async function loadMarket() {
     renderViewLoading("正在加载公开模型市场…");
-    const m = state.market || (state.market = { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" });
+    const m = state.market || (state.market = emptyMarketState());
+    const seq = (state.marketRequestSeq = (state.marketRequestSeq || 0) + 1);
     const params = new URLSearchParams({ page: String(m.page || 1), page_size: "12", sort: m.sort || "updated" });
     if (m.q) params.set("q", m.q);
+    if (m.creator) params.set("creator", m.creator);
+    if (m.source) params.set("source", m.source);
     try {
-      const data = await api(`/api/market/models?${params.toString()}`);
-      if (state.view !== "market") return;
-      state.market = { items: data.items, total: data.total, page: data.page, pages: data.pages, q: m.q, sort: m.sort || "updated" };
+      const [data, filters] = await Promise.all([
+        api(`/api/market/models?${params.toString()}`),
+        api("/api/market/filters", { auth: false }).catch(() => ({ creators: [], sources: [] })),
+      ]);
+      if (state.view !== "market" || seq !== state.marketRequestSeq) return;
+      state.market = {
+        ...emptyMarketState(),
+        items: data.items,
+        total: data.total,
+        page: data.page,
+        pages: data.pages,
+        q: m.q || "",
+        sort: m.sort || "updated",
+        creator: m.creator || "",
+        source: m.source || "",
+      };
+      state.marketFilters = {
+        creators: Array.isArray(filters.creators) ? filters.creators : [],
+        sources: Array.isArray(filters.sources) ? filters.sources : [],
+      };
       renderMarket();
     } catch (err) {
-      if (!err.handled && state.view === "market") renderViewError(err);
+      if (!err.handled && state.view === "market" && seq === state.marketRequestSeq) renderViewError(err);
     }
   }
   function marketCardHtml(item) {
@@ -1977,7 +2052,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       <div class="market-card-body">
         <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span>${item.is_authorized ? '<span class="badge is-success">已领取</span>' : ""}</div>
         <h3>${esc(item.name)}</h3>
-        <p class="market-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+        <p class="market-author">平台作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看平台作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+        ${modelCreditLinesHtml(item, { clickable: true })}
         <p class="market-desc">${esc(item.description || "暂无简介")}</p>
         <div class="market-dates"><span>上传 ${esc(fmtDate(item.created_at))}</span><span>更新 ${esc(fmtDate(item.updated_at))}</span></div>
         <button type="button" class="btn btn-sm btn-soft" data-action="market-detail" data-id="${esc(item.id)}">查看详情</button>
@@ -1985,26 +2061,65 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     </article>`;
   }
   function renderMarket() {
-    const m = state.market || { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" };
+    const m = state.market || emptyMarketState();
+    const filters = state.marketFilters || { creators: [], sources: [] };
+    const creatorOptions = marketFilterOptions(filters.creators, m.creator || "", "全部模型作者");
+    const sourceOptions = marketFilterOptions(filters.sources, m.source || "", "全部模型出处");
     const cards = m.items.length
       ? m.items.map(marketCardHtml).join("")
-      : `<div class="empty-state"><div class="empty-icon">${icon("inbox", 27)}</div><h3>没有找到公开模型</h3><p>尝试更换搜索关键词，或等待作者在后台将模型设为公开。</p></div>`;
+      : `<div class="empty-state"><div class="empty-icon">${icon("inbox", 27)}</div><h3>没有找到符合条件的模型</h3><p>尝试调整搜索关键词、模型作者或模型出处筛选，或等待作者公开更多模型。</p></div>`;
     const pager = m.pages > 1
       ? `<div class="pager"><button type="button" class="btn btn-sm btn-ghost" data-action="market-page" data-page="${m.page - 1}" ${m.page <= 1 ? "disabled" : ""}>上一页</button><span class="pager-info">第 ${m.page} / ${m.pages} 页 · 共 ${m.total} 个</span><button type="button" class="btn btn-sm btn-ghost" data-action="market-page" data-page="${m.page + 1}" ${m.page >= m.pages ? "disabled" : ""}>下一页</button></div>`
       : "";
+    const summaryParts = [];
+    if (m.q) summaryParts.push(`搜索：${m.q}`);
+    if (m.creator) summaryParts.push(`模型作者：${m.creator}`);
+    if (m.source) summaryParts.push(`模型出处：${m.source}`);
+    const summary = summaryParts.length ? esc(summaryParts.join(" · ")) : "全部公开模型";
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="panel market-toolbar">
         <form id="market-search-form" class="market-search-form" novalidate>
-          <div class="field market-search-query"><label for="market-q">搜索公开模型</label><input id="market-q" type="search" maxlength="100" placeholder="名称、简介、版本或作者" value="${esc(m.q || "")}" autocomplete="off"></div>
-          <div class="field market-search-sort"><label for="market-sort">排序</label><select id="market-sort"><option value="updated" ${m.sort === "updated" ? "selected" : ""}>最近更新</option><option value="newest" ${m.sort === "newest" ? "selected" : ""}>最新上传</option><option value="name" ${m.sort === "name" ? "selected" : ""}>名称</option></select></div>
-          <button type="submit" class="btn btn-primary market-search-btn">${icon("spark", 15)}搜索</button>
+          <div class="market-search-row">
+            <div class="field market-search-query"><label for="market-q">搜索公开模型</label><input id="market-q" type="search" maxlength="100" placeholder="名称、简介、版本、平台作者、模型作者或出处" value="${esc(m.q || "")}" autocomplete="off"></div>
+            <div class="field market-search-sort"><label for="market-sort">排序</label><select id="market-sort"><option value="updated" ${m.sort === "updated" ? "selected" : ""}>最近更新</option><option value="newest" ${m.sort === "newest" ? "selected" : ""}>最新上传</option><option value="name" ${m.sort === "name" ? "selected" : ""}>名称</option></select></div>
+            <button type="submit" class="btn btn-primary market-search-btn">${icon("spark", 15)}搜索</button>
+          </div>
+          <div class="market-filter-row">
+            <div class="field"><label for="market-creator">模型作者筛选</label><select id="market-creator">${creatorOptions}</select></div>
+            <div class="field"><label for="market-source">模型出处筛选</label><select id="market-source">${sourceOptions}</select></div>
+            <button type="button" class="btn btn-sm btn-ghost market-filter-clear" data-action="market-clear-filters">清除筛选</button>
+          </div>
         </form>
         <p class="market-search-hint">公开模型可被浏览；登录且 Minecraft UUID 已验证的用户可以点击「自助领取」直接获得授权，无需作者审批。下载仍需有效授权。</p>
       </div>
-      <div class="section-head"><h2>公开模型 <span class="count-badge">${m.total}</span></h2><span class="section-note">${m.q ? `搜索：${esc(m.q)}` : "全部公开模型"}</span></div>
+      <div class="section-head"><h2>公开模型 <span class="count-badge">${m.total}</span></h2><span class="section-note">${summary}</span></div>
       <div class="market-grid">${cards}</div>
       ${pager}
     </div>`;
+  }
+  function applyMarketFilter(kind, value) {
+    if (!state.market) state.market = emptyMarketState();
+    const key = kind === "source" ? "source" : "creator";
+    state.market[key] = value;
+    state.market.page = 1;
+    if (state.view !== "market") navigate("market");
+    else void loadMarket();
+  }
+  function applyMarketForm() {
+    if (!state.market) state.market = emptyMarketState();
+    state.market.q = $("market-q") ? $("market-q").value.trim() : "";
+    state.market.sort = $("market-sort") ? $("market-sort").value : "updated";
+    state.market.creator = $("market-creator") ? $("market-creator").value : "";
+    state.market.source = $("market-source") ? $("market-source").value : "";
+    state.market.page = 1;
+    void loadMarket();
+  }
+  function clearMarketFilters() {
+    if (!state.market) state.market = emptyMarketState();
+    state.market.creator = "";
+    state.market.source = "";
+    state.market.page = 1;
+    void loadMarket();
   }
   async function loadMarketDetail(id) {
     state.view = "marketDetail";
@@ -2031,7 +2146,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         <div class="market-detail-body">
           <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
           <h2>${esc(item.name)}</h2>
-          <p class="market-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+          <p class="market-author">平台作者：<a class="author-link" href="/authors/${encodeURIComponent(item.author_id)}" title="查看平台作者公开资料">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+          ${modelCreditLinesHtml(item, { clickable: true })}
           <p class="market-author-bio"><span>作者简介</span>${esc(item.author_bio || "作者暂未填写简介")}</p>
           <p class="market-detail-desc">${esc(item.description || "暂无简介")}</p>
           <dl class="detail-meta">
@@ -3320,7 +3436,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       <div class="model-icon ${isUrl ? "url" : "upload"}">${icon(isUrl ? "link" : "upload", 20)}</div>
       <div class="my-card-info">
         <h3>${esc(model.name)}</h3>
-        <p class="my-card-author">作者：<a class="author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看作者公开资料">${esc(model.author_display_name || "#" + model.author_id)}</a> ${verifiedBadge(model.author_verified_badge)}</p>
+        <p class="my-card-author">平台作者：<a class="author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看平台作者公开资料">${esc(model.author_display_name || "#" + model.author_id)}</a> ${verifiedBadge(model.author_verified_badge)}</p>
         <div class="badge-row"><span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span><span class="badge">${esc(fmtBytes(model.file_size))}</span><span class="badge">#${esc(model.id)}</span></div>
         <div class="hash-line"><code title="${esc(model.sha256_hash)}">${esc(shortSha(model.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(model.sha256_hash)}" title="复制完整 SHA-256" aria-label="复制完整 SHA-256">${icon("copy", 14)}</button></div>
       </div>
@@ -3372,6 +3488,9 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     else if (action === "takedown-model") await handleTakedownModel(id, btn);
     else if (action === "restore-takedown-model") await handleRestoreTakedown(id, btn);
     else if (action === "transfer-model") await handleTransferModel(id, btn);
+    else if (action === "market-filter-creator") applyMarketFilter("creator", btn.dataset.value || "");
+    else if (action === "market-filter-source") applyMarketFilter("source", btn.dataset.value || "");
+    else if (action === "market-clear-filters") clearMarketFilters();
     else if (action === "market-detail") await loadMarketDetail(id);
     else if (action === "market-back") navigate("market");
     else if (action === "market-page") {
@@ -3667,6 +3786,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       <div class="market-card-body">
         <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
         <h3>${esc(item.name)}</h3>
+        ${modelCreditLinesHtml(item)}
         <p class="market-desc">${esc(item.description || "暂无简介")}</p>
         <div class="market-dates"><span>更新 ${esc(fmtDate(item.updated_at))}</span></div>
         <span class="btn btn-sm btn-soft">查看模型详情</span>
@@ -3729,7 +3849,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
           <div class="market-detail-body">
             <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
             <h2>${esc(item.name)}</h2>
-            <p class="market-author">作者：<a class="author-link" href="${authorHref}">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+            <p class="market-author">平台作者：<a class="author-link" href="${authorHref}">${esc(item.author_display_name || item.author_name)}</a> ${verifiedBadge(item.author_verified_badge)}</p>
+            ${modelCreditLinesHtml(item)}
             <p class="market-author-bio"><span>作者简介</span>${esc(item.author_bio || "作者暂未填写简介")}</p>
             <p class="market-detail-desc">${esc(item.description || "暂无简介")}</p>
             <dl class="detail-meta">
@@ -3776,7 +3897,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       <div class="claim-body">
         <p class="eyebrow">YSM PLATFORM · 分享领取</p>
         <h2>${title}</h2>
-        <p class="market-author">作者：${esc((preview && preview.author_display_name) || "—")} ${preview ? verifiedBadge(preview.author_verified_badge) : ""}</p>
+        <p class="market-author">平台作者：${esc((preview && preview.author_display_name) || "—")} ${preview ? verifiedBadge(preview.author_verified_badge) : ""}</p>
         ${preview && preview.version ? `<div class="badge-row"><span class="badge is-violet">版本 ${esc(preview.version)}</span></div>` : ""}
         <p class="market-detail-desc">${description}</p>
         ${note ? `<div class="oauth-status is-warning">${icon("info", 17)}<div>${esc(note)}</div></div>` : ""}
@@ -3929,14 +4050,15 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         void handleCreateKey();
       } else if (event.target && event.target.id === "market-search-form") {
         event.preventDefault();
-        if (!state.market) state.market = { items: [], total: 0, page: 1, pages: 0, q: "", sort: "updated" };
-        state.market.q = $("market-q").value.trim();
-        state.market.sort = $("market-sort").value;
-        state.market.page = 1;
-        void loadMarket();
+        applyMarketForm();
       } else if (event.target && event.target.id === "profile-form") {
         event.preventDefault();
         void onProfileSubmit(event);
+      }
+    });
+    document.addEventListener("change", (event) => {
+      if (event.target && (event.target.id === "market-creator" || event.target.id === "market-source")) {
+        applyMarketForm();
       }
     });
 

@@ -8,8 +8,10 @@ from typing import Annotated, Literal
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, PlainSerializer, field_validator
 
 from .utils import (
+    clean_model_creator,
     clean_model_description,
     clean_model_name,
+    clean_model_source,
     clean_model_version,
     is_valid_http_url,
     normalize_minecraft_uuid,
@@ -168,6 +170,9 @@ class UrlModelCreate(BaseModel):
     file_size: int | None = Field(default=None, ge=0)
     description: str = ""
     version: str = "未标注"
+    # 作品原作者 / 模型出处（可选公开展示文本；与平台上传账号 author_id 无关）
+    model_creator: str | None = None
+    model_source: str | None = None
     # 阶段一增量：必填公开 / 不公开
     is_public: bool
     # 同 SHA-256 重复登记提示：作者确认继续时显式传 true
@@ -187,6 +192,16 @@ class UrlModelCreate(BaseModel):
     @classmethod
     def _version_label(cls, value: str) -> str:
         return clean_model_version(value)
+
+    @field_validator("model_creator")
+    @classmethod
+    def _model_creator(cls, value: str | None) -> str | None:
+        return clean_model_creator(value)
+
+    @field_validator("model_source")
+    @classmethod
+    def _model_source(cls, value: str | None) -> str | None:
+        return clean_model_source(value)
 
     @field_validator("url")
     @classmethod
@@ -210,6 +225,9 @@ class ModelUpdate(BaseModel):
     name: str | None = None
     description: str | None = None
     version: str | None = None
+    # 可选：未提交（不在请求体）保持原值；显式空字符串 / null 清空为 None
+    model_creator: str | None = None
+    model_source: str | None = None
     is_public: bool | None = None
     url: str | None = Field(default=None, validation_alias=AliasChoices("url", "download_url"))
     sha256_hash: str | None = None
@@ -236,6 +254,16 @@ class ModelUpdate(BaseModel):
     @classmethod
     def _version_label(cls, value: str | None) -> str | None:
         return None if value is None else clean_model_version(value)
+
+    @field_validator("model_creator")
+    @classmethod
+    def _model_creator(cls, value: str | None) -> str | None:
+        return clean_model_creator(value)
+
+    @field_validator("model_source")
+    @classmethod
+    def _model_source(cls, value: str | None) -> str | None:
+        return clean_model_source(value)
 
     @field_validator("url")
     @classmethod
@@ -276,6 +304,8 @@ class ModelOut(BaseModel):
     name: str
     description: str = ""
     version: str = "未标注"
+    model_creator: str | None = None
+    model_source: str | None = None
     source_type: str
     download_url: str | None
     sha256_hash: str
@@ -396,6 +426,8 @@ class MarketModelOut(BaseModel):
     name: str
     description: str
     version: str
+    model_creator: str | None = None
+    model_source: str | None = None
     author_name: str
     author_display_name: str = ""
     author_verified_badge: str | None = None
@@ -416,6 +448,13 @@ class MarketPageOut(BaseModel):
     page: int
     page_size: int
     pages: int
+
+
+class MarketFiltersOut(BaseModel):
+    """公开市场当前可筛选的模型作者（原作者）与模型出处；仅统计公开且 active 的模型。"""
+
+    creators: list[str]
+    sources: list[str]
 
 
 class PublicAuthorOut(BaseModel):

@@ -143,6 +143,7 @@
       </header>
       <form id="model-form" class="modal-body" novalidate>
         <div id="model-form-error" class="form-error hidden" role="alert"></div>
+        <div id="model-duplicate-warning" class="duplicate-warning hidden" role="alert"></div>
         <div class="field">
           <label for="model-name">模型名称</label>
           <input id="model-name" name="name" type="text" maxlength="128" placeholder="例如：星穹列车 · 限定涂装" autocomplete="off" required>
@@ -263,6 +264,8 @@
       </header>
       <form id="edit-model-form" class="modal-body" novalidate>
         <div id="edit-model-error" class="form-error hidden" role="alert"></div>
+        <div id="edit-model-duplicate-info" class="duplicate-warning duplicate-info hidden" role="status"></div>
+        <div id="edit-model-duplicate-warning" class="duplicate-warning hidden" role="alert"></div>
         <div class="field">
           <label for="edit-model-name">模型名称</label>
           <input id="edit-model-name" type="text" maxlength="128" required autocomplete="off">

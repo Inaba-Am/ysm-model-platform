@@ -60,6 +60,7 @@ from ..services.lifecycle import (
     takedown_model,
 )
 from ..services.confirmation import ensure_confirmation
+from ..services.duplicates import duplicate_fields_for_admin
 from ..services.notifications import notify
 from ..services.oauth_config import (
     MicrosoftOAuthConfig,
@@ -79,6 +80,7 @@ from ..services.profiles import display_name_taken
 from ..services.secret_box import encrypt_secret
 from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
+    DUPLICATE_SHA256_BLOCK_UPLOAD,
     MAX_COVER_UPLOAD_BYTES,
     MAX_MODEL_UPLOAD_BYTES,
     MICROSOFT_CLIENT_ID,
@@ -170,6 +172,7 @@ def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
         model_version_retention_mode=retention.mode,
         model_version_retention_count=retention.count,
         model_version_retention_days=retention.days,
+        duplicate_sha256_block_upload=get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False),
     )
 
 
@@ -281,6 +284,13 @@ def _apply_settings_update(payload: SettingsUpdate, db: DbSession, admin: User, 
         if value is not None:
             set_text_setting(db, key, str(value))
             changed.append(key)
+    if payload.duplicate_sha256_block_upload is not None:
+        set_text_setting(
+            db,
+            DUPLICATE_SHA256_BLOCK_UPLOAD,
+            "true" if payload.duplicate_sha256_block_upload else "false",
+        )
+        changed.append(DUPLICATE_SHA256_BLOCK_UPLOAD)
 
     try:
         db.commit()
@@ -720,11 +730,18 @@ def reject_pending_author(
 def _admin_model_out(request: Request, db: DbSession, model: Model) -> AdminModelOut:
     author = db.get(User, model.author_id)
     base = _base_model_out(request, db, model)
+    duplicate_data = duplicate_fields_for_admin(db, model.sha256_hash, exclude_model_id=model.id)
     total_auths = db.scalar(
         select(func.count()).select_from(Authorization).where(Authorization.model_id == model.id)
     ) or 0
     return AdminModelOut(
-        **base.model_dump(),
+        **base.model_dump(
+            exclude={"duplicate_sha256", "duplicate_warning", "duplicate_count", "duplicate_models"}
+        ),
+        duplicate_sha256=bool(duplicate_data["duplicate_sha256"]),
+        duplicate_warning=duplicate_data["duplicate_warning"],
+        duplicate_count=int(duplicate_data["duplicate_count"]),
+        duplicate_models=duplicate_data["duplicate_models"],
         author_username=author.username if author else None,
         author_deleted=bool(author and author.deleted_at is not None),
         total_authorization_count=total_auths,

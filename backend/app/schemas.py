@@ -170,6 +170,8 @@ class UrlModelCreate(BaseModel):
     version: str = "未标注"
     # 阶段一增量：必填公开 / 不公开
     is_public: bool
+    # 同 SHA-256 重复登记提示：作者确认继续时显式传 true
+    confirm_duplicate: bool = False
 
     @field_validator("name")
     @classmethod
@@ -212,6 +214,8 @@ class ModelUpdate(BaseModel):
     url: str | None = Field(default=None, validation_alias=AliasChoices("url", "download_url"))
     sha256_hash: str | None = None
     file_size: int | None = Field(default=None, ge=0)
+    # 同 SHA-256 重复内容更新提示：确认继续时传 true
+    confirm_duplicate: bool = False
     # 公开 → 不公开时必须选择：keep 保留已有授权 / revoke 撤销已有授权
     unpublish_authorization_action: Literal["keep", "revoke"] | None = None
     unpublish_revoke_mode: Literal["immediate", "buffer"] = "immediate"
@@ -249,6 +253,17 @@ class ModelUpdate(BaseModel):
         return None if value in (None, "") else normalize_sha256(value)
 
 
+class DuplicateModelSummaryOut(BaseModel):
+    """同 SHA-256 疑似重复模型的最小摘要；不包含任何下载地址、存储路径、封面路径或完整 UUID。"""
+
+    id: int
+    name: str | None = None
+    author_display_name: str | None = None
+    author_verified_badge: str | None = None
+    is_public: bool = False
+    created_at: UtcDateTime
+
+
 class ModelOut(BaseModel):
     id: int
     author_id: int
@@ -274,6 +289,11 @@ class ModelOut(BaseModel):
     created_at: UtcDateTime
     updated_at: UtcDateTime
     authorization_count: int = 0
+    # 仅用于上传/更新时的重复提示或管理员疑似重复标记；普通作者列表不填充他人摘要
+    duplicate_sha256: bool = False
+    duplicate_warning: str | None = None
+    duplicate_count: int = 0
+    duplicate_models: list[DuplicateModelSummaryOut] = Field(default_factory=list)
 
 
 class AdminModelOut(ModelOut):
@@ -473,6 +493,7 @@ class SettingsOut(BaseModel):
     model_version_retention_mode: str
     model_version_retention_count: int
     model_version_retention_days: int
+    duplicate_sha256_block_upload: bool = False
 
 
 class SettingsUpdate(BaseModel):
@@ -492,6 +513,7 @@ class SettingsUpdate(BaseModel):
     model_version_retention_mode: Literal["count", "days"] | None = None
     model_version_retention_count: Annotated[int | None, Field(ge=0, le=100)] = None
     model_version_retention_days: Annotated[int | None, Field(ge=0, le=3650)] = None
+    duplicate_sha256_block_upload: bool | None = None
 
 
 class MicrosoftStatusOut(BaseModel):

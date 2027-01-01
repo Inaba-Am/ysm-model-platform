@@ -235,6 +235,8 @@ def init_database(engine: Engine) -> None:
             # 旧表上的新增列不会由 create_all 自动补索引，显式幂等创建
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_models_status ON models (status)"))
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_models_is_public ON models (is_public)"))
+            # 同 SHA-256 查重只使用普通非唯一索引；不创建任何 sha256 全局唯一约束/索引
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_models_sha256_hash ON models (sha256_hash)"))
             conn.execute(
                 text("CREATE INDEX IF NOT EXISTS ix_authorizations_status ON authorizations (status)")
             )

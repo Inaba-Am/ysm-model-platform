@@ -41,6 +41,11 @@ from ..services.lifecycle import (
     request_model_delete,
 )
 from ..services.confirmation import ensure_confirmation
+from ..services.duplicates import (
+    duplicate_error_detail,
+    duplicate_fields_for_admin,
+    duplicate_fields_for_author,
+)
 from ..services.model_versions import (
     add_current_version,
     apply_version_retention,
@@ -55,6 +60,7 @@ from ..services.platform_policy import (
     get_version_retention,
 )
 from ..services.profiles import user_display_name
+from ..services.settings_service import DUPLICATE_SHA256_BLOCK_UPLOAD, get_bool_setting
 from ..services.storage import (
     COVER_MEDIA_TYPES,
     EmptyUploadError,
@@ -114,8 +120,11 @@ def _effective_auth_count(db: DbSession, model_id: int) -> int:
     return sum(1 for row in rows if authorization_is_effective(row, now))
 
 
-def _to_model_out(request: Request, db: DbSession, model: Model) -> ModelOut:
+def _to_model_out(
+    request: Request, db: DbSession, model: Model, *, duplicate_data: dict | None = None
+) -> ModelOut:
     author = db.get(User, model.author_id)
+    duplicate_data = duplicate_data or {}
     return ModelOut(
         id=model.id,
         author_id=model.author_id,
@@ -141,6 +150,10 @@ def _to_model_out(request: Request, db: DbSession, model: Model) -> ModelOut:
         created_at=model.created_at,
         updated_at=model.updated_at or model.created_at,
         authorization_count=_effective_auth_count(db, model.id),
+        duplicate_sha256=bool(duplicate_data.get("duplicate_sha256", False)),
+        duplicate_warning=duplicate_data.get("duplicate_warning"),
+        duplicate_count=int(duplicate_data.get("duplicate_count", 0)),
+        duplicate_models=duplicate_data.get("duplicate_models", []),
     )
 
 
@@ -286,6 +299,13 @@ async def register_url_model(
         db=db,
         settings=settings,
     )
+    duplicate_data = duplicate_fields_for_author(db, sha256)
+    duplicate_blocked = get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False)
+    if duplicate_data["duplicate_sha256"] and (duplicate_blocked or not payload.confirm_duplicate):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_error_detail(duplicate_data["duplicate_models"], blocked=duplicate_blocked),
+        )
     now = utcnow()
     model = Model(
         author_id=user.id,
@@ -319,7 +339,7 @@ async def register_url_model(
         model.is_public,
         model.file_size,
     )
-    return _to_model_out(request, db, model)
+    return _to_model_out(request, db, model, duplicate_data=duplicate_data)
 
 
 @router.post("/upload", response_model=ModelOut, status_code=status.HTTP_201_CREATED)
@@ -333,6 +353,7 @@ async def upload_model_file(
     file: Annotated[UploadFile, File()],
     description: Annotated[str, Form()] = "",
     version: Annotated[str, Form()] = DEFAULT_MODEL_VERSION,
+    confirm_duplicate: Annotated[bool, Form()] = False,
 ) -> ModelOut:
     cleaned = _parse_form_metadata(name=name, description=description, version=version)
     try:
@@ -360,6 +381,17 @@ async def upload_model_file(
         await file.close()
 
     relative_path = f"{MODELS_DIR}/{stored.stored_name}"
+    duplicate_data = duplicate_fields_for_author(db, stored.sha256)
+    duplicate_blocked = get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False)
+    if duplicate_data["duplicate_sha256"] and (duplicate_blocked or not confirm_duplicate):
+        try:
+            storage.delete(relative_path)
+        except Exception:
+            logger.exception("清理重复上传被拒的新对象失败 stored=%s", relative_path)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_error_detail(duplicate_data["duplicate_models"], blocked=duplicate_blocked),
+        )
     now = utcnow()
     model = Model(
         author_id=user.id,
@@ -395,7 +427,7 @@ async def upload_model_file(
         model.file_size,
         relative_path,
     )
-    return _to_model_out(request, db, model)
+    return _to_model_out(request, db, model, duplicate_data=duplicate_data)
 
 
 # ----------------------------- 列表 / 详情 / 更新 / 删除 -----------------------------
@@ -411,6 +443,16 @@ def list_models(request: Request, db: DbSession, user: ManagerUser) -> list[Mode
     if user.role != "admin":
         query = query.where(Model.author_id == user.id)
     models = db.scalars(query).all()
+    if user.role == "admin":
+        return [
+            _to_model_out(
+                request,
+                db,
+                model,
+                duplicate_data=duplicate_fields_for_admin(db, model.sha256_hash, exclude_model_id=model.id),
+            )
+            for model in models
+        ]
     return [_to_model_out(request, db, model) for model in models]
 
 
@@ -494,7 +536,12 @@ def get_model(model_id: int, request: Request, db: DbSession, user: ManagerUser)
     model = _get_model(db, model_id)
     if user.role != "admin" and model.author_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只能查看自己的模型")
-    return _to_model_out(request, db, model)
+    duplicate_data = (
+        duplicate_fields_for_admin(db, model.sha256_hash, exclude_model_id=model.id)
+        if user.role == "admin"
+        else None
+    )
+    return _to_model_out(request, db, model, duplicate_data=duplicate_data)
 
 
 @router.patch("/{model_id}", response_model=ModelOut)
@@ -539,6 +586,7 @@ async def update_model(
     content_changed = payload.url is not None
     new_sha = model.sha256_hash
     new_size = model.file_size
+    duplicate_data: dict = {}
     if content_changed:
         new_sha, new_size = await _resolve_remote_hash(
             url=payload.url,
@@ -547,6 +595,15 @@ async def update_model(
             db=db,
             settings=settings,
         )
+        duplicate_data = duplicate_fields_for_author(db, new_sha, exclude_model_id=model.id)
+        duplicate_blocked = get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False)
+        if duplicate_data["duplicate_sha256"] and (
+            duplicate_blocked or not payload.confirm_duplicate
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=duplicate_error_detail(duplicate_data["duplicate_models"], blocked=duplicate_blocked),
+            )
     now = utcnow()
     try:
         ensure_current_version(db, model)
@@ -594,7 +651,7 @@ async def update_model(
         content_changed,
         model.is_public,
     )
-    return _to_model_out(request, db, model)
+    return _to_model_out(request, db, model, duplicate_data=duplicate_data)
 
 
 @router.post("/{model_id}/file", response_model=ModelOut)
@@ -614,6 +671,7 @@ async def update_model_file(
     confirm: Annotated[bool, Form()] = False,
     confirm_text: Annotated[str | None, Form()] = None,
     acknowledge_immediate: Annotated[bool, Form()] = False,
+    confirm_duplicate: Annotated[bool, Form()] = False,
 ) -> ModelOut:
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
@@ -674,6 +732,17 @@ async def update_model_file(
         await file.close()
 
     relative_path = f"{MODELS_DIR}/{stored.stored_name}"
+    duplicate_data = duplicate_fields_for_author(db, stored.sha256, exclude_model_id=model.id)
+    duplicate_blocked = get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False)
+    if duplicate_data["duplicate_sha256"] and (duplicate_blocked or not confirm_duplicate):
+        try:
+            storage.delete(relative_path)
+        except Exception:
+            logger.exception("清理重复更新被拒的新对象失败 stored=%s", relative_path)
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_error_detail(duplicate_data["duplicate_models"], blocked=duplicate_blocked),
+        )
     now = utcnow()
     try:
         ensure_current_version(db, model)
@@ -712,7 +781,7 @@ async def update_model_file(
     db.refresh(model)
     _run_retention(db, model, settings)
     logger.info("model file updated id=%s operator_id=%s size=%s", model.id, user.id, model.file_size)
-    return _to_model_out(request, db, model)
+    return _to_model_out(request, db, model, duplicate_data=duplicate_data)
 
 
 @router.delete("/{model_id}", status_code=status.HTTP_204_NO_CONTENT)

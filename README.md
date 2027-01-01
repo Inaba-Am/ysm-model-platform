@@ -40,6 +40,7 @@
 - **模型、授权与公开市场**
   - 作者/管理员上传 `.ysm`（校验 YSGP v1/v2/v3 文件头防伪装，自动 SHA-256/大小，随机存储名）或登记外链 URL（可自动流式拉取计算哈希/大小，可由 `REMOTE_HASH_ENABLED` 关闭；外链哈希存在 SSRF 面，生产按需限制）。
   - 模型元数据 `description / version / is_public / cover_image_path / created_at / updated_at`；支持替换文件、更新外链、版本快照（记录永久保留，旧文件按“最近 N 个旧版本 / 最近 N 天”保留策略清理）；封面支持 jpg/png/webp 文件头校验，默认 5MB、可配，无封面返回占位 SVG。
+  - **相同 SHA-256 重复内容提示**：上传文件、外链登记（有 SHA 时）、重新上传文件、更新外链计算完 SHA-256 后，查询其他未处于 `deleted/purged` 的同哈希模型（排除当前模型自身）。SHA-256 只用于提示可能内容相同，**不作为版权归属依据**，不自动覆盖/合并作者、不自动共享授权、不共享对象文件；不同作者确认后仍各自生成独立模型记录与独立 `models/<uuid>.ysm` 对象。未带 `confirm_duplicate=true` 时返回 **409** 结构化提示（`duplicate_sha256: true`、`duplicate_warning` / `message` 为“平台已存在内容完全相同的模型，请确认是否为本人作品或有权重复登记。”、`duplicate_models` 最小摘要），不创建/更新模型也不保留被拒上传的新对象；作者勾选“我确认有权登记/更新该模型”并带 `confirm_duplicate=true` 重试后方可继续。已有公开且 active 模型摘要含 id、name、作者 display_name / 正版验证标识、公开状态、创建时间；非公开模型只给 id/非公开标记/创建时间（不泄露名称、作者、下载地址、路径、封面路径或完整 UUID）。系统设置 `duplicate_sha256_block_upload`（默认 false）开启后拒绝全部重复 SHA 上传（即使带确认也返回 409 `duplicate_sha256_blocked`）；关闭时允许确认后继续。数据库 `models.sha256_hash` 仅有普通非唯一索引 `ix_models_sha256_hash`（无全局唯一约束；旧库由 `init_database` 幂等补普通索引）。
   - 手动 UUID 授权（标准 36 位或 32 位无连字符规范化，不要求目标已注册；来源 `manual_uuid` / `self_claim`，`user_id` 可后补关联已验证账号）、重复有效授权 409、撤销/缓冲撤销、取消撤销。
   - 公开市场列表/详情/搜索/分页/排序匿名可读，只展示 `is_public=true AND status=active`；响应脱敏（不含下载地址、外链真实 URL、哈希、私有模型）；登录且 Minecraft UUID 已验证用户可自助领取授权（幂等，`already_authorized` 返回 200；缓冲待撤销期间仍有效且不重置撤销计划）。
   - 公开市场封面：列表/详情统一返回同源相对 `cover_url`（有封面为 `/api/models/{id}/cover`，无封面为 `/admin/cover-placeholder.svg`）；公开且 active 模型的封面匿名可读（私有模型封面匿名 404），R2 模式下返回 307 短时预签名地址；前端公开市场卡片的 `img` 直接加载同源封面并跟随 307，后台/公开市场/公开作者页/详情统一使用 `coverImageHtml` 与占位图回退，404/401/403/加载失败均显示 `/admin/cover-placeholder.svg`，不显示裂图。
@@ -49,6 +50,7 @@
 - **生命周期、通知与管理员运维**
   - 删除模型 / 撤销授权支持立即或 7 天缓冲；立即操作与高风险删除有统一二次确认弹窗 + 后端强制 `ConfirmationRequest`（`confirm`、`confirm_text`、`acknowledge_immediate`；后端独立校验权限/保护规则）。缓冲期间可取消；状态机 `active / taken_down / pending_delete / deleted / purged`、授权 `active / pending_revoke / revoked` 等。
   - 管理员可管理用户（审批/角色/状态/软删除/恢复/永久删除）、作者（模型数/审批/禁用/删除）、模型（下架/恢复/转移作者/删除）、删除撤销队列、全站通知记录、API Key、系统设置、存储设置；不能删除/禁用/降级最后一个活跃管理员，删除仍有未处理/历史模型外键占用的作者会被拒绝并提示先转移。
+  - **管理员疑似重复标记**：管理员模型列表 / 详情（`/api/admin/models`、`/api/admin/models/{id}` 及管理员视图使用的 `/api/models`）返回 `duplicate_sha256`、`duplicate_count`（同 SHA 的其他生命周期内模型数量）、`duplicate_models`（id、名称、作者 display_name / 正版标识、公开状态、创建时间）与 `duplicate_warning`；管理后台模型卡片显示“疑似重复 N”徽标并可展开同 SHA 摘要，编辑详情弹窗也显示管理员标记。仅提示管理员人工判断，不自动下架/合并/共享授权，不暴露下载地址或存储路径。
   - 账号永久删除（`DELETE /api/admin/users/{user_id}/permanent`）：强二次确认；同一事务物理删除 `users` 行并清理 client_tokens、notifications、OAuth 兑换码，`authorizations.user_id` 置空但授权按 `player_uuid` 保留；释放用户名/UUID 供重新注册，旧 JWT/客户端令牌失效；最后一个活跃管理员或有模型外键占用则拒绝。
   - API Key：`/api/admin/api-keys` 创建时明文只返回一次，数据库只存 SHA-256 哈希与前缀；启用/禁用与永久删除立即生效；仅用于 `X-API-Key` 的查询/服务端接口，不接受网页 JWT 替代。
   - 客户端令牌：登录用户在「账号管理 → 客户端令牌」可生成、列表、撤销、重新生成及**永久删除**自己的令牌；`DELETE /api/auth/client-tokens/{token_id}/permanent` 仅操作当前账号的令牌（他人 ID 统一 404），要求后端强二次确认（`confirm=true`、`acknowledge_immediate=true`、`confirm_text` 匹配令牌名称 / 前缀 / ID，前端统一弹窗需勾选确认并输入名称/ID）；有效与已撤销令牌均可永久删除，物理删除记录后列表不再显示，旧令牌请求 `/api/client/*` 立即 401，不影响其他令牌。
@@ -175,7 +177,7 @@ cd ..\server-mod
 - **EdgeOne Pages Python 云函数**负责 FastAPI 后端与 `/admin/` 静态后台：唯一入口 [cloud-functions/[[default]].py](cloud-functions/[[default]].py)（根级 catch-all，保留 `/api/*`、`/admin`、`/authors/*` 原路径；文件内直接构造 `app = FastAPI(...)`，平台据此识别）。
 - [edgeone.json](edgeone.json)：`outputDirectory=public`（仅占位 `.gitkeep`，避免把仓库源码/文档当静态站点发布）、`cloudFunctions.python.maxDuration=120`、`cloudFunctions.python.includeFiles=["backend/app/**","cloud-functions/backend/app/**","cloud-functions/vendor/**"]`；**没有 `schedules` 配置**。
 - EdgeOne Python 只自动打包 `cloud-functions/` 内 `.py` 辅助模块，因此仓库维护：
-  - `cloud-functions/backend/app/`：与 `backend/app/` 完全一致的部署镜像（47 文件，含 routers/services/static 源文件）；修改 `backend/app` 后运行 `python scripts/sync_edgeone_backend.py` 同步并提交，`--check` 校验一致性。
+  - `cloud-functions/backend/app/`：与 `backend/app/` 完全一致的部署镜像（48 文件，含 routers/services/static 源文件）；修改 `backend/app` 后运行 `python scripts/sync_edgeone_backend.py` 同步并提交，`--check` 校验一致性。
   - `cloud-functions/vendor/botocore_extra/runtime_docs`（16 模块）与 `vendor/boto3_extra/runtime_docs`（13 模块）：来自 PyPI `botocore/boto3==1.35.99` 的 docs 运行库兜底副本，故意命名为 `runtime_docs`（构建器可能裁剪名为 `docs` 的目录）；入口在导入 FastAPI/后端前执行 `_ensure_optional_dependency_docs()`，仅在安装包缺少 `botocore.docs` / `boto3.docs` 时临时复制到系统临时目录 `<tmp>/<pkg>/docs` 并预加载扩展搜索路径，并打印 `[edgeone-bootstrap]` 启动诊断日志。依赖版本固定 `boto3==1.35.99`、`botocore==1.35.99`、`s3transfer==0.10.4` 等（见 [cloud-functions/requirements.txt](cloud-functions/requirements.txt)）。
   - `cloud-functions/vendor/edgeone_static_bundle.py`：由同步脚本从 `backend/app/static/` 生成（`index.html` / `app.js` / `styles.css` / `cover-placeholder.svg` 的 zlib+base64 纯 Python 兜底）。入口 `_ensure_static_dir()` 校验静态文件真实存在；若函数包没有非 `.py` 静态文件则解码到系统临时目录并作为 FastAPI `StaticFiles` 的 `STATIC_DIR`，启动日志显示 `static_dir_source=python_bundle` / `static_bundle_found=true ... materialized=true files=4`。`GET /admin` 显式 307 相对跳到 `/admin/`；`/admin/`、`/admin/index.html` 与 JS/CSS/SVG 均可访问。
   - `backend/app/services/object_storage.py`（及镜像）懒加载 boto3/botocore：即使依赖异常缺少 docs，`/api/health` 仍可加载，仅 R2 操作时抛明确 `StorageError`；正常安装依赖完整时直接跳过兜底。
@@ -303,6 +305,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 - OAuth：`microsoft_oauth_enabled`（默认 false，三项必填齐全才允许启用）、`microsoft_client_id`（GUID）、`microsoft_tenant_id`（`consumers` / `organizations` / `common` / 租户 GUID；Minecraft Java 个人账号推荐 `consumers`）、`microsoft_redirect_uri`（完整绝对地址，路径必须严格 `/api/auth/microsoft/callback`，本地允许 `http://localhost` / `http://127.0.0.1`，正式必须 `https://`，须与 Azure 逐字符一致）、可选 `microsoft_client_secret`（只写，永不回填；`microsoft_clear_client_secret` 清除）。
 - 存储：`storage_root`（只读字段 `storage_root_effective`、`storage_available_bytes`、`storage_used_bytes`、`storage_legacy_file_count`）；已有上传时改路径需 `POST /api/admin/storage/migrate`（或 `scripts/migrate_storage.py`）；R2 模式只展示 `r2://<bucket>` 只读并拒绝修改本地存储路径。
 - 上传/版本策略：`max_model_upload_bytes`（1..2GiB）、`max_cover_upload_bytes`（1..100MiB）、`model_version_retention_mode`（`count|days`）、`model_version_retention_count`（0..100，默认 3）、`model_version_retention_days`（0..3650，默认 30）；`auto_approve_authors` 作者自动审批开关。
+- 重复内容策略：`duplicate_sha256_block_upload`（默认 `false`）：重复 SHA 先提示并由作者确认后可继续独立登记/更新；开启后阻止任何重复 SHA 上传（即使带确认也拒绝）。设置保存在 `system_settings`，后台「系统设置 → 上传限制与版本保留」卡片可切换。
 - 项目未内置默认 Microsoft Client ID / Tenant / Redirect URI / Secret；首次部署按 3.3 配置。
 
 ### 7.3 模组配置

@@ -147,12 +147,15 @@ def test_url_registration_auto_hashes_and_follows_redirect(client, add_user, rem
             "name": "重定向外链模型",
             "url": remote_server.base_url + "/redirect-to-model",
             "is_public": False,
+            "confirm_duplicate": True,
         },
     )
     assert redirected.status_code == 201, redirected.text
     assert redirected.json()["sha256_hash"] == remote_server.sha256
     assert redirected.json()["file_size"] == len(remote_server.payload)
     assert redirected.json()["download_url"] == remote_server.base_url + "/redirect-to-model"
+    assert redirected.json()["duplicate_sha256"] is True
+    assert redirected.json()["duplicate_count"] == 1
 
 
 def test_url_registration_manual_hash_and_size_skips_fetch(client, add_user, remote_server):
@@ -247,13 +250,14 @@ def test_url_registration_error_handling(app, client, add_user, remote_server):
         manual = client.post(
             "/api/models",
             headers=headers,
-            json={
-                "name": "手动提供完整信息",
-                "url": valid_url,
-                "sha256_hash": remote_server.sha256,
-                "file_size": 1,
-                "is_public": False,
-            },
+                json={
+                    "name": "手动提供完整信息",
+                    "url": valid_url,
+                    "sha256_hash": remote_server.sha256,
+                    "file_size": 1,
+                    "is_public": False,
+                    "confirm_duplicate": True,
+                },
         )
         assert manual.status_code == 201
     finally:

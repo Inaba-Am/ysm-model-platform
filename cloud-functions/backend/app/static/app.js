@@ -281,6 +281,89 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     return data;
   }
 
+  // ----------------------------- 同 SHA-256 重复提示 / 管理员疑似重复标记 -----------------------------
+  function duplicateSummaryListHtml(models) {
+    const list = Array.isArray(models) ? models : [];
+    if (!list.length) return "";
+    return `<ul class="duplicate-warning-list">${list.map((d) => {
+      if (d.name) {
+        return `<li>#${esc(d.id)}「${esc(d.name)}」· 作者 ${esc(d.author_display_name || "—")} ${d.author_verified_badge ? verifiedBadge(d.author_verified_badge) : ""} · 公开 · 创建 ${esc(fmtDate(d.created_at))}</li>`;
+      }
+      return `<li>#${esc(d.id)} · 非公开模型（不展示名称与作者信息） · 创建 ${esc(fmtDate(d.created_at))}</li>`;
+    }).join("")}</ul>`;
+  }
+  function adminDuplicateDetailsHtml(model) {
+    const list = Array.isArray(model && model.duplicate_models) ? model.duplicate_models : [];
+    if (!list.length) return "";
+    return `<details class="duplicate-details"><summary>疑似重复：同 SHA-256 其他模型 ${esc(list.length)} 个（点击展开摘要）</summary>${duplicateSummaryListHtml(list)}</details>`;
+  }
+  function hideDuplicateWarning(containerId) {
+    const box = $(containerId);
+    if (!box) return;
+    box.classList.add("hidden");
+    box.classList.remove("is-blocked");
+    box.innerHTML = "";
+  }
+  function askDuplicateConfirm(containerId, detail, actionLabel = "登记") {
+    return new Promise((resolve) => {
+      const box = $(containerId);
+      if (!box) { resolve(false); return; }
+      const blocked = Boolean(detail && detail.blocked);
+      const warning = (detail && (detail.duplicate_warning || detail.message)) || "平台已存在内容完全相同的模型，请确认是否为本人作品或有权重复登记。";
+      const models = Array.isArray(detail && detail.duplicate_models) ? detail.duplicate_models : [];
+      const checkId = `${containerId}-check`;
+      const okId = `${containerId}-ok`;
+      const cancelId = `${containerId}-cancel`;
+      box.classList.toggle("is-blocked", blocked);
+      box.innerHTML = `<div class="duplicate-warning-head">${icon("alert", 18)}<strong>发现相同 SHA-256 的已有模型</strong></div>
+        <p>${esc(warning)}</p>
+        ${models.length ? `<p class="field-hint">已有模型摘要（非公开模型不展示名称 / 作者）：</p>${duplicateSummaryListHtml(models)}` : ""}
+        ${blocked
+          ? `<p class="form-error">管理员已开启重复内容阻止上传（duplicate_sha256_block_upload=true），本次${esc(actionLabel)}已拒绝，确认后也不能继续。</p><div class="duplicate-warning-actions"><button type="button" class="btn btn-sm btn-ghost" id="${cancelId}">关闭提示</button></div>`
+          : `<label class="confirm-check"><input type="checkbox" id="${checkId}"><span>我确认有权${esc(actionLabel)}该模型</span></label><div class="duplicate-warning-actions"><button type="button" class="btn btn-sm btn-primary" id="${okId}" disabled>确认并继续${esc(actionLabel)}</button><button type="button" class="btn btn-sm btn-ghost" id="${cancelId}">取消</button></div>`}
+      `;
+      box.classList.remove("hidden");
+      const cancelBtn = $(cancelId);
+      const cleanup = (value) => {
+        box.classList.add("hidden");
+        box.classList.remove("is-blocked");
+        box.innerHTML = "";
+        resolve(value);
+      };
+      if (blocked) {
+        if (cancelBtn) cancelBtn.addEventListener("click", () => cleanup(false));
+        resolve(false);
+        return;
+      }
+      const check = $(checkId);
+      const ok = $(okId);
+      if (check && ok) check.addEventListener("change", () => { ok.disabled = !check.checked; });
+      if (ok) ok.addEventListener("click", () => { if (check && check.checked) cleanup(true); });
+      if (cancelBtn) cancelBtn.addEventListener("click", () => cleanup(false));
+    });
+  }
+  async function submitWithDuplicateConfirm(path, { method = "POST", body, warningId, actionLabel = "登记" }) {
+    let currentBody = body;
+    while (true) {
+      try {
+        return await api(path, { method, body: currentBody });
+      } catch (err) {
+        const detail = err && err.status === 409 && err.detail && err.detail.duplicate_sha256 ? err.detail : null;
+        if (!detail) throw err;
+        const confirmed = await askDuplicateConfirm(warningId, detail, actionLabel);
+        if (!confirmed) return null;
+        if (currentBody instanceof FormData) {
+          const retryBody = new FormData();
+          for (const [key, value] of currentBody.entries()) retryBody.append(key, value);
+          retryBody.set("confirm_duplicate", "true");
+          currentBody = retryBody;
+        } else {
+          currentBody = { ...(currentBody || {}), confirm_duplicate: true };
+        }
+      }
+    }
+  }
+
   // ----------------------------- 本地存储 -----------------------------
   function persistAuth(token, user) {
     state.token = token;
@@ -1032,10 +1115,12 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
             ${verifiedBadge(model.author_verified_badge)}
             <span class="badge is-violet">${esc(model.version || "未标注")}</span>
             <span class="badge">授权 ${esc(model.authorization_count ?? 0)}</span>
+            ${isAdmin && Number(model.duplicate_count || 0) > 0 ? `<span class="badge duplicate-badge" title="存在其他相同 SHA-256 的模型，仅供人工判断">疑似重复 ${esc(model.duplicate_count)}</span>` : ""}
           </div>
         </div>
       </div>
       ${model.description ? `<p class="model-desc">${esc(model.description)}</p>` : ""}
+      ${isAdmin ? adminDuplicateDetailsHtml(model) : ""}
       <dl class="model-meta">
         <div><dt>文件大小</dt><dd>${esc(fmtBytes(model.file_size))}</dd></div>
         <div><dt>来源</dt><dd title="${esc(sourceTitle)}">${esc(sourceText)}</dd></div>
@@ -1096,6 +1181,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   function resetModelForm() {
     $("model-form").reset();
     showFormError($("model-form-error"), "");
+    hideDuplicateWarning("model-duplicate-warning");
     const advanced = document.querySelector("#model-form .advanced");
     if (advanced) advanced.open = false;
     updateFileLabel();
@@ -1186,7 +1272,12 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     setBusy(btn, true, busyText);
     let created = null;
     try {
-      created = await api(path, { method: "POST", body });
+      created = await submitWithDuplicateConfirm(path, {
+        method: "POST",
+        body,
+        warningId: "model-duplicate-warning",
+        actionLabel: "登记",
+      });
     } catch (err) {
       if (!err.handled) showFormError($("model-form-error"), err.message);
     } finally {
@@ -1415,6 +1506,17 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     $("edit-model-unpublish-mode").value = "immediate";
     $("edit-model-remove-cover").checked = false;
     setEditSourceFields();
+    hideDuplicateWarning("edit-model-duplicate-warning");
+    const duplicateInfo = $("edit-model-duplicate-info");
+    if (duplicateInfo) {
+      if (state.user && state.user.role === "admin" && Number(model.duplicate_count || 0) > 0) {
+        duplicateInfo.innerHTML = `<div class="duplicate-warning-head">${icon("alert", 18)}<strong>疑似重复：同 SHA-256 其他模型 ${esc(model.duplicate_count)} 个</strong></div>${duplicateSummaryListHtml(model.duplicate_models)}<p class="field-hint">仅提示管理员人工判断；不会自动下架、合并作者或共享授权。</p>`;
+        duplicateInfo.classList.remove("hidden");
+      } else {
+        duplicateInfo.classList.add("hidden");
+        duplicateInfo.innerHTML = "";
+      }
+    }
     openModal("edit-model-modal");
     window.setTimeout(() => $("edit-model-name").focus(), 30);
   }
@@ -1507,7 +1609,12 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
           body.append("acknowledge_immediate", revokeConfirm.confirmation.acknowledge_immediate ? "true" : "false");
         }
         body.append("file", file);
-        saved = await api(`/api/models/${id}/file`, { method: "POST", body });
+        saved = await submitWithDuplicateConfirm(`/api/models/${id}/file`, {
+          method: "POST",
+          body,
+          warningId: "edit-model-duplicate-warning",
+          actionLabel: "更新",
+        });
       } else {
         const payload = { name, version, description, is_public: isPublic };
         if (model.is_public && !isPublic) {
@@ -1524,7 +1631,16 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
           if (sha) payload.sha256_hash = sha;
           if (sizeRaw !== "") payload.file_size = Number(sizeRaw);
         }
-        saved = await api(`/api/models/${id}`, { method: "PATCH", body: payload });
+        saved = await submitWithDuplicateConfirm(`/api/models/${id}`, {
+          method: "PATCH",
+          body: payload,
+          warningId: "edit-model-duplicate-warning",
+          actionLabel: "更新",
+        });
+      }
+      if (!saved) {
+        setBusy(btn, false);
+        return;
       }
       // 封面：移除或替换（在模型更新成功后执行）
       try {
@@ -2741,6 +2857,10 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
             <label for="setting-retention-days">保留旧版本天数（days 模式）</label>
             <input id="setting-retention-days" type="number" min="0" max="3650" step="1" value="${esc(s.model_version_retention_days ?? 30)}">
           </div>
+          <div class="field oauth-field-full">
+            <label class="oauth-clear"><input type="checkbox" id="setting-duplicate-block" ${s.duplicate_sha256_block_upload ? "checked" : ""}> 阻止相同 SHA-256 的重复内容上传</label>
+            <p class="field-hint">默认关闭：检测到相同 SHA-256 时先返回警告与已有模型摘要，作者勾选确认后可继续登记 / 更新（各自独立记录与对象，不合并作者 / 授权）。开启后拒绝任何重复 SHA-256 上传，即使带确认也会被拒绝。SHA-256 仅作重复提示，不用于判断版权归属，也不会自动下架或共享授权。</p>
+          </div>
         </div>
         <div id="limits-form-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
         <div class="setting-actions"><button type="button" id="limits-save" class="btn btn-primary" data-action="save-limit-settings">保存上传限制与版本保留</button></div>
@@ -2957,6 +3077,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       model_version_retention_mode: $("setting-retention-mode").value,
       model_version_retention_count: count,
       model_version_retention_days: days,
+      duplicate_sha256_block_upload: Boolean($("setting-duplicate-block") && $("setting-duplicate-block").checked),
     };
     setBusy(btn, true, "保存中…");
     let saved = null;

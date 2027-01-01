@@ -1104,3 +1104,18 @@ table.data-table { width: 100%; border-collapse: collapse; }
 .avatar-sm { width: 32px; height: 32px; font-size: 12px; border-radius: 10px; }
 .table-user { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .table-user > div { min-width: 0; }
+
+/* ---------------------------- 同 SHA-256 重复提示 / 管理员疑似重复标记 ---------------------------- */
+.duplicate-warning { margin: 12px 0 14px; padding: 14px 16px; border-radius: 14px; border: 1px solid rgba(246, 184, 75, 0.42); background: rgba(246, 184, 75, 0.08); color: #f4e4c3; font-size: 13px; line-height: 1.7; }
+.duplicate-warning.is-blocked { border-color: rgba(248, 113, 113, 0.5); background: rgba(248, 113, 113, 0.09); color: #fecaca; }
+.duplicate-warning-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; color: #f8d99a; font-size: 14px; }
+.duplicate-warning.is-blocked .duplicate-warning-head { color: #fca5a5; }
+.duplicate-warning-list { margin: 8px 0 10px; padding-left: 20px; display: grid; gap: 5px; }
+.duplicate-warning-list li { overflow-wrap: anywhere; }
+.duplicate-warning-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.duplicate-warning .confirm-check { margin: 8px 0 0; }
+.duplicate-badge { border: 1px solid rgba(246, 184, 75, 0.45); background: rgba(246, 184, 75, 0.14); color: #f6cf86; }
+.duplicate-details { margin-top: 8px; border: 1px solid rgba(246, 184, 75, 0.26); border-radius: 12px; padding: 8px 12px; background: rgba(246, 184, 75, 0.05); font-size: 12.5px; }
+.duplicate-details summary { cursor: pointer; color: #f6cf86; font-weight: 600; }
+.duplicate-details ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 5px; }
+.duplicate-details li { overflow-wrap: anywhere; color: #d9c8a4; }

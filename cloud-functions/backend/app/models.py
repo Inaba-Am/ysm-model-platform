@@ -122,7 +122,8 @@ class Model(Base):
     download_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     # 上传文件在 upload_dir 下的相对文件名；外链模型为 NULL
     local_path: Mapped[str | None] = mapped_column(Text, nullable=True)
-    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 普通（非唯一）索引仅用于查重提示；允许不同作者各自登记相同内容并独立存储
+    sha256_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     file_size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

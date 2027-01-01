@@ -206,6 +206,7 @@ def test_default_settings_and_auto_approve_toggle(client, add_user, settings):
         "model_version_retention_mode": "count",
         "model_version_retention_count": 3,
         "model_version_retention_days": 30,
+        "duplicate_sha256_block_upload": False,
     }
 
     toggled = client.put("/api/admin/settings", json={"auto_approve_authors": True}, headers=headers)

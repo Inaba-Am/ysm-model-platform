@@ -42,6 +42,7 @@
   - 模型元数据 `description / version / is_public / cover_image_path / created_at / updated_at`；支持替换文件、更新外链、版本快照（记录永久保留，旧文件按“最近 N 个旧版本 / 最近 N 天”保留策略清理）；封面支持 jpg/png/webp 文件头校验，默认 5MB、可配，无封面返回占位 SVG。
   - 手动 UUID 授权（标准 36 位或 32 位无连字符规范化，不要求目标已注册；来源 `manual_uuid` / `self_claim`，`user_id` 可后补关联已验证账号）、重复有效授权 409、撤销/缓冲撤销、取消撤销。
   - 公开市场列表/详情/搜索/分页/排序匿名可读，只展示 `is_public=true AND status=active`；响应脱敏（不含下载地址、外链真实 URL、哈希、私有模型）；登录且 Minecraft UUID 已验证用户可自助领取授权（幂等，`already_authorized` 返回 200；缓冲待撤销期间仍有效且不重置撤销计划）。
+  - 公开市场封面：列表/详情统一返回同源相对 `cover_url`（有封面为 `/api/models/{id}/cover`，无封面为 `/admin/cover-placeholder.svg`）；公开且 active 模型的封面匿名可读（私有模型封面匿名 404），R2 模式下返回 307 短时预签名地址；前端公开市场卡片的 `img` 直接加载同源封面并跟随 307，后台/公开市场/公开作者页/详情统一使用 `coverImageHtml` 与占位图回退，404/401/403/加载失败均显示 `/admin/cover-placeholder.svg`，不显示裂图。
   - `/api/models/mine` 与 `/api/models/mine/cards` 只返回当前已验证 UUID 的有效授权；作者同时拥有玩家中心与作者工作台；模型/市场/我的授权卡片作者名可点进公开资料页。
   - 受控下载：JWT + 有效授权（作者/管理员或有效授权玩家）；下载必须过鉴权，公开模型也需先领取；上传文件存于非静态挂载目录，不能凭 `/storage/...` 或猜测模型 ID 下载。
 
@@ -50,6 +51,7 @@
   - 管理员可管理用户（审批/角色/状态/软删除/恢复/永久删除）、作者（模型数/审批/禁用/删除）、模型（下架/恢复/转移作者/删除）、删除撤销队列、全站通知记录、API Key、系统设置、存储设置；不能删除/禁用/降级最后一个活跃管理员，删除仍有未处理/历史模型外键占用的作者会被拒绝并提示先转移。
   - 账号永久删除（`DELETE /api/admin/users/{user_id}/permanent`）：强二次确认；同一事务物理删除 `users` 行并清理 client_tokens、notifications、OAuth 兑换码，`authorizations.user_id` 置空但授权按 `player_uuid` 保留；释放用户名/UUID 供重新注册，旧 JWT/客户端令牌失效；最后一个活跃管理员或有模型外键占用则拒绝。
   - API Key：`/api/admin/api-keys` 创建时明文只返回一次，数据库只存 SHA-256 哈希与前缀；启用/禁用与永久删除立即生效；仅用于 `X-API-Key` 的查询/服务端接口，不接受网页 JWT 替代。
+  - 客户端令牌：登录用户在「账号管理 → 客户端令牌」可生成、列表、撤销、重新生成及**永久删除**自己的令牌；`DELETE /api/auth/client-tokens/{token_id}/permanent` 仅操作当前账号的令牌（他人 ID 统一 404），要求后端强二次确认（`confirm=true`、`acknowledge_immediate=true`、`confirm_text` 匹配令牌名称 / 前缀 / ID，前端统一弹窗需勾选确认并输入名称/ID）；有效与已撤销令牌均可永久删除，物理删除记录后列表不再显示，旧令牌请求 `/api/client/*` 立即 401，不影响其他令牌。
   - 站内通知（无邮件/短信/Webhook）：授权/删除/缓冲开始/到期/取消/下架/转移等事件入库；用户未读计数、单条/全部已读；未绑定账号 UUID 的预授权通知在 OAuth 绑定后可见。
   - 存储设置：`storage_root`（默认 `./storage`，锚定 `backend/`）只能在管理员后台修改，保存时规范化并拒绝穿越、系统关键目录、源码/静态目录；已有上传模型时切换路径需走 `POST /api/admin/storage/migrate`（复制 → SHA-256/大小/写入校验 → 单事务更新相对路径与配置；失败保留旧配置与原文件，旧副本保留；外链不迁移）。旧版 `UPLOAD_DIR` 裸文件名仅兼容读取，可用后台或 `backend/scripts/migrate_storage.py` 收养迁移。
   - 对象存储抽象：本地 `LocalObjectStorage`（默认）；四个 `R2_*` 齐全时切换私有 `R2ObjectStorage`（boto3 `endpoint_url`、流式 `upload_fileobj`、数据库只存对象 key `models/...` / `covers/...`）；普通下载 307 短时预签名 GET，Forge 服务端模组受控代理流返回 200 原始字节并带 `X-Content-SHA256`；R2 只删除平台前缀对象，不触碰外链原对象/服主文件；部分 R2 配置启动失败不静默回退。
@@ -58,7 +60,7 @@
 ### 2.2 客户端模组（`client-mod/`，Forge 1.20.1 仅客户端）
 
 - modId `ysm_platform_client`，版本 `0.2.0`；Minecraft 1.20.1 + Forge 47.3.0，JDK 17，构建产物 `client-mod/build/libs/ysm-client-0.2.0.jar`，服务器无需安装。
-- **独立客户端令牌**：网页「账号管理 → 客户端令牌」生成（明文只显示一次，后端只存哈希）、列表、撤销、重新生成；客户端请求同时带 `Authorization: Bearer ysm_client_...` 与 `X-Minecraft-UUID`；后端校验令牌有效、账号 active、已验证、UUID 与令牌绑定一致，不匹配返回 403“该令牌属于其他正版账号”。
+- **独立客户端令牌**：网页「账号管理 → 客户端令牌」生成（明文只显示一次，后端只存哈希）、列表、撤销、重新生成、永久删除（强二次确认、物理删除后立即失效）；客户端请求同时带 `Authorization: Bearer ysm_client_...` 与 `X-Minecraft-UUID`；后端校验令牌有效、账号 active、已验证、UUID 与令牌绑定一致，不匹配返回 403“该令牌属于其他正版账号”。
 - 客户端按当前游戏 UUID 分文件保存令牌与同步状态，绝不混用不同正版账号的令牌；进世界按冷却自动同步，也有 `/ysmplatform set-url | login | sync | status | browser | logout | help`（别名 `/model-platform`）。
 - 运行时动态探测 YSM 目录（2.x `config/yes_steve_model/custom`；3.x 快照 `ysm/model`）；平台写入独立逐玩家目录 `<YSM模型目录>/ysm-platform/<当前UUID>/`，只写标准 `.ysm` 文件。
 - 拉取 `/api/client/models/mine` 当前 UUID 有效授权列表；下载经 `/api/client/models/{id}/download` 受控接口（跨源重定向同时剥离 Bearer 与 UUID 头）；下载 `.part` 临时文件 → YSGP 类型/大小/SHA-256 校验 → 全部通过才原子替换；失败保留旧模型；本地只留当前生效版本。
@@ -196,7 +198,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 
 1. 创建 R2 桶（保持私有，不开启 Public Access）；创建 API Token（建议仅该桶 Object Read & Write），记下 Access Key ID / Secret Access Key。
 2. 在 EdgeOne 生产环境变量配置 **四个齐全才启用**：`R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`；任一部分配置会启动失败而非静默回退本地。`R2_PRESIGN_TTL_SECONDS` 默认 300（30..3600 可调）。
-3. **配置 R2 桶 CORS（浏览器下载需要）**：普通网页/客户端下载由后端鉴权后返回 307 到 R2 预签名 URL，浏览器跨域访问 R2 需要桶 CORS 允许站点 Origin：例如 Allowed origins 填你的站点域名（如 `https://<你的域名>`），Allowed methods 至少 `GET`、`HEAD`（如浏览器需要读取响应头，Expose headers 包含 `Content-Length`、`Content-Range`、`ETag` 等；Allowed headers 按需 `*`/`Range`）。未配置 CORS 时后端 `/api/health` 仍正常，但浏览器直连 R2 的下载会报跨域错误；Forge 客户端/服务端模组不受浏览器 CORS 限制。具体字段以 Cloudflare R2 控制台为准（待按你的桶策略验证）。
+3. **配置 R2 桶 CORS（浏览器下载 / 后台封面 fetch 需要）**：普通网页/客户端下载由后端鉴权后返回 307 到 R2 预签名 URL；公开市场封面 `<img src="/api/models/{id}/cover">` 直接加载并跟随 307（图片请求不触发浏览器 CORS 预检），但管理员后台私有封面通过 `fetch + Authorization` 获取 blob，跟随 307 到 R2 属于跨域 fetch，必须配置桶 CORS 允许站点 Origin：例如 Allowed origins 填你的站点域名（如 `https://<你的域名>`），Allowed methods 至少 `GET`、`HEAD`（如浏览器需要读取响应头，Expose headers 包含 `Content-Length`、`Content-Range`、`ETag` 等；Allowed headers 按需 `*`/`Range`）。未配置 CORS 时后端 `/api/health` 仍正常，但浏览器经 fetch 直连 R2 的下载/后台封面会报跨域错误，公开市场封面失败时统一回退 `/admin/cover-placeholder.svg`；Forge 客户端/服务端模组不受浏览器 CORS 限制。具体字段以 Cloudflare R2 控制台为准（待按你的桶策略验证）。
 4. R2 只存平台管理的 `models/<随机id>.ysm` 与 `covers/<随机id>.<ext>` 对象 key；数据库只保存相对 key，不保存 R2 URL/密钥；外链模型仍只保存 URL。
 
 ### 4.4 配置 EdgeOne 环境变量并部署
@@ -249,7 +251,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 
 1. 构建/获取 `client-mod/build/libs/ysm-client-0.2.0.jar`，放入客户端 `mods/`（仅客户端，服务器无需安装）。
 2. 客户端需 Minecraft 1.20.1 + Forge 47.3.0 + YSM（2.6.5；YSM 为外部依赖，不随仓库分发）。
-3. 在平台网页登录（真实 Microsoft OAuth 或本地开发测试模式），进入「账号管理 → 客户端令牌」生成令牌；明文只显示一次，妥善保存。
+3. 在平台网页登录（真实 Microsoft OAuth 或本地开发测试模式），进入「账号管理 → 客户端令牌」生成令牌；明文只显示一次，妥善保存。列表中对有效或已撤销令牌均可「撤销 / 重新生成 / 永久删除」；永久删除需完成强二次确认，删除后不可恢复且该令牌立即失效（使用中的客户端将无法继续同步/下载，需重新生成并绑定）。
 4. 启动 Minecraft 进入世界，游戏内执行 `/ysmplatform set-url <平台地址>`（例如 `http://127.0.0.1:8000` 或线上 HTTPS 域名）→ `/ysmplatform login <客户端令牌>`（或按命令提示输入）→ `/ysmplatform status` 检查绑定 UUID；进世界会自动按冷却同步，也可手动 `/ysmplatform sync`。
 5. 模型下载校验后写入 YSM 模型目录下 `ysm-platform/<你的正版UUID>/`；按聊天/动作栏提示自行重载 YSM（例如 `/ysm model reload`）并在 YSM 界面手动选择模型。客户端**不会**替玩家执行任何 YSM 指令或自动切模。
 6. 更新会原子替换并只留当前生效版本；令牌撤销/失效会保留本地旧模型；撤销或删除授权只清理平台管理目录记录，不碰玩家自己放的文件。共享电脑请及时在网页撤销令牌。

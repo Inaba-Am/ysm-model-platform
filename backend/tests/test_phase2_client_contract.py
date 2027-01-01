@@ -29,13 +29,17 @@ def test_web_console_manages_client_tokens_without_copying_web_jwt(client):
         'data-action="generate-client-token"',
         'data-action="revoke-client-token"',
         'data-action="regenerate-client-token"',
+        'data-action="delete-client-token-permanent"',
         'id="new-client-token-value"',
         "仅显示这一次",
         "账号管理 → 客户端令牌",
         "/api/auth/client-tokens",
         "/api/auth/client-tokens/${id}",
         "/api/auth/client-tokens/${id}/regenerate",
+        "/api/auth/client-tokens/${id}/permanent",
         "state.newClientToken",
+        "确认永久删除令牌",
+        "我确认永久删除此客户端令牌，删除后不可恢复，对应客户端令牌立即失效",
     ):
         assert marker in js, f"missing client-token UI marker: {marker}"
     # 旧实现：把网页登录 JWT (state.token) 通过复制按钮交给客户端 —— 必须已移除
@@ -54,6 +58,7 @@ def test_web_console_manages_client_tokens_without_copying_web_jwt(client):
         "/api/auth/client-tokens",
         "/api/auth/client-tokens/{token_id}",
         "/api/auth/client-tokens/{token_id}/regenerate",
+        "/api/auth/client-tokens/{token_id}/permanent",
         "/api/client/me",
         "/api/client/models/mine",
         "/api/client/models/{model_id}/download",
@@ -63,6 +68,14 @@ def test_web_console_manages_client_tokens_without_copying_web_jwt(client):
     assert "/api/models/mine" in paths
     assert "/api/models/{model_id}/download" in paths
     assert not any(re.search(r"order|payment|purchase|price|checkout", path, re.I) for path in paths)
+    # 客户端令牌永久删除：使用统一强确认弹窗（二次勾选 + 名称/ID 确认），取消不调用 API
+    start = js.index("async function handleDeleteClientTokenPermanent(id, btn)")
+    end = js.index("async function handleRegenerateClientToken", start)
+    handler = js[start:end]
+    assert "confirmDestructive({" in handler
+    assert "if (!result) return;" in handler
+    assert 'api(`/api/auth/client-tokens/${id}/permanent`, { method: "DELETE", body: result.confirmation })' in handler
+    assert "requireName: true" in handler and "forceImmediate: true" in handler
 
 
 def test_client_mod_uses_independent_client_token_and_keeps_stage2_scope():

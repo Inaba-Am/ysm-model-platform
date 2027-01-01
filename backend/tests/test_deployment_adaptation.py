@@ -307,6 +307,16 @@ def test_r2_storage_abstraction_uploads_to_private_bucket_generates_presigned_ur
         assert cover_get.status_code == 307
         assert cover_get.headers["location"].startswith(f"https://r2.example.invalid/{bucket}/{cover_key}?")
         assert cover_get.headers.get("cache-control") == "private, max-age=60"
+        # 公开市场返回同源相对 cover_url；匿名访客也能拿到公开模型封面的预签名 307（含有效期）
+        market_cover = client.get(f"/api/market/models/{model_id}")
+        assert market_cover.status_code == 200
+        assert market_cover.json()["cover_url"] == f"/api/models/{model_id}/cover"
+        anon_cover_redirect = client.get(market_cover.json()["cover_url"], follow_redirects=False)
+        assert anon_cover_redirect.status_code == 307
+        assert anon_cover_redirect.headers["location"].startswith(
+            f"https://r2.example.invalid/{bucket}/{cover_key}?"
+        )
+        assert "X-Amz-Expires=300" in anon_cover_redirect.headers["location"]
 
         # 授权 + API Key + Forge 服务端 lookup / 受控下载：服务端模组不跟随重定向，必须由后端代理流返回 200 原始字节
         grant = client.post(
@@ -742,6 +752,15 @@ def test_edgeone_static_bundle_fallback_serves_admin_when_non_py_static_files_ar
             "SEED_TEST_ACCOUNTS": "false",
         }
     )
+    static_sizes = {
+        name: (REPO_ROOT / "backend" / "app" / "static" / name).stat().st_size
+        for name in ("index.html", "app.js", "styles.css", "cover-placeholder.svg")
+    }
+    asset_checks = (
+        f"[('/admin/', {static_sizes['index.html']}), ('/admin/index.html', {static_sizes['index.html']}), "
+        f"('/admin/app.js', {static_sizes['app.js']}), ('/admin/styles.css', {static_sizes['styles.css']}), "
+        f"('/admin/cover-placeholder.svg', {static_sizes['cover-placeholder.svg']})]"
+    )
     script = (
         "import importlib.util, pathlib\n"
         "from fastapi.testclient import TestClient\n"
@@ -752,7 +771,7 @@ def test_edgeone_static_bundle_fallback_serves_admin_when_non_py_static_files_ar
         "    assert c.get('/api/health').status_code == 200\n"
         "    redirect = c.get('/admin', follow_redirects=False)\n"
         "    assert redirect.status_code == 307 and redirect.headers['location'].endswith('/admin/')\n"
-        "    for path, size in [('/admin/', 28542), ('/admin/index.html', 28542), ('/admin/app.js', 204341), ('/admin/styles.css', 74135), ('/admin/cover-placeholder.svg', 1153)]:\n"
+        f"    for path, size in {asset_checks}:\n"
         "        r = c.get(path, follow_redirects=False)\n"
         "        assert r.status_code == 200, (path, r.status_code, r.text[:100])\n"
         "        assert len(r.content) == size, (path, len(r.content))\n"

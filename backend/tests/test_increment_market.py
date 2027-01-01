@@ -12,6 +12,7 @@ from support import (
     bearer,
     confirmation,
     login_token,
+    make_png,
     upload_model,
 )
 
@@ -137,10 +138,84 @@ def test_public_claim_requires_verified_uuid_and_is_idempotent(app, client, add_
         # 领取通知写入了站内通知
         notifications = db.scalars(select(Notification).where(Notification.type == "authorization_granted")).all()
         assert notifications and any(n.player_uuid == PLAYER2_UUID for n in notifications)
-
     # 私有模型不可通过市场领取，即使已知 id
     assert client.post(f"/api/market/models/{private['id']}/claim", headers=bearer(token)).status_code == 404
     assert client.post("/api/market/models/99999/claim", headers=bearer(token)).status_code == 404
+
+
+def test_public_market_cover_urls_are_relative_and_public_cover_is_anonymous(client, add_user):
+    headers = _author(client, add_user)
+    author_jwt = headers["Authorization"].split(" ", 1)[1]
+    public = upload_model(
+        client, author_jwt, "公开封面测试", b"public-cover-market", is_public=True
+    ).json()
+    private = upload_model(
+        client, author_jwt, "私有封面测试", b"private-cover-market", is_public=False
+    ).json()
+    png = make_png()
+
+    # 无封面：列表与详情均返回同源相对占位图地址，匿名可访问占位 SVG
+    listing = client.get("/api/market/models").json()
+    card = next(item for item in listing["items"] if item["id"] == public["id"])
+    detail = client.get(f"/api/market/models/{public['id']}").json()
+    assert card["cover_url"] == "/admin/cover-placeholder.svg"
+    assert detail["cover_url"] == "/admin/cover-placeholder.svg"
+    placeholder = client.get(card["cover_url"])
+    assert placeholder.status_code == 200 and placeholder.headers["content-type"].startswith("image/svg+xml")
+
+    uploaded = client.post(
+        f"/api/models/{public['id']}/cover",
+        headers=bearer(author_jwt),
+        files={"file": ("cover.png", png, "image/png")},
+    )
+    assert uploaded.status_code == 200, uploaded.text
+    uploaded_body = uploaded.json()
+    assert uploaded_body["cover_image_url"] == f"/api/models/{public['id']}/cover"
+    assert "cover_image_url" in uploaded_body
+
+    # 公开市场列表 / 详情封面字段与前端使用的 cover_url 一致，且为同源相对路径（不依赖 request.base_url 主机）
+    listing = client.get("/api/market/models").json()
+    card = next(item for item in listing["items"] if item["id"] == public["id"])
+    detail = client.get(f"/api/market/models/{public['id']}").json()
+    assert card["cover_url"] == f"/api/models/{public['id']}/cover"
+    assert detail["cover_url"] == f"/api/models/{public['id']}/cover"
+    assert card["cover_url"].startswith("/") and "://" not in card["cover_url"]
+    assert "cover_image_path" not in card and "cover_image_path" not in detail
+
+    # 未登录访客 / 普通玩家均可读取公开模型封面，不要求作者权限或登录 Bearer
+    anon = client.get(card["cover_url"])
+    assert anon.status_code == 200 and anon.content == png
+    assert anon.headers["content-type"].startswith("image/png")
+    fake_headers = {"Authorization": "Bearer not-a-valid-token"}
+    assert client.get(card["cover_url"], headers=fake_headers).status_code == 200
+
+    # 私有模型封面匿名不可读，也不出现在公开市场
+    private_upload = client.post(
+        f"/api/models/{private['id']}/cover",
+        headers=bearer(author_jwt),
+        files={"file": ("private.png", png, "image/png")},
+    )
+    assert private_upload.status_code == 200
+    assert client.get(f"/api/models/{private['id']}/cover").status_code == 404
+    assert all(item["id"] != private["id"] for item in client.get("/api/market/models").json()["items"])
+    assert client.get(f"/api/market/models/{private['id']}").status_code == 404
+
+
+def test_frontend_market_covers_use_shared_placeholder_fallback(client):
+    js = client.get("/admin/app.js").text
+    assert 'const COVER_PLACEHOLDER = "/admin/cover-placeholder.svg"' in js
+    assert "function coverImageHtml(model, cls = \"cover-thumb\", options = {})" in js
+    assert "function coverUrlFor(model)" in js
+    assert 'data-cover-img' in js and "data-cover-fallback" in js
+    assert 'matches("img[data-cover-img]")' in js
+    assert 'target.src = fallback;' in js
+    # 公开市场列表卡片 / 详情 / 公开作者资料页模型卡片 / 公开模型详情统一走共享 helper
+    assert '${coverImageHtml(item, "market-cover")}' in js
+    assert '${coverImageHtml(item, "market-detail-img")}' in js
+    assert 'src="${esc(item.cover_url)}"' not in js
+    # 后台模型管理卡片保留带 Bearer 的私有封面加载，同时使用同一占位/失败回退
+    assert 'coverImageHtml(model, "model-cover", { auth: true })' in js
+    assert 'img.src = COVER_PLACEHOLDER' in js
 
 
 def test_unpublish_requires_keep_or_revoke_choice(app, client, add_user):

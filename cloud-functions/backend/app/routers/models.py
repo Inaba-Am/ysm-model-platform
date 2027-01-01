@@ -102,10 +102,10 @@ def _download_url_for(request: Request, model: Model) -> str:
 
 
 def _cover_url_for(request: Request, model: Model) -> str:
-    base = str(request.base_url).rstrip("/")
+    # 统一返回同源相对地址，避免云函数 / 反向代理下生成错误主机的绝对 URL。
     if model.cover_image_path:
-        return f"{base}/api/models/{model.id}/cover"
-    return f"{base}{PLACEHOLDER_COVER_PATH}"
+        return f"/api/models/{model.id}/cover"
+    return PLACEHOLDER_COVER_PATH
 
 
 def _effective_auth_count(db: DbSession, model_id: int) -> int:

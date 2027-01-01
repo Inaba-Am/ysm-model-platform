@@ -254,6 +254,126 @@ def test_token_management_ownership_revoke_and_regenerate(client, add_user):
     assert token_d["token"] not in str(listing)
 
 
+def test_permanent_delete_own_client_token_requires_confirmation_and_invalidates_immediately(
+    app, client, add_user
+):
+    add_user("player1", role="player", minecraft_uuid=PLAYER1_UUID, minecraft_name="Player1")
+    add_user("player2", role="player", minecraft_uuid=PLAYER2_UUID, minecraft_name="Player2")
+    jwt1 = login_token(client, "player1")
+    jwt2 = login_token(client, "player2")
+
+    active = _issue(client, jwt1, "待永久删除的有效令牌")
+    revoked = _issue(client, jwt1, "已撤销的历史令牌")
+    revoke_resp = client.request("DELETE", f"/api/auth/client-tokens/{revoked['id']}", headers=bearer(jwt1))
+    assert revoke_resp.status_code == 200 and revoke_resp.json()["status"] == "revoked"
+    active_headers = _client_headers(active["token"], PLAYER1_UUID)
+    assert client.get("/api/client/me", headers=active_headers).status_code == 200
+    assert client.get("/api/client/me", headers=_client_headers(revoked["token"], PLAYER1_UUID)).status_code == 401
+
+    confirmation_body = {
+        "confirm": True,
+        "acknowledge_immediate": True,
+        "confirm_text": active["label"],
+    }
+
+    # 不能删除别人的令牌：即使知道 token_id 并提交正确确认也按不存在处理，令牌仍有效
+    other_delete = client.request(
+        "DELETE",
+        f"/api/auth/client-tokens/{active['id']}/permanent",
+        headers=bearer(jwt2),
+        json=confirmation_body,
+    )
+    assert other_delete.status_code == 404
+    assert client.get("/api/client/me", headers=active_headers).status_code == 200
+    assert active["id"] in [t["id"] for t in client.get("/api/auth/client-tokens", headers=bearer(jwt1)).json()]
+
+    # 二次确认缺失 / 取消 / 文本不匹配 / 未勾选立即删除：均 422 且不删除、不失效
+    missing_confirmation = client.request(
+        "DELETE", f"/api/auth/client-tokens/{active['id']}/permanent", headers=bearer(jwt1)
+    )
+    assert missing_confirmation.status_code == 422
+    assert missing_confirmation.json()["detail"]["code"] == "confirmation_required"
+    cancelled_confirmation = client.request(
+        "DELETE",
+        f"/api/auth/client-tokens/{active['id']}/permanent",
+        headers=bearer(jwt1),
+        json={"confirm": False, "acknowledge_immediate": True, "confirm_text": active["label"]},
+    )
+    assert cancelled_confirmation.status_code == 422
+    assert cancelled_confirmation.json()["detail"]["code"] == "confirmation_required"
+    wrong_text = client.request(
+        "DELETE",
+        f"/api/auth/client-tokens/{active['id']}/permanent",
+        headers=bearer(jwt1),
+        json={"confirm": True, "acknowledge_immediate": True, "confirm_text": "错误名称"},
+    )
+    assert wrong_text.status_code == 422
+    assert wrong_text.json()["detail"]["code"] == "confirmation_text_mismatch"
+    no_immediate = client.request(
+        "DELETE",
+        f"/api/auth/client-tokens/{active['id']}/permanent",
+        headers=bearer(jwt1),
+        json={"confirm": True, "acknowledge_immediate": False, "confirm_text": active["label"]},
+    )
+    assert no_immediate.status_code == 422
+    assert no_immediate.json()["detail"]["code"] == "confirmation_immediate_required"
+    assert client.get("/api/client/me", headers=active_headers).status_code == 200
+    assert {t["id"] for t in client.get("/api/auth/client-tokens", headers=bearer(jwt1)).json()} == {
+        active["id"],
+        revoked["id"],
+    }
+
+    # 有效令牌永久删除成功：物理删除、列表消失、旧令牌立即 401
+    deleted = client.request(
+        "DELETE",
+        f"/api/auth/client-tokens/{active['id']}/permanent",
+        headers=bearer(jwt1),
+        json=confirmation_body,
+    )
+    assert deleted.status_code == 204 and deleted.content == b""
+    after_listing = client.get("/api/auth/client-tokens", headers=bearer(jwt1)).json()
+    assert [t["id"] for t in after_listing] == [revoked["id"]]
+    assert active["token"] not in str(after_listing)
+    invalidated = client.get("/api/client/me", headers=active_headers)
+    assert invalidated.status_code == 401
+    assert invalidated.json()["detail"]["code"] == "client_token_invalid"
+    assert client.get("/api/client/models/mine", headers=active_headers).status_code == 401
+    with app.state.session_factory() as db:
+        assert db.get(ClientToken, active["id"]) is None
+        remaining = db.get(ClientToken, revoked["id"])
+        assert remaining is not None and remaining.status == "revoked"
+
+    # 已撤销的令牌同样允许永久删除（用撤销后的标签 / 前缀 / ID 作为确认文本均可）
+    deleted_revoked = client.request(
+        "DELETE",
+        f"/api/auth/client-tokens/{revoked['id']}/permanent",
+        headers=bearer(jwt1),
+        json={"confirm": True, "acknowledge_immediate": True, "confirm_text": str(revoked["id"])},
+    )
+    assert deleted_revoked.status_code == 204, deleted_revoked.text
+    assert client.get("/api/auth/client-tokens", headers=bearer(jwt1)).json() == []
+    with app.state.session_factory() as db:
+        assert db.get(ClientToken, revoked["id"]) is None
+    # 再次删除同一令牌 / 未登录 → 404 / 401
+    assert (
+        client.request(
+            "DELETE",
+            f"/api/auth/client-tokens/{revoked['id']}/permanent",
+            headers=bearer(jwt1),
+            json={"confirm": True, "acknowledge_immediate": True, "confirm_text": str(revoked["id"])},
+        ).status_code
+        == 404
+    )
+    assert (
+        client.request(
+            "DELETE",
+            f"/api/auth/client-tokens/{active['id']}/permanent",
+            json=confirmation_body,
+        ).status_code
+        == 401
+    )
+
+
 def test_client_model_list_only_returns_effective_authorizations_for_uuid(client, add_user):
     add_user("author1", role="author", minecraft_uuid=AUTHOR_UUID, minecraft_name="Author1")
     add_user("player1", role="player", minecraft_uuid=PLAYER1_UUID, minecraft_name="Player1")
@@ -527,6 +647,7 @@ def test_client_token_openapi_contract(client):
         "/api/auth/client-tokens",
         "/api/auth/client-tokens/{token_id}",
         "/api/auth/client-tokens/{token_id}/regenerate",
+        "/api/auth/client-tokens/{token_id}/permanent",
         "/api/client/me",
         "/api/client/models/mine",
         "/api/client/models/{model_id}/download",

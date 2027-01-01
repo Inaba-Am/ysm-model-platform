@@ -7,17 +7,20 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, status
+from typing import Annotated
+
+from fastapi import APIRouter, Body, HTTPException, Response, status
 from sqlalchemy import select
 
 from ..deps import CurrentUser, DbSession
 from ..models import ClientToken, User, utcnow
-from ..schemas import ClientTokenCreate, ClientTokenCreatedOut, ClientTokenOut
+from ..schemas import ClientTokenCreate, ClientTokenCreatedOut, ClientTokenOut, ConfirmationRequest
 from ..security import (
     client_token_prefix,
     generate_client_token,
     hash_client_token,
 )
+from ..services.confirmation import ensure_confirmation
 from ..utils import normalize_minecraft_uuid
 
 logger = logging.getLogger(__name__)
@@ -151,6 +154,38 @@ def revoke_client_token(token_id: int, db: DbSession, user: CurrentUser) -> Clie
     db.refresh(record)
     logger.info("client token revoked id=%s user_id=%s", record.id, user.id)
     return record
+
+
+@router.delete("/{token_id}/permanent", status_code=status.HTTP_204_NO_CONTENT)
+def permanently_delete_client_token(
+    token_id: int,
+    db: DbSession,
+    user: CurrentUser,
+    confirmation: Annotated[ConfirmationRequest | None, Body()] = None,
+) -> Response:
+    """永久删除自己的一条客户端令牌（有效或已撤销均可）：物理删除记录，立即失效且不可恢复。"""
+
+    record = _owned_or_404(db, user, token_id)
+    ensure_confirmation(
+        confirmation,
+        action="永久删除客户端令牌（不可恢复，对应客户端令牌立即失效）",
+        object_names=(record.label, record.prefix, record.id),
+        require_name=True,
+        require_immediate=True,
+        name_hint=f"令牌名称「{record.label}」或 ID「{record.id}」",
+    )
+    record_id = record.id
+    record_label = record.label
+    was_active = record.is_active
+    db.delete(record)
+    db.commit()
+    logger.info(
+        "client token permanently deleted id=%s user_id=%s was_active=%s",
+        record_id,
+        user.id,
+        was_active,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(

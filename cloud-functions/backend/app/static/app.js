@@ -153,12 +153,28 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
   function userStatusLabel(status) {
     return { active: "正常", pending: "待审批", disabled: "已禁用", deleted: "已删除" }[status] || status;
   }
-  function coverImageHtml(model, cls = "cover-thumb") {
-    const placeholder = "/admin/cover-placeholder.svg";
-    if (model.cover_image_path) {
-      return `<img class="${cls}" alt="" src="${placeholder}" data-auth-src="/api/models/${esc(model.id)}/cover">`;
+  const COVER_PLACEHOLDER = "/admin/cover-placeholder.svg";
+  function coverUrlFor(model) {
+    const id = model && model.id;
+    if (id === null || id === undefined) return COVER_PLACEHOLDER;
+    const raw = String((model && (model.cover_url || model.cover_image_url)) || "").trim();
+    const hasCover = Boolean(model && (model.cover_image_path || (raw && raw !== COVER_PLACEHOLDER)));
+    if (!hasCover) return COVER_PLACEHOLDER;
+    // 公开市场和后台统一走同源封面端点，避免云函数/反向代理生成错误主机绝对地址
+    return `/api/models/${encodeURIComponent(id)}/cover`;
+  }
+  function coverImageHtml(model, cls = "cover-thumb", options = {}) {
+    const id = model && model.id;
+    const raw = String((model && (model.cover_url || model.cover_image_url)) || "").trim();
+    const hasCover = Boolean(model && (model.cover_image_path || (raw && raw !== COVER_PLACEHOLDER)));
+    if (!hasCover || id === null || id === undefined) {
+      return `<img class="${cls}" alt="" src="${COVER_PLACEHOLDER}" data-cover-img>`;
     }
-    return `<img class="${cls}" alt="" src="${placeholder}">`;
+    const requireAuth = options.auth === true || (Boolean(model.cover_image_path) && options.auth !== false);
+    if (requireAuth) {
+      return `<img class="${cls}" alt="" src="${COVER_PLACEHOLDER}" data-auth-src="/api/models/${esc(id)}/cover" data-cover-img>`;
+    }
+    return `<img class="${cls}" alt="" src="${esc(coverUrlFor(model))}" loading="lazy" decoding="async" data-cover-img data-cover-fallback="${COVER_PLACEHOLDER}">`;
   }
   function hydrateAuthImages(root = document) {
     root.querySelectorAll("img[data-auth-src]").forEach((img) => {
@@ -171,7 +187,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
           return response.blob();
         })
         .then((blob) => { img.src = URL.createObjectURL(blob); })
-        .catch(() => { img.dataset.loaded = "0"; });
+        .catch(() => { img.dataset.loaded = "0"; img.src = COVER_PLACEHOLDER; });
     });
   }
   async function apiBlob(path) {
@@ -1004,7 +1020,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
       statusActions.push(`<button type="button" class="btn btn-sm btn-soft" data-action="transfer-model" data-id="${esc(model.id)}">转移作者</button>`);
     }
     return `<article class="model-card">
-      <div class="model-cover-wrap">${coverImageHtml(model, "model-cover")}<div class="model-cover-badges">${visibilityBadge(model.is_public)}${modelStatusBadge(model.status)}</div></div>
+      <div class="model-cover-wrap">${coverImageHtml(model, "model-cover", { auth: true })}<div class="model-cover-badges">${visibilityBadge(model.is_public)}${modelStatusBadge(model.status)}</div></div>
       <div class="model-card-top">
         <div class="model-icon ${isUrl ? "url" : "upload"}">${icon(isUrl ? "link" : "upload", 21)}</div>
         <div class="model-title">
@@ -1700,7 +1716,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
   }
   function marketCardHtml(item) {
     return `<article class="market-card" data-action="market-detail" data-id="${esc(item.id)}">
-      <div class="market-cover-wrap"><img class="market-cover" alt="" src="${esc(item.cover_url)}" loading="lazy"></div>
+      <div class="market-cover-wrap">${coverImageHtml(item, "market-cover")}</div>
       <div class="market-card-body">
         <div class="badge-row"><span class="badge is-violet">${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span>${item.is_authorized ? '<span class="badge is-success">已领取</span>' : ""}</div>
         <h3>${esc(item.name)}</h3>
@@ -1754,7 +1770,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="detail-top-actions"><button type="button" class="btn btn-sm btn-ghost" data-action="market-back">← 返回市场</button></div>
       <div class="market-detail panel">
-        <div class="market-detail-cover"><img alt="" src="${esc(item.cover_url)}"></div>
+        <div class="market-detail-cover">${coverImageHtml(item, "market-detail-img")}</div>
         <div class="market-detail-body">
           <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
           <h2>${esc(item.name)}</h2>
@@ -3094,6 +3110,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     else if (action === "generate-client-token") await handleGenerateClientToken(btn);
     else if (action === "revoke-client-token") await handleRevokeClientToken(id, btn);
     else if (action === "regenerate-client-token") await handleRegenerateClientToken(id, btn);
+    else if (action === "delete-client-token-permanent") await handleDeleteClientTokenPermanent(id, btn);
   }
 
   // ----------------------------- 账号管理 / 个人资料 -----------------------------
@@ -3125,6 +3142,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     const rows = tokens.map((t) => {
       const active = t.is_active === true || t.status === "active";
       const owner = `${profile.minecraft_name || profile.username || ""} · ${clientTokenSuffix(t.minecraft_uuid)}`;
+      const permanentBtn = `<button type="button" class="btn btn-sm btn-ghost-danger" data-action="delete-client-token-permanent" data-id="${esc(t.id)}">永久删除</button>`;
       return `<tr data-client-token-id="${esc(t.id)}">
         <td><strong>${esc(t.label || "客户端令牌")}</strong></td>
         <td><code>${esc(t.prefix)}…</code></td>
@@ -3132,7 +3150,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
         <td>${esc(fmtDate(t.created_at))}</td>
         <td>${t.last_used_at ? esc(fmtDate(t.last_used_at)) : "从未使用"}</td>
         <td>${active ? '<span class="badge is-success"><span class="badge-dot"></span>有效</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已撤销</span>'}</td>
-        <td class="table-actions">${active ? `<button type="button" class="btn btn-sm btn-soft" data-action="regenerate-client-token" data-id="${esc(t.id)}">重新生成</button><button type="button" class="btn btn-sm btn-ghost-danger" data-action="revoke-client-token" data-id="${esc(t.id)}">撤销</button>` : "—"}</td>
+        <td class="table-actions">${active ? `<button type="button" class="btn btn-sm btn-soft" data-action="regenerate-client-token" data-id="${esc(t.id)}">重新生成</button><button type="button" class="btn btn-sm btn-ghost-danger" data-action="revoke-client-token" data-id="${esc(t.id)}">撤销</button>${permanentBtn}` : permanentBtn}</td>
       </tr>`;
     }).join("");
     const table = tokens.length ? `
@@ -3142,7 +3160,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
       </table></div>` : `<div class="inline-notice">还没有客户端令牌。生成一个后，在游戏内用 <code>/ysmplatform login &lt;客户端令牌&gt;</code> 绑定即可同步已授权的模型。</div>`;
     return `<section class="panel client-token-panel" id="client-token-section">
       <div class="panel-head"><h2>${icon("key", 16)}客户端令牌（Forge 1.20.1 模组 /ysmplatform）</h2><p>独立于网页登录会话 · 仅本账号可管理</p></div>
-      <p class="field-hint">生成流程：登录网页后台 → 「账号管理 → 客户端令牌」→ 生成并复制令牌 → 游戏内 <code>/ysmplatform login &lt;客户端令牌&gt;</code> 绑定。令牌专用于游戏模组登录：绑定当前已验证正版 UUID，可单独撤销 / 重新生成，撤销后立即失效。网页登录 JWT 不能作为客户端令牌；不要把网页登录凭据交给任何客户端。</p>
+      <p class="field-hint">生成流程：登录网页后台 → 「账号管理 → 客户端令牌」→ 生成并复制令牌 → 游戏内 <code>/ysmplatform login &lt;客户端令牌&gt;</code> 绑定。令牌专用于游戏模组登录：绑定当前已验证正版 UUID，可单独撤销 / 重新生成 / 永久删除；撤销或永久删除后立即失效，永久删除不可恢复。网页登录 JWT 不能作为客户端令牌；不要把网页登录凭据交给任何客户端。</p>
       ${fresh}
       ${issue}
       ${table}
@@ -3277,6 +3295,43 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
     }
   }
 
+  async function handleDeleteClientTokenPermanent(id, btn) {
+    const token = (state.clientTokens || []).find((t) => t.id === id);
+    const label = token ? (token.label || "客户端令牌") : `#${id}`;
+    const prefix = token && token.prefix ? `${token.prefix}…` : "未知前缀";
+    const active = Boolean(token && (token.is_active === true || token.status === "active"));
+    const result = await confirmDestructive({
+      title: `永久删除客户端令牌「${label}」？`,
+      objectName: label,
+      objectId: `#${id}`,
+      objectMeta: `前缀 ${prefix} · ${active ? "当前有效" : "已撤销"} · 归属当前账号`,
+      impacts: [
+        "删除后不可恢复，对应客户端令牌立即失效。",
+        active
+          ? "该令牌当前有效：使用它的游戏客户端将立即无法同步 / 下载（需要重新生成并绑定；本地已下载模型不会自动删除）。"
+          : "该令牌已撤销，永久删除后仅移除历史记录，不可恢复。",
+        "只删除当前登录账号自己的这一个客户端令牌；不影响其他令牌与账号。",
+      ],
+      requireName: true,
+      nameCandidates: [label, String(id), token && token.prefix ? token.prefix : ""],
+      nameHint: `请输入令牌名称「${label}」或 ID「${id}」以确认永久删除`,
+      forceImmediate: true,
+      immediateText: "我确认永久删除此客户端令牌，删除后不可恢复，对应客户端令牌立即失效",
+      confirmText: "确认永久删除令牌",
+    });
+    if (!result) return;
+    if (btn) setBusy(btn, true, "正在永久删除…");
+    try {
+      await api(`/api/auth/client-tokens/${id}/permanent`, { method: "DELETE", body: result.confirmation });
+      if (state.newClientToken && state.newClientToken.id === id) state.newClientToken = null;
+      toast("客户端令牌已永久删除，对应令牌立即失效", "success", 5200);
+      await loadProfile();
+    } catch (err) {
+      if (!err.handled) toast(err.message || "永久删除客户端令牌失败", "error");
+      if (btn) setBusy(btn, false);
+    }
+  }
+
   async function handleRegenerateClientToken(id, btn) {
     const token = (state.clientTokens || []).find((t) => t.id === id);
     const label = token ? token.label : `#${id}`;
@@ -3309,7 +3364,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
 
   function publicModelCardHtml(item) {
     return `<article class="market-card public-model-card" data-public-model="${esc(item.id)}" tabindex="0" role="link" aria-label="查看模型 ${esc(item.name)} 的详情">
-      <div class="market-cover-wrap"><img class="market-cover" alt="" src="${esc(item.cover_url)}" loading="lazy"></div>
+      <div class="market-cover-wrap">${coverImageHtml(item, "market-cover")}</div>
       <div class="market-card-body">
         <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span></div>
         <h3>${esc(item.name)}</h3>
@@ -3371,7 +3426,7 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
       $("public-view-root").innerHTML = `<div class="view view-enter public-view">
         <div class="detail-top-actions"><button type="button" class="btn btn-sm btn-ghost" data-public-back-author="${esc(state.publicAuthorId || "")}">← 返回作者资料</button><a class="btn btn-sm btn-ghost" href="/admin/">进入控制台 / 登录</a></div>
         <div class="market-detail panel">
-          <div class="market-detail-cover"><img alt="" src="${esc(item.cover_url)}"></div>
+          <div class="market-detail-cover">${coverImageHtml(item, "market-detail-img")}</div>
           <div class="market-detail-body">
             <div class="badge-row"><span class="badge is-violet">版本 ${esc(item.version || "未标注")}</span><span class="badge">${sourceLabel(item.source_type)}</span><span class="badge">${esc(fmtBytes(item.file_size))}</span><span class="badge">#${esc(item.id)}</span></div>
             <h2>${esc(item.name)}</h2>
@@ -3396,9 +3451,23 @@ YES Model Platform · 模型授权与分发 Web 后台（原生 JS，无外部�
   }
 
   function bindEvents() {
-    // 正版头像加载失败（第三方服务不可用 / 404）→ 回退到现有字母占位头像，不产生 JS 错误
+    // 封面加载失败（无封面 / 404 / 401 / 403 / R2 失败等）→ 统一回退占位图，不显示裂图
     document.addEventListener("error", (event) => {
-      const img = event.target && event.target.matches && event.target.matches("img[data-avatar-img]") ? event.target : null;
+      const target = event.target;
+      if (target && target.matches && target.matches("img[data-cover-img]")) {
+        const fallback = target.dataset.coverFallback || COVER_PLACEHOLDER;
+        if (target.dataset.coverFallbackApplied === "1" || target.getAttribute("src") === fallback) {
+          // 连占位图自身都不可用时隐藏裂图（保留卡片深色背景），避免重复触发 error 循环
+          target.dataset.coverFallbackApplied = "1";
+          target.style.visibility = "hidden";
+          return;
+        }
+        target.dataset.coverFallbackApplied = "1";
+        target.src = fallback;
+        return;
+      }
+      // 正版头像加载失败（第三方服务不可用 / 404）→ 回退到现有字母占位头像，不产生 JS 错误
+      const img = target && target.matches && target.matches("img[data-avatar-img]") ? target : null;
       if (!img) return;
       const wrap = img.closest("[data-avatar-wrap]");
       if (!wrap) return;

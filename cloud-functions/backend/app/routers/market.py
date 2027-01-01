@@ -31,10 +31,11 @@ def _display_name(user: User) -> str:
 
 
 def _cover_url(request: Request, model: Model) -> str:
-    base = str(request.base_url).rstrip("/")
+    # 统一返回同源相对地址：云函数/反向代理环境下 request.base_url 可能不可靠，
+    # 浏览器 img 会跟随 /api/models/{id}/cover 的 200 文件或 R2 307 预签名跳转。
     if model.cover_image_path:
-        return f"{base}/api/models/{model.id}/cover"
-    return f"{base}/admin/cover-placeholder.svg"
+        return f"/api/models/{model.id}/cover"
+    return "/admin/cover-placeholder.svg"
 
 
 def _to_market_out(

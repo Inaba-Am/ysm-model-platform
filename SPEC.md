@@ -558,12 +558,12 @@
 - **资产约定**：只匹配 `.jar`，排除名称含 `sources` / `javadoc`；客户端资产名包含 `ysm-client`；服务端资产名包含 `ysm-server` 或 `ysm-platform-server`（兼容当前实际产物 `ysm-platform-server-mod-0.3.0.jar`）。两个资产都找到且具有 `browser_download_url` 时 `available=true` 并返回下载地址；Release 404、缺少任一资产、GitHub 限流（403 + `x-ratelimit-remaining: 0`）、网络失败或格式异常均返回 200 + `available=false` + `message` + `releases_url`，不抛 5xx。
 - **缓存**：模块级内存缓存按 repo 存储，TTL **600 秒**（10 分钟）；成功与降级结果均短时缓存；提供 `clear_release_cache()` 供测试 / 强制刷新使用。
 - **前端**：登录页、公开作者页页脚、控制台侧边栏（管理员 / 作者 / 玩家共用同一 sidebar，位于底部状态上方）均有 `data-mod-downloads` 容器；`loadModDownloads()` 在 bootstrap 调用公开接口，渲染“客户端模组 / 服务端模组”按钮（直接打开 GitHub Release 资产下载 URL）、最新版 `版本`、更新时间及 Releases 页面链接；不可用时两个按钮禁用样式并显示“暂无可用构建” + 错误说明 + 前往 GitHub Releases。
-- **发布前置 / 待创建 Release 元数据（当前无法自动创建：本机无 GitHub 写入凭据；不 push）**：
+- **已创建的首个 Release（Release ID `506196963`；Tag `v0.3.0`；published `2027-01-01T06:28:27Z`；不 push 代码）**：
   - Tag：`v0.3.0`；Title：`YSM Platform Client/Server Mods`。
   - 客户端资产：`ysm-client-0.2.0.jar`（74,683 字节；SHA-256 `b4a6d9e39d5a48bca21d799d22f551090f3fa553cade2e92587f382b2f9c4663`）。
   - 服务端资产：`ysm-platform-server-mod-0.3.0.jar`（152,287 字节；SHA-256 `76a2b85346fde95086cf5e3a6a2ba1511e30300b4fd525ad6797549f6e799db9`）。
   - 适用 Minecraft 1.20.1 + Forge 47.3.0 + YSM 2.6.5；Release Notes 包含客户端 0.2.0 / 服务端 0.3.0 版本说明与两个 JAR。
-  - 计划 Release URL：`https://github.com/Inaba-Am/ysm-model-platform/releases/tag/v0.3.0`（需提供临时 GitHub Token 后通过 GitHub API 创建并上传资产）。
+  - 实际 Release URL：`https://github.com/Inaba-Am/ysm-model-platform/releases/tag/v0.3.0`；两个资产已通过 GitHub API 上传并由公共 API 核验 `state=uploaded`，GitHub `digest` 与本地 SHA-256 一致。
 
 ### 23.2 模型分享 / 自动授权领取链接
 

@@ -11,13 +11,14 @@
 - **阶段一 ✅ Web 后端与后台**：FastAPI + SQLAlchemy + 原生 HTML/CSS/JS 管理后台，强制 Microsoft OAuth 2.0（授权码 + PKCE）、模型上传/外链登记、公开市场、授权/撤销、7 天生命周期、站内通知、管理员运维与安全存储迁移。
 - **阶段二 ✅ Forge 1.20.1 客户端模组**（`client-mod/` **0.2.0**，modId `ysm_platform_client`）：独立客户端令牌 + 正版 UUID 绑定，只负责把授权模型安全同步到本机 YSM 目录并提示；**不自动执行任何 YSM 指令**。
 - **阶段三 ✅ Forge 1.20.1 服务端模组**（`server-mod/` **0.3.0**，modId `ysm_platform_server`）：仅专用服务器，服务端可信 UUID 查询授权 → 自动下载/校验/原子放置 → 自动调用 YSM 2.6.5 原生命令授权与合并重载；支持无人授权平台管理模型的宽限期自动清理。
-- **当前部署形态**：适配 **EdgeOne Pages Python 云函数 + Neon PostgreSQL + 私有 Cloudflare R2**；本地默认 SQLite + 本地 `backend/storage/`。`/api/health` 已在 EdgeOne 线上验证返回 200；`/admin/` 静态后台通过纯 Python 静态资源兜底模块随函数打包（部署后请按第 4 节验证页面与资源）。
+- **当前部署形态（已上线）**：已部署至 **腾讯云 EdgeOne Pages Python 云函数 + Neon PostgreSQL + 私有 Cloudflare R2**，自定义域名 **https://ysmmodelplatform.cn**（`/api/health` 已验证返回 200；`/admin/` 静态后台由纯 Python 静态资源兜底模块随函数打包，线上页面与资源正常）；本地默认 SQLite + 本地 `backend/storage/`。模组安装包通过 GitHub Release **v0.3.0** 发布：`ysm-client-0.2.0.jar`（客户端 0.2.0）与 `ysm-platform-server-mod-0.3.0.jar`（服务端 0.3.0），适用 Minecraft 1.20.1 + Forge 47.3.0 + YSM 2.6.5。
 - **旧路线说明**：原阶段三“客户端广播 + YSM 网络协议适配”已取消并降级为远期可选；旧 Paper/Spigot 服务端插件路线已取消并物理删除（无 `server-plugin/` 目录）。历史细节保留在 [PROGRESS.md](PROGRESS.md)。
 
 **已知限制先看这里：**
 
 - **EdgeOne 单请求体约 6MB**：经 `/api/models/upload` 直传模型受平台限制，默认后台 20MB 上限在线上需调到约 5–6MB 以下，或改用外链模型（大文件下载走 R2 预签名直连；服务端模组代理流受函数 120s 限制）。
 - **EdgeOne 默认域名在“含中国大陆”区域**：需要绑定自定义域名或使用预览 token 访问（以 EdgeOne 控制台实际策略为准）；本地 / 其他区域与自定义域名按控制台配置。
+- **ICP 备案未做**：自定义域名 https://ysmmodelplatform.cn 目前未完成中国大陆 ICP 备案；如在中国境内正式公网运营，请自行评估并完成相应备案 / 合规手续。
 - **R2 桶需要配置 CORS**：浏览器下载会 307 跳转到 R2 预签名 URL；R2 桶需允许站点 Origin 的 `GET` / `HEAD`，否则浏览器会在跨域请求处拦截（详见第 4 节）。
 - **EdgeOne 没有为本项目配置原生定时触发**：`edgeone.json` 没有 `schedules`；7 天待删除/待撤销队列的到期状态推进与到期通知需要管理员手动执行清理接口，读取时的到期判断只拒绝访问，不删除文件（详见 4.6）。
 - **真实微软登录**需要部署者自己的 Azure 应用注册，并完成 Minecraft Services API 访问审批；未审批时登录可能停在 `minecraft_app_not_approved`。

@@ -25,12 +25,14 @@ from .routers import (
     client_tokens,
     dev_test,
     market,
+    mod_downloads,
     microsoft_oauth,
     models,
     notifications,
     profile,
     public_authors,
     server,
+    share_links,
     users,
 )
 from .security import make_dummy_hash
@@ -163,6 +165,7 @@ def configure_app(application: FastAPI, settings: Settings | None = None) -> Fas
     application.state.session_factory = build_session_factory(engine)
     # 测试可注入 httpx.MockTransport；生产为 None，走真实 HTTPS
     application.state.microsoft_http_transport = None
+    application.state.github_http_transport = None
     # 正版头像代理缓存 / 测试可注入 httpx transport（不用于 OAuth）
     application.state.avatar_http_transport = None
     application.state.avatar_cache = {}
@@ -193,6 +196,8 @@ def configure_app(application: FastAPI, settings: Settings | None = None) -> Fas
     application.include_router(profile.router)
     application.include_router(public_authors.router)
     application.include_router(models.router)
+    application.include_router(share_links.router)
+    application.include_router(mod_downloads.router)
     application.include_router(server.router)
     application.include_router(market.router)
     application.include_router(notifications.router)
@@ -210,6 +215,13 @@ def configure_app(application: FastAPI, settings: Settings | None = None) -> Fas
     @application.get("/authors/{author_id:int}", include_in_schema=False)
     def public_author_page(author_id: int) -> FileResponse:
         """公开作者资料页复用同一前端 SPA；数据由 GET /api/authors/{id} 提供。"""
+
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @application.get("/claim/{token}", include_in_schema=False)
+    @application.get("/claim/{token}/", include_in_schema=False)
+    def share_claim_page(token: str) -> FileResponse:
+        """分享 / 自动授权领取落地页复用同一 SPA；实际领取只由登录后的 POST /api/claim/{token} 执行。"""
 
         return FileResponse(STATIC_DIR / "index.html")
 

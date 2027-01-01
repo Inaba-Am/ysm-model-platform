@@ -58,6 +58,8 @@
   - 存储设置：`storage_root`（默认 `./storage`，锚定 `backend/`）只能在管理员后台修改，保存时规范化并拒绝穿越、系统关键目录、源码/静态目录；已有上传模型时切换路径需走 `POST /api/admin/storage/migrate`（复制 → SHA-256/大小/写入校验 → 单事务更新相对路径与配置；失败保留旧配置与原文件，旧副本保留；外链不迁移）。旧版 `UPLOAD_DIR` 裸文件名仅兼容读取，可用后台或 `backend/scripts/migrate_storage.py` 收养迁移。
   - 对象存储抽象：本地 `LocalObjectStorage`（默认）；四个 `R2_*` 齐全时切换私有 `R2ObjectStorage`（boto3 `endpoint_url`、流式 `upload_fileobj`、数据库只存对象 key `models/...` / `covers/...`）；普通下载 307 短时预签名 GET，Forge 服务端模组受控代理流返回 200 原始字节并带 `X-Content-SHA256`；R2 只删除平台前缀对象，不触碰外链原对象/服主文件；部分 R2 配置启动失败不静默回退。
   - API 文档：本地启动后 Swagger `/docs`；完整接口、错误码、状态机与数据库字段见 [SPEC.md](SPEC.md)；历史增量细节已归档在 [PROGRESS.md](PROGRESS.md)。
+  - **GitHub Releases 模组下载**：公开接口 `GET /api/mods/latest` 从 GitHub Releases API 读取仓库（`GITHUB_REPO`，默认 `Inaba-Am/ysm-model-platform`）最新 Release，按资产名匹配 `.jar`：客户端包含 `ysm-client`、服务端包含 `ysm-server` 或 `ysm-platform-server`（排除 sources/javadoc）；返回 `available / client_url / server_url / version / updated_at / release_url / releases_url / message`。后端默认内存缓存 10 分钟；可选 `GITHUB_TOKEN` 仅用于提高 GitHub API 限额（绝不返回前端或写入日志）；Release / 资产缺失或网络失败时返回 `available:false` 与 Releases 页面链接。登录页、公开作者页及控制台侧边栏（管理员 / 作者 / 玩家共用）均显示“客户端模组 / 服务端模组”下载按钮与最新版本 / 更新时间，无需登录即可打开公开入口；不可用时显示“暂无可用构建”和 GitHub Releases 链接。
+  - **模型分享 / 自动授权领取链接**：作者（或管理员）可在模型「授权管理」弹窗中为任意自有模型生成分享链接（模型可不公开，不进入公开市场），查看令牌前缀 / 当前链接 / 领取人数，复制链接、强二次确认后重新生成（旧链接立即失效）、禁用 / 启用；每个模型当前一条未撤销记录，历史行保留用于审计。链接使用后台配置的公网基础地址 `PUBLIC_BASE_URL` 拼装 `{PUBLIC_BASE_URL}/claim/{token}`（**不使用 request.base_url**）；未配置时前端输入框 / 按钮置灰并提示“管理员尚未配置公网基础地址，请联系管理员处理”，后端生成 / 重置返回 409 `public_base_url_not_configured`。修改 `PUBLIC_BASE_URL` 后新生成 / 重建链接立即使用新地址；已生成的旧链接仍指向旧域名，需作者重新生成。落地页 `/claim/{token}`：未登录自动携带 `return_to=/claim/{token}` 跳转 Microsoft OAuth（首次登录自动建号并绑定正版 UUID），返回后前端自动 `POST /api/claim/{token}` 领取（绝非 GET 写库）；有效 token 且模型可用 / 作者正常 / 当前账号已验证正版 UUID 时发放授权（来源 `share_link`），已拥有则幂等返回，新领取使 `claim_count +1`；非法 / 撤销 / 禁用 / 模型不可用统一显示“链接已失效”不泄露模型敏感信息。公开预览接口 `/api/share/{token}`（及 `/api/claim/{token}/info`）只返回名称、简介、版本、封面 URL、作者显示名 / 正版徽标，不含下载地址、存储路径、SHA、文件大小等；领取成功后响应同样不返回下载地址 / SHA / 路径，玩家通过既有授权接口 / 客户端令牌下载。领取接口有按客户端 IP 的简单滑动窗口限流（120 次/分钟），token 为 256-bit 随机值；token 以 SHA-256 哈希查找 + 加密存储用于作者复制完整链接。详细规则见 SPEC 第 23 节。
 
 ### 2.2 客户端模组（`client-mod/`，Forge 1.20.1 仅客户端）
 
@@ -218,6 +220,8 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 | `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 默认 300 / true；EdgeOne Serverless 下后台循环不可依赖（见 4.6） |
 | `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖）；EdgeOne 单请求约 6MB，模型上传线上请调到 ≤ 约 5–6MB 或使用外链 |
 | `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | 外链自动哈希开关 / 超时；默认 true / 30 |
+| `GITHUB_REPO` / `GITHUB_TOKEN` | GitHub Releases 来源仓库（默认 `Inaba-Am/ysm-model-platform`） / 可选只读 token（提高 API 限额；绝不提交真实值、不返回前端、不写日志）；结果缓存 10 分钟 |
+| `PUBLIC_BASE_URL` | 公网基础地址（如 `https://ysmmodelplatform.cn`）；也可在管理员后台「系统设置」覆盖；留空则作者端分享链接不可用 |
 | `MICROSOFT_*` OAuth 配置 | **不是环境变量**：仅管理员后台数据库 `system_settings` 填写（见 3.3） |
 
 部署步骤：
@@ -306,6 +310,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 - 存储：`storage_root`（只读字段 `storage_root_effective`、`storage_available_bytes`、`storage_used_bytes`、`storage_legacy_file_count`）；已有上传时改路径需 `POST /api/admin/storage/migrate`（或 `scripts/migrate_storage.py`）；R2 模式只展示 `r2://<bucket>` 只读并拒绝修改本地存储路径。
 - 上传/版本策略：`max_model_upload_bytes`（1..2GiB）、`max_cover_upload_bytes`（1..100MiB）、`model_version_retention_mode`（`count|days`）、`model_version_retention_count`（0..100，默认 3）、`model_version_retention_days`（0..3650，默认 30）；`auto_approve_authors` 作者自动审批开关。
 - 重复内容策略：`duplicate_sha256_block_upload`（默认 `false`）：重复 SHA 先提示并由作者确认后可继续独立登记/更新；开启后阻止任何重复 SHA 上传（即使带确认也拒绝）。设置保存在 `system_settings`，后台「系统设置 → 上传限制与版本保留」卡片可切换。
+- 公网基础地址：`public_base_url`（同时接受 / 返回 `PUBLIC_BASE_URL` 别名，后台「分享链接公网基础地址」卡片可保存；空 = 未配置，仅接受 http/https 绝对地址，可带路径前缀，不能含 query / fragment / 用户名密码）。
 - 项目未内置默认 Microsoft Client ID / Tenant / Redirect URI / Secret；首次部署按 3.3 配置。
 
 ### 7.3 模组配置
@@ -326,6 +331,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 - **服务端模组清理限制**：只追踪本服成功 lookup 过的玩家，“无引用”不代表全站所有注册用户；只清理平台清单内 `auth/ysm-platform/platform-<数字>.ysm` 与平台在线 auth 残留；离线残留延后；不删服主手动文件/授权/客户端/后端文件；不修改 `.ysm` 的 `<free>`/`<hash>` 标签；YSM 2.6.5 多客户端原生同步 issue #444 待真实多客户端手动验收。
 - **客户端模组限制**：YSM 目录自动探测面向 2.2.1+ 与 3.x 快照（更老版本不识别嵌套隔离目录）；单线程下载、无断点续传；令牌明文保存在本机 `ysm-platform/sessions/<uuid>.json`（共享电脑请及时撤销）；令牌无自动过期，`/ysmplatform logout` 只删本地令牌文件，不吊销服务端令牌；外链模型经受控 307 下载后仍执行大小/SHA-256/YSGP 头校验，但不验证模型内部加密完整性、不解密/执行。
 - **其他安全边界**：外链自动哈希存在 SSRF 面（可关闭 `REMOTE_HASH_ENABLED`）；封面只做文件头魔数+扩展名校验，不重新解码像素；Web JWT 存 localStorage（生产用 HTTPS 并加 CSP 等响应头）；`.ysm` 预检只校验 YSGP 头/基础结构，不验证内部加密完整性；日志不记录 Microsoft/Xbox/XSTS/Minecraft token、授权码、PKCE verifier、Client Secret 明文或密文；上传/模型/密钥/数据库/环境文件已 `.gitignore` 排除，生产请复核仓库无真实凭据。
+- **GitHub Releases / 分享链接**：模组下载依赖仓库已有含客户端 / 服务端 JAR 的 Release 且可访问 GitHub API；GitHub API 限额或网络失败时页面降级为 Releases 页面链接；上传的 Release 资产需按上述命名包含 `ysm-client` / `ysm-server` 或 `ysm-platform-server`。分享链接需管理员配置 `PUBLIC_BASE_URL`，否则按钮置灰；`PUBLIC_BASE_URL` 变更不追溯旧链接，需作者重新生成；分享链接默认永久有效且不限领取人数，禁用 / 重置前已领取授权不会自动撤销；领取限流为单实例内存滑动窗口（多实例 Serverless 不共享计数）。EdgeOne 单请求约 6MB 等既有平台限制不变。
 - **开发测试账号**：TestAdmin / TestAuthor / TestUser 固定密码仅本地/测试，生产必须删除并关闭 `DEV_TEST_LOGIN_ENABLED`/`SEED_TEST_ACCOUNTS`；完整旧版验收记录与详细限制见 [PROGRESS.md](PROGRESS.md) 附录。
 
 ## 9. 文档索引

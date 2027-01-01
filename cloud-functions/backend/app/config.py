@@ -110,6 +110,11 @@ class Settings(BaseSettings):
     r2_presign_ttl_seconds: int = 300
     # 允许跨域访问后端的前端源（逗号分隔，如 https://app.example.com）；留空 = 仅同源，不添加 CORS 中间件
     cors_allow_origins: str = ""
+    # GitHub Releases 模组下载来源（公开只读 API，可选 token 仅提高限额，不写日志 / 不返回前端）
+    github_repo: str = "Inaba-Am/ysm-model-platform"
+    github_token: str = ""
+    # 公网基础地址（可由后台系统设置覆盖）；未配置时不能生成分享链接
+    public_base_url: str = ""
 
     @property
     def is_sqlite(self) -> bool:

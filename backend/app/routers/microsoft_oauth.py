@@ -74,8 +74,23 @@ def _cookie_options(secure: bool) -> dict:
     return {"path": COOKIE_PATH, "httponly": True, "samesite": "lax", "secure": secure}
 
 
-def _error_redirect(code: str, *, secure: bool) -> RedirectResponse:
-    response = RedirectResponse(url=f"{UI_CALLBACK_PATH}?{urlencode({'oauth_error': code})}", status_code=302)
+def _safe_return_to(raw: str | None) -> str | None:
+    """仅允许站内分享领取路径作为 OAuth 返回地址，防止开放重定向。"""
+
+    value = (raw or "").strip()
+    if not value or len(value) > 255:
+        return None
+    if any(ch in value for ch in "\r\n\\?#") or value.startswith("//"):
+        return None
+    match = re.fullmatch(r"/claim/([A-Za-z0-9_-]{20,128})/?", value)
+    if not match:
+        return None
+    return f"/claim/{match.group(1)}"
+
+
+def _error_redirect(code: str, *, secure: bool, return_to: str | None = None) -> RedirectResponse:
+    target = _safe_return_to(return_to) or UI_CALLBACK_PATH
+    response = RedirectResponse(url=f"{target}?{urlencode({'oauth_error': code})}", status_code=302)
     response.delete_cookie(STATE_COOKIE, **_cookie_options(secure))
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
@@ -110,6 +125,7 @@ def microsoft_login(
     request: Request,
     db: DbSession,
     role: Literal["player", "author"] = "player",
+    return_to: str | None = None,
 ) -> RedirectResponse:
     config = get_microsoft_oauth_config(db)
     if not config.ready:
@@ -138,6 +154,7 @@ def microsoft_login(
                 client_id=validated.client_id,
                 tenant_id=validated.tenant_id,
                 redirect_uri=validated.redirect_uri,
+                return_to=_safe_return_to(return_to),
                 expires_at=now + STATE_TTL_SECONDS,
             )
         )
@@ -358,6 +375,7 @@ async def microsoft_callback(
     )
     code_verifier = record.code_verifier
     requested_role = record.role
+    return_to = record.return_to
     db.delete(record)
     db.commit()
 
@@ -398,13 +416,14 @@ async def microsoft_callback(
         db.commit()
     except OAuthFlowError as exc:
         logger.info("Microsoft OAuth flow failed code=%s", exc.code)
-        return _error_redirect(exc.code, secure=secure)
+        return _error_redirect(exc.code, secure=secure, return_to=return_to)
     except Exception:
         db.rollback()
         logger.exception("Unexpected error during Microsoft OAuth callback")
-        return _error_redirect("oauth_internal_error", secure=secure)
+        return _error_redirect("oauth_internal_error", secure=secure, return_to=return_to)
 
-    response = RedirectResponse(url=f"{UI_CALLBACK_PATH}?oauth=success", status_code=302)
+    target = f"{return_to}?oauth=success" if return_to else f"{UI_CALLBACK_PATH}?oauth=success"
+    response = RedirectResponse(url=target, status_code=302)
     secure = _is_secure(current.redirect_uri)
     response.set_cookie(LOGIN_COOKIE, raw_login_code, max_age=LOGIN_CODE_TTL_SECONDS, **_cookie_options(secure))
     response.delete_cookie(STATE_COOKIE, **_cookie_options(secure))

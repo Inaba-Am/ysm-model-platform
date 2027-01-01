@@ -61,6 +61,7 @@ from ..services.lifecycle import (
 )
 from ..services.confirmation import ensure_confirmation
 from ..services.duplicates import duplicate_fields_for_admin
+from ..services.share_links import get_public_base_url, normalize_public_base_url
 from ..services.notifications import notify
 from ..services.oauth_config import (
     MicrosoftOAuthConfig,
@@ -91,6 +92,7 @@ from ..services.settings_service import (
     MODEL_VERSION_RETENTION_COUNT,
     MODEL_VERSION_RETENTION_DAYS,
     MODEL_VERSION_RETENTION_MODE,
+    PUBLIC_BASE_URL,
     STORAGE_ROOT,
     get_bool_setting,
     set_text_setting,
@@ -154,6 +156,7 @@ def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
         storage_root_effective = str(storage.effective_root)
         storage_available_bytes = storage.available_bytes
         storage_used_bytes = storage.used_bytes
+    public_base_url = get_public_base_url(db, settings) or ""
     return SettingsOut(
         auto_approve_authors=get_bool_setting(db, AUTO_APPROVE_AUTHORS, False),
         microsoft_oauth_enabled=config.enabled,
@@ -173,6 +176,8 @@ def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
         model_version_retention_count=retention.count,
         model_version_retention_days=retention.days,
         duplicate_sha256_block_upload=get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False),
+        public_base_url=public_base_url,
+        PUBLIC_BASE_URL=public_base_url,
     )
 
 
@@ -291,6 +296,13 @@ def _apply_settings_update(payload: SettingsUpdate, db: DbSession, admin: User, 
             "true" if payload.duplicate_sha256_block_upload else "false",
         )
         changed.append(DUPLICATE_SHA256_BLOCK_UPLOAD)
+    if payload.public_base_url is not None:
+        try:
+            normalized_public_base = normalize_public_base_url(payload.public_base_url) or ""
+        except ValueError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        set_text_setting(db, PUBLIC_BASE_URL, normalized_public_base)
+        changed.append(PUBLIC_BASE_URL)
 
     try:
         db.commit()

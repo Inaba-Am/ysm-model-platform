@@ -188,7 +188,7 @@ def test_manual_uuid_author_player_claim_and_avatar_frontend_contract(client):
     assert "item.is_authorized" in js and "已领取" in js and 'disabled>${icon("check", 16)}已领取</button>' in js
     assert "item.is_authorized ? '<span class=\"badge is-success\">已领取</span>'" in js
     # 手动授权列表：来源 / 平台账号绑定是 / 否
-    assert 'a.source === "self_claim" ? "自助领取" : "手动 UUID 授权"' in js
+    assert 'a.source === "self_claim" ? "自助领取" : a.source === "share_link" ? "分享链接领取" : "手动 UUID 授权"' in js
     assert "已绑定平台账号：" in js and "a.is_linked_user" in js
     # 正版头像：代理 URL + 加载失败捕获回退字母
     assert "avatar_url" in js and "function avatarInnerHtml" in js

@@ -38,6 +38,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     queues: null,
     unreadCount: 0,
     editingModelId: null,
+    shareLink: null,
+    modDownloads: null,
   };
 
   // ----------------------------- 图标（内联 SVG） -----------------------------
@@ -362,6 +364,35 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         }
       }
     }
+  }
+
+  // ----------------------------- 模组下载（GitHub Releases） -----------------------------
+  function renderModDownloads(info) {
+    const releasesUrl = (info && info.releases_url) || "https://github.com/Inaba-Am/ysm-model-platform/releases";
+    const available = Boolean(info && info.available);
+    const versionText = available ? `最新版 ${esc(info.version || "—")}` : "暂无可用构建";
+    const updatedText = available && info.updated_at ? `更新 ${esc(fmtDate(info.updated_at))}` : "";
+    const linkHtml = (url, label) => (available && url
+      ? `<a class="mod-download-btn" href="${esc(url)}" target="_blank" rel="noopener">${label}</a>`
+      : `<span class="mod-download-btn is-disabled" aria-disabled="true">${label}</span>`);
+    const note = available
+      ? `<span class="mod-download-meta">${versionText}${updatedText ? ` · ${updatedText}` : ""}</span>`
+      : `<span class="mod-download-note">${esc((info && info.message) || "暂无可用构建")}</span><a class="mod-download-releases" href="${esc(releasesUrl)}" target="_blank" rel="noopener">前往 GitHub Releases</a>`;
+    document.querySelectorAll("[data-mod-downloads]").forEach((box) => {
+      box.innerHTML = `<div class="mod-download-head"><strong>模组下载</strong>${available ? `<span class="mod-download-meta">${versionText}${updatedText ? ` · ${updatedText}` : ""}</span>` : ""}</div>
+        <div class="mod-download-links">${linkHtml(info && info.client_url, "客户端模组")}${linkHtml(info && info.server_url, "服务端模组")}</div>
+        ${available ? `<div class="mod-download-foot">${versionText}${updatedText ? ` · ${updatedText}` : ""} · <a class="mod-download-releases" href="${esc(releasesUrl)}" target="_blank" rel="noopener">Releases</a></div>` : `<div class="mod-download-foot">${note}</div>`}`;
+    });
+  }
+  async function loadModDownloads() {
+    let info = null;
+    try {
+      info = await api("/api/mods/latest", { auth: false });
+    } catch (_) {
+      info = { available: false, message: "暂时无法获取模组下载信息，请前往 GitHub Releases 查看", releases_url: "https://github.com/Inaba-Am/ysm-model-platform/releases" };
+    }
+    state.modDownloads = info;
+    renderModDownloads(info);
   }
 
   // ----------------------------- 本地存储 -----------------------------
@@ -1339,18 +1370,128 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   }
 
   // ---------- 授权管理弹窗 ----------
+  async function loadShareLink(modelId) {
+    const panel = $("share-link-panel");
+    if (!panel) return;
+    try {
+      const data = await api(`/api/models/${modelId}/share-link`);
+      if (!state.activeModel || state.activeModel.id !== modelId) return;
+      state.shareLink = data;
+      renderShareLinkPanel();
+    } catch (err) {
+      if (state.activeModel && state.activeModel.id === modelId) {
+        panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong></div><p class="form-error">${esc(err.message || "读取分享链接失败")}</p></div>`;
+      }
+    }
+  }
+  function renderShareLinkPanel() {
+    const panel = $("share-link-panel");
+    const link = state.shareLink;
+    if (!panel || !state.activeModel) return;
+    if (!link) { panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong><span class="badge">读取中…</span></div></div>`; return; }
+    if (!link.public_base_url_configured) {
+      panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong><span class="badge is-pending">不可用</span></div>
+        <input type="text" class="mono" disabled value="" placeholder="管理员尚未配置公网基础地址" aria-label="分享链接（不可用）">
+        <p class="field-hint">管理员尚未配置公网基础地址，请联系管理员处理。配置后返回本弹窗即可生成 / 复制分享链接；未配置时不会使用当前请求域名拼接。</p></div>`;
+      return;
+    }
+    if (!link.exists) {
+      panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong><span class="badge">未生成</span></div>
+        <p class="field-hint">生成后可通过链接分享给玩家；未注册用户先经 Microsoft OAuth 登录并绑定正版 UUID，返回领取页后自动领取授权。模型可以不公开，凭有效链接即可领取；默认永久有效、不限领取人数。</p>
+        <div class="share-link-actions"><button type="button" class="btn btn-sm btn-primary" data-share-action="generate">生成分享链接</button></div></div>`;
+    } else {
+      const statusBadge = link.enabled ? '<span class="badge is-success"><span class="badge-dot"></span>已启用</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>';
+      panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong>${statusBadge}<span class="badge">已领取 ${esc(link.claim_count ?? 0)} 人</span></div>
+        <div class="share-link-row"><input id="share-link-url" type="text" class="mono" readonly value="${esc(link.share_url || "")}" placeholder="${link.share_url ? "" : "分享链接令牌无法解密，请重新生成"}"><button type="button" class="btn btn-sm btn-primary" data-copy="${esc(link.share_url || "")}" ${link.share_url ? "" : "disabled"}>复制链接</button></div>
+        <div class="share-link-actions"><button type="button" class="btn btn-sm btn-ghost-danger" data-share-action="regenerate">重新生成（旧链接失效）</button><button type="button" class="btn btn-sm btn-soft" data-share-action="toggle">${link.enabled ? "禁用" : "启用"}</button></div>
+        <p class="field-hint">令牌前缀 ${esc(link.token_prefix || "—")}… · 默认永久有效、不限制领取人数；重置后旧链接立即失效（已领取的授权不受影响）。禁用后无法领取，可重新启用；再次生成使用当前后台配置的公网基础地址。</p>${link.message ? `<p class="field-hint">${esc(link.message)}</p>` : ""}</div>`;
+    }
+    panel.querySelectorAll("[data-share-action]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const action = btn.dataset.shareAction;
+        if (action === "generate") void handleGenerateShareLink(btn);
+        else if (action === "regenerate") void handleRegenerateShareLink(btn);
+        else if (action === "toggle") void handleToggleShareLink(btn);
+      });
+    });
+  }
+  async function handleGenerateShareLink(btn) {
+    const model = state.activeModel;
+    if (!model) return;
+    if (btn) setBusy(btn, true, "生成中…");
+    try {
+      const data = await api(`/api/models/${model.id}/share-link`, { method: "POST" });
+      state.shareLink = data;
+      renderShareLinkPanel();
+      toast("分享链接已生成，可复制发送给玩家", "success");
+    } catch (err) {
+      if (!err.handled) toast(err.message || "生成分享链接失败", "error");
+      if (btn) setBusy(btn, false);
+    }
+  }
+  async function handleRegenerateShareLink(btn) {
+    const model = state.activeModel;
+    const link = state.shareLink;
+    if (!model || !link) return;
+    const result = await confirmDestructive({
+      title: `重新生成「${model.name}」的分享链接？`,
+      objectName: model.name,
+      objectId: `模型 #${model.id}`,
+      objectMeta: `当前链接已领取 ${link.claim_count ?? 0} 人 · 令牌前缀 ${link.token_prefix || "—"}…`,
+      impacts: [
+        "重新生成后旧分享链接立即失效，旧链接再也无法领取新授权；已通过旧链接领取的授权继续有效。",
+        "新链接的领取人数从 0 重新统计；新链接立即启用，并使用当前系统设置中的 PUBLIC_BASE_URL。",
+        "不会删除模型、已有授权、任何文件或历史领取记录。",
+      ],
+      requireName: true,
+      nameCandidates: [model.name, String(model.id)],
+      nameHint: `请输入模型名称「${model.name}」或模型 ID「${model.id}」以确认`,
+      forceImmediate: true,
+      immediateText: "我确认重新生成分享链接，旧链接立即失效",
+      confirmText: "重新生成分享链接",
+    });
+    if (!result) return;
+    if (btn) setBusy(btn, true, "生成中…");
+    try {
+      const data = await api(`/api/models/${model.id}/share-link/regenerate`, { method: "POST", body: result.confirmation });
+      state.shareLink = data;
+      renderShareLinkPanel();
+      toast("分享链接已重新生成，旧链接已失效", "success", 5200);
+    } catch (err) {
+      if (!err.handled) toast(err.message || "重新生成分享链接失败", "error");
+      if (btn) setBusy(btn, false);
+    }
+  }
+  async function handleToggleShareLink(btn) {
+    const model = state.activeModel;
+    const link = state.shareLink;
+    if (!model || !link) return;
+    const nextEnabled = !link.enabled;
+    if (btn) setBusy(btn, true, nextEnabled ? "启用中…" : "禁用中…");
+    try {
+      const data = await api(`/api/models/${model.id}/share-link`, { method: "PATCH", body: { enabled: nextEnabled } });
+      state.shareLink = data;
+      renderShareLinkPanel();
+      toast(nextEnabled ? "分享链接已启用" : "分享链接已禁用", "success");
+    } catch (err) {
+      if (!err.handled) toast(err.message || "更新分享链接状态失败", "error");
+      if (btn) setBusy(btn, false);
+    }
+  }
   async function openAuthzModal(model) {
     state.activeModel = model;
     state.activeAuths = [];
+    state.shareLink = null;
     $("authz-title").textContent = model.name;
     $("authz-sub").textContent = `模型 #${model.id} · ${sourceLabel(model.source_type)} · ${fmtBytes(model.file_size)} · ${shortSha(model.sha256_hash)}`;
     $("grant-uuid").value = "";
     showFormError($("grant-error"), "");
     $("authz-count").textContent = "0";
     $("authz-list").innerHTML = `<div class="loading-state"><span class="spinner"></span>正在读取授权列表…</div>`;
+    $("share-link-panel").innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong><span class="badge">读取中…</span></div></div>`;
     openModal("authz-modal");
     window.setTimeout(() => $("grant-uuid").focus(), 40);
-    await loadAuthorizations(model.id);
+    await Promise.all([loadAuthorizations(model.id), loadShareLink(model.id)]);
   }
 
   async function loadAuthorizations(modelId) {
@@ -1380,7 +1521,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         <code class="auth-row-uuid">${esc(a.player_uuid)}</code>
         <div class="auth-row-sub">
           ${authorizationStatusBadge(a.status)}
-          <span class="badge">来源：${a.source === "self_claim" ? "自助领取" : "手动 UUID 授权"}</span>
+          <span class="badge">来源：${a.source === "self_claim" ? "自助领取" : a.source === "share_link" ? "分享链接领取" : "手动 UUID 授权"}</span>
           <span class="${a.is_linked_user ? "linked" : "unlinked"}">已绑定平台账号：${a.is_linked_user ? "是" : "否"}</span>
           <span class="sep"></span><span>授权于 ${esc(fmtDate(a.created_at))}</span>
           ${a.revoke_after ? `<span class="sep"></span><span>计划撤销于 ${esc(fmtDate(a.revoke_after))}</span>` : ""}
@@ -2824,6 +2965,23 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         `}
       </div>
 
+      <div class="panel setting-card" id="public-base-url-card">
+        <div class="panel-head">
+          <h2><span class="storage-title-icon">${icon("link", 16)}</span>分享链接公网基础地址</h2>
+          <span class="admin-only-tag">${icon("lock", 12)}仅管理员可查看 / 修改</span>
+        </div>
+        <p class="panel-lead">用于拼装模型分享链接 <code>{PUBLIC_BASE_URL}/claim/&lt;token&gt;</code>。不要使用请求域名自动拼接；EdgeOne / 反向代理下不可靠。保存后新生成 / 重新生成的链接立即使用新地址；已生成旧链接仍指向旧域名，需作者在授权管理中重新生成。</p>
+        <div class="oauth-form-grid">
+          <div class="field oauth-field-full">
+            <label for="setting-public-base-url">PUBLIC_BASE_URL（公网基础地址）</label>
+            <input id="setting-public-base-url" type="url" class="mono" value="${esc(s.public_base_url || s.PUBLIC_BASE_URL || "")}" maxlength="512" placeholder="https://ysmmodelplatform.cn" autocomplete="off" spellcheck="false">
+            <p class="field-hint">留空 = 未配置（作者端分享链接输入框 / 按钮置灰并提示联系管理员）；仅接受 http/https 绝对地址，可带路径前缀，不能包含查询参数、fragment 或用户名密码。建议填写正式 HTTPS 域名。</p>
+          </div>
+        </div>
+        <div id="public-base-url-error" class="form-error hidden" role="alert" style="margin-top:14px"></div>
+        <div class="setting-actions"><button type="button" id="public-base-url-save" class="btn btn-primary" data-action="save-public-base-url">保存公网基础地址</button></div>
+      </div>
+
       <div class="panel setting-card" id="limits-settings-card">
         <div class="panel-head">
           <h2><span class="storage-title-icon">${icon("upload", 16)}</span>上传限制与版本保留</h2>
@@ -3048,6 +3206,25 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     toast(`存储迁移完成：复制并校验 ${result.files_copied} 个文件，复用 ${result.files_reused} 个，已切换到新目录`, "success", 6500);
   }
 
+  async function handleSavePublicBaseUrl(btn) {
+    const errorEl = $("public-base-url-error");
+    showFormError(errorEl, "");
+    const raw = ($("setting-public-base-url").value || "").trim();
+    setBusy(btn, true, "保存中…");
+    let saved = null;
+    try {
+      saved = await api("/api/admin/settings", { method: "PUT", body: { public_base_url: raw } });
+    } catch (err) {
+      if (!err.handled) showFormError(errorEl, err.message);
+    } finally {
+      setBusy(btn, false);
+    }
+    if (!saved) return;
+    state.settings = saved;
+    toast(raw ? "公网基础地址已保存，新生成 / 重新生成的分享链接立即使用新地址" : "公网基础地址已清空，分享链接功能将不可用", "success");
+    if (state.view === "settings") renderSettings();
+  }
+
   async function handleSaveLimitSettings(btn) {
     const errorEl = $("limits-form-error");
     showFormError(errorEl, "");
@@ -3226,6 +3403,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     else if (action === "save-oauth-settings") await handleSaveOAuthSettings(btn);
     else if (action === "save-storage-settings") await handleSaveStorageSettings(btn);
     else if (action === "save-limit-settings") await handleSaveLimitSettings(btn);
+    else if (action === "save-public-base-url") await handleSavePublicBaseUrl(btn);
     else if (action === "migrate-legacy-storage") await handleMigrateLegacyStorage(btn);
     else if (action === "save-dev-test-account") await handleSaveDevTestAccount(btn.dataset.key || "", btn);
     else if (action === "generate-client-token") await handleGenerateClientToken(btn);
@@ -3571,6 +3749,85 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     }
   }
 
+  // ----------------------------- 分享 / 自动授权领取落地页（/claim/<token>） -----------------------------
+  function claimTokenFromPath() {
+    const match = window.location.pathname.match(/^\/claim\/([A-Za-z0-9_-]{20,128})\/?$/);
+    return match ? match[1] : null;
+  }
+  function claimOAuthLoginUrl(token) {
+    return `/api/auth/microsoft/login?role=player&return_to=${encodeURIComponent(`/claim/${token}`)}`;
+  }
+  function renderClaimPage(html) {
+    closeAllModals();
+    $("auth-screen").classList.add("hidden");
+    $("app-screen").classList.add("hidden");
+    $("public-screen").classList.remove("hidden");
+    $("public-view-root").innerHTML = `<div class="view view-enter public-view claim-view">${html}</div>`;
+  }
+  function renderClaimError(message, token = "") {
+    document.title = "领取失败 · YSM · 模型授权平台";
+    renderClaimPage(`<div class="empty-state"><div class="empty-icon">${icon("alert", 27)}</div><h3>${esc(message)}</h3><p>该分享链接可能已失效、被禁用或已被重置。如需重新获取模型授权，请联系分享者。</p><div class="modal-actions"><a class="btn btn-primary" href="/admin/">返回平台首页</a>${token ? `<a class="btn btn-ghost" href="${claimOAuthLoginUrl(token)}">重新登录并领取</a>` : ""}</div></div>`);
+  }
+  function claimPreviewHtml(preview, note = "") {
+    const title = preview && preview.name ? `领取模型「${esc(preview.name)}」` : "领取模型授权";
+    const description = preview && preview.description ? esc(preview.description) : "暂无简介";
+    return `<div class="panel claim-card">
+      <div class="claim-cover">${coverImageHtml(preview || {}, "market-detail-img")}</div>
+      <div class="claim-body">
+        <p class="eyebrow">YSM PLATFORM · 分享领取</p>
+        <h2>${title}</h2>
+        <p class="market-author">作者：${esc((preview && preview.author_display_name) || "—")} ${preview ? verifiedBadge(preview.author_verified_badge) : ""}</p>
+        ${preview && preview.version ? `<div class="badge-row"><span class="badge is-violet">版本 ${esc(preview.version)}</span></div>` : ""}
+        <p class="market-detail-desc">${description}</p>
+        ${note ? `<div class="oauth-status is-warning">${icon("info", 17)}<div>${esc(note)}</div></div>` : ""}
+      </div>
+    </div>`;
+  }
+  async function redirectClaimToOAuth(token) {
+    let oauthEnabled = false;
+    try {
+      const status = await api("/api/auth/microsoft/status", { auth: false });
+      oauthEnabled = Boolean(status && status.enabled);
+    } catch (_) { oauthEnabled = false; }
+    if (oauthEnabled) {
+      window.location.assign(claimOAuthLoginUrl(token));
+      return;
+    }
+    try {
+      const preview = await api(`/api/share/${encodeURIComponent(token)}`, { auth: false });
+      renderClaimPage(`${claimPreviewHtml(preview, "Microsoft 登录暂未启用，请联系管理员配置 OAuth 后重新打开此分享链接领取授权。")}<div class="modal-actions"><a class="btn btn-primary" href="${claimOAuthLoginUrl(token)}">使用 Microsoft 登录并领取</a><a class="btn btn-ghost" href="/admin/">返回首页</a></div>`);
+    } catch (_) {
+      renderClaimError("链接已失效");
+    }
+  }
+  async function showClaimPage(token) {
+    renderClaimPage(`<div class="loading-state"><span class="spinner"></span>正在验证分享链接并领取授权…</div>`);
+    try {
+      const result = await api(`/api/claim/${encodeURIComponent(token)}`, { method: "POST" });
+      document.title = "领取成功 · YSM · 模型授权平台";
+      const heading = result.already_authorized ? `已拥有模型「${result.name}」授权` : `已获得模型「${result.name}」授权`;
+      renderClaimPage(`${claimPreviewHtml(result, "")}<div class="panel claim-result-panel"><div class="oauth-status is-ready">${icon("check", 18)}<div><strong>${esc(heading)}</strong><p>${esc(result.message || "")}</p></div></div>
+        <p class="field-hint">下一步：前往「账号管理 → 客户端令牌」生成客户端令牌，在游戏内使用 <code>/ysmplatform set-url &lt;平台地址&gt;</code> → <code>/ysmplatform login &lt;令牌&gt;</code> → <code>/ysmplatform sync</code> 同步已授权模型；服务端服务器会自动按 UUID 同步。</p>
+        <div class="modal-actions"><a class="btn btn-primary" href="/admin/">前往账号管理 / 客户端令牌</a><a class="btn btn-ghost" href="/admin/">进入平台</a></div></div>`);
+    } catch (err) {
+      if (err && err.status === 401) {
+        clearAuth();
+        await redirectClaimToOAuth(token);
+        return;
+      }
+      const detail = err && err.detail && typeof err.detail === "object" ? err.detail : null;
+      if (detail && (detail.code === "share_link_invalid" || err.status === 404)) {
+        renderClaimError("链接已失效");
+      } else if (err && err.status === 429) {
+        renderClaimError("请求过于频繁，请稍后重试");
+      } else if (detail && detail.code === "minecraft_not_verified") {
+        renderClaimError("当前账号尚未完成正版 Minecraft UUID 验证，无法领取");
+      } else {
+        renderClaimError("领取失败，请稍后重试");
+      }
+    }
+  }
+
   function bindEvents() {
     // 封面加载失败（无封面 / 404 / 401 / 403 / R2 失败等）→ 统一回退占位图，不显示裂图
     document.addEventListener("error", (event) => {
@@ -3717,6 +3974,39 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   async function bootstrap() {
     bindEvents();
     restoreToken();
+    void loadModDownloads();
+    const claimToken = claimTokenFromPath();
+    if (claimToken) {
+      const claimParams = new URLSearchParams(window.location.search);
+      const claimOAuthResult = claimParams.get("oauth");
+      const claimOAuthError = claimParams.get("oauth_error");
+      if (claimOAuthResult || claimOAuthError) {
+        window.history.replaceState(null, "", window.location.pathname);
+      }
+      if (claimOAuthError) {
+        clearAuth();
+        renderClaimError("登录未完成或已取消，请重新登录后领取", claimToken);
+        return;
+      }
+      if (claimOAuthResult === "success") {
+        try {
+          const res = await api("/api/auth/microsoft/exchange", { method: "POST", auth: false });
+          persistAuth(res.access_token, res.user);
+          toast(`Microsoft 登录成功，欢迎 ${displayName(res.user)}`, "success");
+          await showClaimPage(claimToken);
+        } catch (err) {
+          clearAuth();
+          renderClaimError("Microsoft 登录兑换失败，请重新登录后领取", claimToken);
+        }
+        return;
+      }
+      if (!state.token) {
+        await redirectClaimToOAuth(claimToken);
+        return;
+      }
+      await showClaimPage(claimToken);
+      return;
+    }
     const publicAuthorId = publicAuthorIdFromPath();
     if (publicAuthorId !== null) {
       await showPublicAuthorPage(publicAuthorId);

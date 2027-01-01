@@ -549,3 +549,41 @@
 - **系统设置 / 管理后台**：`GET /api/admin/settings` 与 `PUT/PATCH /api/admin/settings` 增加 bool `duplicate_sha256_block_upload`（默认 `false`）；后台「系统设置 → 上传限制与版本保留」卡片增加“阻止相同 SHA-256 的重复内容上传”开关，保存立即生效。
 - **验收测试**：`backend/tests/test_duplicate_sha256.py` 覆盖两作者同 SHA 默认确认流程 / 独立对象 / 删除互不影响、非公开已有模型不泄露敏感字段、不同 SHA 不提示、阻止开关未确认/已确认行为、更新文件与更新外链重提示并保留旧状态/新增版本、索引非唯一与迁移幂等、前端契约；原有测试中因新增设置字段与重复登记显式确认流程按新语义同步更新（见 `test_auth_admin.py`、`test_models_access.py`）。
 
+## 23. GitHub Releases 模组下载 + 模型分享 / 自动授权领取链接（增量）
+
+### 23.1 GitHub Releases 模组下载
+
+- **公开接口**：`GET /api/mods/latest`（无需登录）→ `ModDownloadsOut`：`available: bool`、`client_url: str|null`、`server_url: str|null`、`version: str|null`（GitHub Release `tag_name`，如 `v0.3.0`）、`updated_at: str|null`、`release_url: str|null`、`releases_url: str`（`https://github.com/{repo}/releases`）、`message: str|null`。
+- **配置**：`GITHUB_REPO` 默认 `Inaba-Am/ysm-model-platform`（环境变量 / Settings）；`GITHUB_TOKEN` 可选（只作为 GitHub API `Authorization: Bearer` 请求头提高限额，不写日志、不返回前端、不写仓库）。后端 `services/mod_releases.py` 调用 `https://api.github.com/repos/{repo}/releases/latest`，`Accept: application/vnd.github+json`、`X-GitHub-Api-Version: 2022-11-28`、`User-Agent: YSM-Platform/0.1`，超时 8 秒。
+- **资产约定**：只匹配 `.jar`，排除名称含 `sources` / `javadoc`；客户端资产名包含 `ysm-client`；服务端资产名包含 `ysm-server` 或 `ysm-platform-server`（兼容当前实际产物 `ysm-platform-server-mod-0.3.0.jar`）。两个资产都找到且具有 `browser_download_url` 时 `available=true` 并返回下载地址；Release 404、缺少任一资产、GitHub 限流（403 + `x-ratelimit-remaining: 0`）、网络失败或格式异常均返回 200 + `available=false` + `message` + `releases_url`，不抛 5xx。
+- **缓存**：模块级内存缓存按 repo 存储，TTL **600 秒**（10 分钟）；成功与降级结果均短时缓存；提供 `clear_release_cache()` 供测试 / 强制刷新使用。
+- **前端**：登录页、公开作者页页脚、控制台侧边栏（管理员 / 作者 / 玩家共用同一 sidebar，位于底部状态上方）均有 `data-mod-downloads` 容器；`loadModDownloads()` 在 bootstrap 调用公开接口，渲染“客户端模组 / 服务端模组”按钮（直接打开 GitHub Release 资产下载 URL）、最新版 `版本`、更新时间及 Releases 页面链接；不可用时两个按钮禁用样式并显示“暂无可用构建” + 错误说明 + 前往 GitHub Releases。
+- **发布前置 / 待创建 Release 元数据（当前无法自动创建：本机无 GitHub 写入凭据；不 push）**：
+  - Tag：`v0.3.0`；Title：`YSM Platform Client/Server Mods`。
+  - 客户端资产：`ysm-client-0.2.0.jar`（74,683 字节；SHA-256 `b4a6d9e39d5a48bca21d799d22f551090f3fa553cade2e92587f382b2f9c4663`）。
+  - 服务端资产：`ysm-platform-server-mod-0.3.0.jar`（152,287 字节；SHA-256 `76a2b85346fde95086cf5e3a6a2ba1511e30300b4fd525ad6797549f6e799db9`）。
+  - 适用 Minecraft 1.20.1 + Forge 47.3.0 + YSM 2.6.5；Release Notes 包含客户端 0.2.0 / 服务端 0.3.0 版本说明与两个 JAR。
+  - 计划 Release URL：`https://github.com/Inaba-Am/ysm-model-platform/releases/tag/v0.3.0`（需提供临时 GitHub Token 后通过 GitHub API 创建并上传资产）。
+
+### 23.2 模型分享 / 自动授权领取链接
+
+- **数据表 / 迁移**：新增 `model_share_links(id, model_id FK models.id ON DELETE CASCADE, token_hash UNIQUE INDEX, token_cipher, token_prefix, enabled, claim_count, created_at, revoked_at)`；`token_hash` 用于查表、`token_cipher`（`SECRET_KEY` 派生 Fernet 加密）用于作者复制完整链接；每个模型当前仅一条 `revoked_at IS NULL` 记录，重新生成会将旧记录置 `enabled=false, revoked_at=now` 并新建记录，历史行保留。`oauth_states` 新增 `return_to VARCHAR(255) NULL`（旧库由 `init_database()` 幂等 `ALTER TABLE` 补列；SQLite 自动执行，Neon 需运行迁移/建表后生效）。新表由 `Base.metadata.create_all` 创建。
+- **公网基础地址**：`Settings.public_base_url` 读取 `PUBLIC_BASE_URL` 环境变量默认空；后台 `system_settings.public_base_url` 可覆盖（即使为空也覆盖 env）；管理员 `GET/PUT/PATCH /api/admin/settings` 输出 `public_base_url` 与兼容别名 `PUBLIC_BASE_URL`，输入接受两者任一，校验 http/https 绝对地址、禁止 userinfo/query/fragment，规范化去末尾 `/`；后台「分享链接公网基础地址」卡片可保存。链接格式 `{PUBLIC_BASE_URL}/claim/{token}`；**不使用 request.base_url**。
+- **作者/管理员管理 API（Bearer JWT + owner/admin 强制，非作者 403）**：
+  - `GET /api/models/{model_id}/share-link` → `ShareLinkOut`：`model_id, exists, public_base_url_configured, public_base_url, share_url, token_prefix, enabled, claim_count, created_at, revoked_at, message`。未配置公网基础地址时 `share_url=null` 且 message 提示“管理员尚未配置公网基础地址，请联系管理员处理”。
+  - `POST /api/models/{model_id}/share-link`：生成首个链接（201）；未配置公网地址 409 `public_base_url_not_configured`；已有当前链接 409 `share_link_exists`。
+  - `POST /api/models/{model_id}/share-link/regenerate`：必须强二次确认 `ConfirmationRequest`（`confirm=true`、`acknowledge_immediate=true`、`confirm_text` 匹配模型名称 / ID）；未确认 422，不改变当前链接；成功后旧链接立即失效、新链接启用、claim_count 从 0 开始；未配置公网地址 409。
+  - `PATCH /api/models/{model_id}/share-link` `{enabled: bool}`：禁用 / 启用当前链接；无当前链接 404 `share_link_not_found`。
+  - token 为 `secrets.token_urlsafe(32)`（256-bit 随机），默认永久有效、不限领取人数。
+- **公开安全预览**：`GET /api/share/{token}`（别名 `GET /api/claim/{token}/info`）无需登录；token 有效、enabled、未撤销、模型可用（`model_is_downloadable`）、作者 active 未删除未禁用时返回 `SharePreviewOut{id,name,description,version,cover_url,author_display_name,author_verified_badge}`；无效 / 禁用 / 撤销统一 404 `detail={code:"share_link_invalid", message:"链接已失效"}`，不返回模型敏感信息；预览永不包含 `download_url/local_path/sha256_hash/cover_image_path/file_size` 等。
+- **领取 API**：`POST /api/claim/{token}`（必须登录 Bearer，绝不 GET 写库）：
+  1. 按客户端 IP 简单内存滑动窗口限流（120 次/分钟；超限 429 `detail.code=rate_limited`）；token 高熵。
+  2. 校验 active link / 模型可用 / 作者正常（否则 404 链接已失效）；当前用户必须 `minecraft_verified` 且有合法 `minecraft_uuid`（否则 403 `minecraft_not_verified`）。
+  3. 已存在有效授权（active 或未到期 pending_revoke）→ 幂等返回 `already_authorized=true`，**不增加** `claim_count`。
+  4. 不存在或旧授权失效 → 新建 / 复用并重置为 `Authorization(status=active, source="share_link", user_id=当前用户, player_uuid=验证 UUID)`；写 `authorization_granted` 站内通知；`ModelShareLink.claim_count += 1`；同一事务提交；唯一约束并发冲突时重读有效授权返回幂等结果。
+  5. 返回 `ShareClaimOut`（安全预览字段 + `already_authorized`、`authorization_id`、`message`：“已获得模型「名称」授权” / “已拥有模型「名称」授权”）；不返回下载地址 / local_path / SHA / 文件大小；领取后用户通过既有授权下载 / 客户端令牌接口访问模型。
+- **OAuth return_to**：`GET /api/auth/microsoft/login?role=...&return_to=/claim/{token}` 校验仅允许 `/claim/<20..128 位 URL-safe 字符>[/]`（拒绝绝对 URL、`//`、query、fragment、反斜杠、非 claim 路径），保存到 `oauth_states.return_to`；回调成功 302 到 `/claim/{token}?oauth=success`（无 return_to 保持 `/admin/?oauth=success`）；流程错误在已知 return_to 时也回到 claim 页并带 `oauth_error`；默认登录 / 普通后台流程不受影响。
+- **前端流程**：`backend/app/main.py` 新增 `GET /claim/{token}`（及尾斜杠）返回同一 SPA `index.html`。`app.js` bootstrap 识别 `/claim/<token>`：处理 `oauth=success` 先兑换应用 JWT 并持久化，再 `POST /api/claim/{token}`；oauth_error 显示领取失败并给重新登录链接；未登录请求 `/api/auth/microsoft/status`，已启用则 `window.location.assign('/api/auth/microsoft/login?role=player&return_to=...')`；OAuth 未启用时显示安全公开预览与说明（调用 `/api/share/{token}`）；成功后显示“已获得模型「名称」授权”/“已拥有…”及“账号管理 → 客户端令牌 → /ysmplatform login 同步”指引；404/禁用/撤销显示“链接已失效”；401 清理登录态后重新走 OAuth；429 提示稍后重试。领取页从不展示下载地址 / SHA / 本地路径。
+- **授权管理弹窗 UI**：`authz-modal` 新增 `#share-link-panel`；打开弹窗同时加载授权列表与分享链接；未配置 PUBLIC_BASE_URL 时输入框与按钮置灰并提示联系管理员；无链接时显示“生成分享链接”；已有链接显示当前 URL、复制按钮（只用 data-copy，不把网页 JWT 交给客户端）、状态（已启用 / 已禁用）、已领取人数、令牌前缀、重新生成（调用统一强确认弹窗，内容与后端确认要求一致；取消不调用 API）与禁用 / 启用按钮。授权来源显示新增“分享链接领取”。
+- **测试**：新增 `backend/tests/test_mod_downloads_and_share_links.py` 4 项覆盖 Release 资产映射（排除 sources/javadoc、兼容 ysm-platform-server）、token 请求头不外泄、缓存命中与 404 / 缺资产降级、分享链接生成 / 校验 / 匿名安全预览 / 未登录 POST 401 / 未验证 403 / 私有模型领取 / 幂等计数 / 禁用启用 / 强确认重置与旧 token 失效 / 未配置 PUBLIC_BASE_URL 拒绝与提示 / 非作者 403、OAuth return_to 校验与 state 持久化、前端契约；既有测试 `test_platform_meta.py` 授权来源断言同步兼容 `share_link`，`test_auth_admin.py` 默认设置断言新增 public_base_url / PUBLIC_BASE_URL。验证结果：后端全量 **173 passed, 58 warnings**；`node --check backend/app/static/app.js` 通过；`scripts/sync_edgeone_backend.py --check` 通过（镜像 52 文件 + 新静态 bundle）；client-mod / server-mod 构建/测试保持通过。
+

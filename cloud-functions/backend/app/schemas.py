@@ -494,10 +494,13 @@ class SettingsOut(BaseModel):
     model_version_retention_count: int
     model_version_retention_days: int
     duplicate_sha256_block_upload: bool = False
+    public_base_url: str = ""
+    # 兼容以环境变量风格字段名读取的前端 / 调用方，与 public_base_url 值相同
+    PUBLIC_BASE_URL: str = ""
 
 
 class SettingsUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
     auto_approve_authors: bool | None = None
     microsoft_oauth_enabled: bool | None = None
@@ -514,6 +517,9 @@ class SettingsUpdate(BaseModel):
     model_version_retention_count: Annotated[int | None, Field(ge=0, le=100)] = None
     model_version_retention_days: Annotated[int | None, Field(ge=0, le=3650)] = None
     duplicate_sha256_block_upload: bool | None = None
+    public_base_url: str | None = Field(
+        default=None, validation_alias=AliasChoices("public_base_url", "PUBLIC_BASE_URL")
+    )
 
 
 class MicrosoftStatusOut(BaseModel):
@@ -757,3 +763,56 @@ class CleanupResultOut(BaseModel):
 
 class MessageOut(BaseModel):
     detail: str
+
+
+# ----------------------------- GitHub Releases 模组下载 -----------------------------
+
+
+class ModDownloadsOut(BaseModel):
+    available: bool = False
+    client_url: str | None = None
+    server_url: str | None = None
+    version: str | None = None
+    updated_at: str | None = None
+    release_url: str | None = None
+    releases_url: str
+    message: str | None = None
+
+
+# ----------------------------- 模型分享 / 自动授权链接 -----------------------------
+
+
+class ShareLinkOut(BaseModel):
+    model_id: int
+    exists: bool = False
+    public_base_url_configured: bool = False
+    public_base_url: str | None = None
+    share_url: str | None = None
+    token_prefix: str | None = None
+    enabled: bool = False
+    claim_count: int = 0
+    created_at: UtcDateTime | None = None
+    revoked_at: UtcDateTime | None = None
+    message: str | None = None
+
+
+class ShareLinkToggleIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
+class SharePreviewOut(BaseModel):
+    id: int
+    name: str
+    description: str = ""
+    version: str = "未标注"
+    cover_url: str = "/admin/cover-placeholder.svg"
+    author_display_name: str = ""
+    author_verified_badge: str | None = None
+
+
+class ShareClaimOut(SharePreviewOut):
+    already_authorized: bool = False
+    authorization_id: int
+    message: str

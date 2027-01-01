@@ -84,6 +84,7 @@
         <p class="auth-footnote">生产环境只支持 Microsoft 账号登录；首次验证自动创建账号并绑定正版 UUID。初始化管理员请配置 BOOTSTRAP_ADMIN_MINECRAFT_UUID。</p>
       </div>
       <p class="auth-copyright">YSM PLATFORM · 模型授权 · 分发 · Forge 客户端同步</p>
+      <div class="public-mod-downloads" data-mod-downloads aria-live="polite"></div>
     </div>
   </section>
 
@@ -97,7 +98,7 @@
       <a href="/admin/" class="btn btn-sm btn-ghost">进入控制台 / 登录</a>
     </header>
     <main id="public-view-root" class="public-view-root" tabindex="-1"></main>
-    <footer class="public-footer">YSM PLATFORM · 作者公开资料仅展示公开模型与正版验证标识</footer>
+    <footer class="public-footer">YSM PLATFORM · 作者公开资料仅展示公开模型与正版验证标识<div class="public-mod-downloads public-mod-downloads-footer" data-mod-downloads aria-live="polite"></div></footer>
   </section>
 
   <!-- ============ 控制台 ============ -->
@@ -108,6 +109,7 @@
         <span class="brand-text"><strong>YSM</strong><small>PLATFORM</small></span>
       </div>
       <nav id="nav" class="nav" aria-label="主导航"></nav>
+      <div class="sidebar-mod-downloads" data-mod-downloads aria-live="polite"></div>
       <div class="sidebar-foot">
         <span class="status-dot" aria-hidden="true"></span>
         <div><strong>后端服务</strong><small>在线 · Forge 1.20.1 服务端兼容</small></div>
@@ -247,6 +249,7 @@
         </form>
         <div id="grant-error" class="form-error hidden" role="alert"></div>
         <p class="field-hint authz-hint">标准 36 位带连字符 Minecraft UUID；也支持 32 位无连字符自动规范化。不要求目标 UUID 已注册本平台账号：授权记录与账号解耦，玩家之后注册 / 登录时按 UUID 自动匹配。公开模型仍免费自助领取，本入口仅授予访问权限，不产生费用或交易。</p>
+        <div id="share-link-panel" class="share-link-panel"></div>
         <div class="authz-section-head"><span>已授权 UUID（来源 / 平台账号绑定）</span><span id="authz-count" class="count-pill">0</span></div>
         <div id="authz-list" class="authz-list"></div>
       </div>

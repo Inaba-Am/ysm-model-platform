@@ -185,6 +185,10 @@ def init_database(engine: Engine) -> None:
                     "WHERE source IS NULL OR TRIM(source) = ''"
                 )
             )
+        if "oauth_states" in existing_tables:
+            oauth_columns = {col["name"] for col in inspector.get_columns("oauth_states")}
+            if "return_to" not in oauth_columns:
+                conn.execute(text("ALTER TABLE oauth_states ADD COLUMN return_to VARCHAR(255)"))
 
     Base.metadata.create_all(bind=engine)
 

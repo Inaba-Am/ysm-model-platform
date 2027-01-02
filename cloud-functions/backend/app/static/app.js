@@ -39,6 +39,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     queues: null,
     unreadCount: 0,
     editingModelId: null,
+    modelsRequestSeq: 0,
     shareLink: null,
     modDownloads: null,
   };
@@ -157,6 +158,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     return { active: "正常", pending: "待审批", disabled: "已禁用", deleted: "已删除" }[status] || status;
   }
   const COVER_PLACEHOLDER = "/admin/cover-placeholder.svg";
+  // 后台私有封面加载记录：img -> { controller, objectUrl }；用于取消旧请求并安全回收 object URL
+  const coverLoads = new Map();
   function coverUrlFor(model) {
     const id = model && model.id;
     if (id === null || id === undefined) return COVER_PLACEHOLDER;
@@ -180,18 +183,71 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     return `<img class="${cls}" alt="" src="${esc(coverUrlFor(model))}" loading="lazy" decoding="async" data-cover-img data-cover-fallback="${COVER_PLACEHOLDER}">`;
   }
   function hydrateAuthImages(root = document) {
+    if (!root || typeof root.querySelectorAll !== "function") return;
     root.querySelectorAll("img[data-auth-src]").forEach((img) => {
       const src = img.dataset.authSrc;
-      if (!src || img.dataset.loaded === "1") return;
-      img.dataset.loaded = "1";
-      fetch(src, { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} })
+      if (!src || img.dataset.loaded === "1" || img.dataset.coverLoading === "1" || coverLoads.has(img)) return;
+      const controller = new AbortController();
+      const record = { controller, objectUrl: null };
+      coverLoads.set(img, record);
+      img.dataset.coverLoading = "1";
+      img.dataset.loaded = "0";
+      delete img.dataset.coverFallbackApplied;
+      img.style.visibility = "";
+      const current = () => coverLoads.get(img) === record && img.isConnected && !controller.signal.aborted;
+      fetch(src, {
+        headers: state.token ? { Authorization: `Bearer ${state.token}` } : {},
+        signal: controller.signal,
+        cache: "no-store",
+      })
         .then((response) => {
           if (!response.ok) throw new Error("cover");
           return response.blob();
         })
-        .then((blob) => { img.src = URL.createObjectURL(blob); })
-        .catch(() => { img.dataset.loaded = "0"; img.src = COVER_PLACEHOLDER; });
+        .then((blob) => {
+          // 旧列表的响应 / 已取消请求 / 已脱离文档的 img 一律不触碰新 DOM
+          if (!current()) return;
+          const objectUrl = URL.createObjectURL(blob);
+          record.objectUrl = objectUrl;
+          img.dataset.coverObjectUrl = objectUrl;
+          img.dataset.coverLoading = "0";
+          img.dataset.loaded = "1";
+          img.src = objectUrl;
+        })
+        .catch((error) => {
+          // 导航 / 重新渲染导致的 abort 不是封面失败：保留占位但保持可重试状态，不永久标记失败
+          if (controller.signal.aborted || (error && error.name === "AbortError")) return;
+          if (!current()) return;
+          img.dataset.coverLoading = "0";
+          img.dataset.loaded = "0";
+          img.src = COVER_PLACEHOLDER;
+        })
+        .finally(() => {
+          if (coverLoads.get(img) !== record) return;
+          if (!record.objectUrl) {
+            // 失败 / 取消：释放记录，下一次 hydrate 或重新渲染时可重新请求
+            coverLoads.delete(img);
+            if (img.isConnected) {
+              img.dataset.coverLoading = "0";
+              img.dataset.loaded = "0";
+            }
+          }
+        });
     });
+  }
+  function cleanupCoverLoads() {
+    coverLoads.forEach((record, img) => {
+      try { record.controller.abort(); } catch (_) { /* ignore */ }
+      if (record.objectUrl) {
+        try { URL.revokeObjectURL(record.objectUrl); } catch (_) { /* ignore */ }
+      }
+      if (img && img.dataset) {
+        img.dataset.coverLoading = "0";
+        img.dataset.loaded = "0";
+        delete img.dataset.coverObjectUrl;
+      }
+    });
+    coverLoads.clear();
   }
   async function apiBlob(path) {
     let response;
@@ -406,6 +462,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     } catch (_) { /* 隐私模式下仅内存保存 */ }
   }
   function clearAuth() {
+    cleanupCoverLoads();
     state.token = null;
     state.user = null;
     state.models = [];
@@ -1056,6 +1113,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   function navigate(view) {
     if (!VIEW_META[view]) return;
     if (!navItems().some((item) => item.id === view)) return;
+    cleanupCoverLoads();
     state.view = view;
     // 客户端令牌明文只在生成 / 重新生成后显示一次：离开账号管理页即从内存和 DOM 清除
     if (view !== "profile") state.newClientToken = null;
@@ -1078,26 +1136,30 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   }
 
   function renderViewLoading(message) {
+    cleanupCoverLoads();
     $("view-root").innerHTML = `<div class="view view-enter"><div class="loading-state"><span class="spinner"></span>${esc(message)}</div></div>`;
   }
   function renderViewError(err) {
+    cleanupCoverLoads();
     $("view-root").innerHTML = `<div class="view view-enter"><div class="empty-state"><div class="empty-icon">${icon("alert", 26)}</div><h3>加载失败</h3><p>${esc(err.message || "未知错误")}</p><button type="button" class="btn btn-ghost" data-action="retry-view">${icon("clock", 16)}重试</button></div></div>`;
   }
 
   // ----------------------------- 模型管理 -----------------------------
   async function loadModels() {
+    const seq = (state.modelsRequestSeq = (state.modelsRequestSeq || 0) + 1);
     renderViewLoading("正在加载模型库…");
     try {
       const models = await api("/api/models");
-      if (state.view !== "models") return;
+      if (state.view !== "models" || seq !== state.modelsRequestSeq) return;
       state.models = models;
       renderModels();
     } catch (err) {
-      if (!err.handled && state.view === "models") renderViewError(err);
+      if (!err.handled && state.view === "models" && seq === state.modelsRequestSeq) renderViewError(err);
     }
   }
 
   function renderModels() {
+    cleanupCoverLoads();
     const models = state.models;
     const urlCount = models.filter((m) => m.source_type === "url").length;
     const uploadCount = models.filter((m) => m.source_type === "upload").length;
@@ -3954,6 +4016,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     document.addEventListener("error", (event) => {
       const target = event.target;
       if (target && target.matches && target.matches("img[data-cover-img]")) {
+        // 已脱离文档的旧卡片 / 正在 fetch 的占位图错误不参与回退，避免旧回调污染新列表
+        if (!target.isConnected || target.dataset.coverLoading === "1") return;
         const fallback = target.dataset.coverFallback || COVER_PLACEHOLDER;
         if (target.dataset.coverFallbackApplied === "1" || target.getAttribute("src") === fallback) {
           // 连占位图自身都不可用时隐藏裂图（保留卡片深色背景），避免重复触发 error 循环

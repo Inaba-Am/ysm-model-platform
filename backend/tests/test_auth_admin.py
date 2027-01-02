@@ -203,6 +203,7 @@ def test_default_settings_and_auto_approve_toggle(client, add_user, settings):
         "storage_legacy_file_count": 0,
         "max_model_upload_bytes": settings.max_upload_bytes,
         "max_cover_upload_bytes": settings.max_cover_upload_bytes,
+        "max_authorizations_per_player": settings.max_authorizations_per_player,
         "model_version_retention_mode": "count",
         "model_version_retention_count": 3,
         "model_version_retention_days": 30,

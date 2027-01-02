@@ -19,6 +19,12 @@ from ..schemas import (
     SharePreviewOut,
 )
 from ..services.confirmation import ensure_confirmation
+from ..services.authorization_limits import (
+    authorization_limit_detail,
+    authorization_limit_guard,
+    count_active_authorizations,
+    get_max_authorizations_per_player,
+)
 from ..services.lifecycle import authorization_is_effective, model_is_downloadable
 from ..services.notifications import notify_authorization
 from ..services.profiles import user_display_name
@@ -203,7 +209,9 @@ def preview_share_link(token: str, db: DbSession) -> SharePreviewOut:
 
 
 @router.post("/api/claim/{token}", response_model=ShareClaimOut)
-def claim_share_link(token: str, request: Request, db: DbSession, user: CurrentUser) -> ShareClaimOut:
+def claim_share_link(
+    token: str, request: Request, db: DbSession, settings: AppSettings, user: CurrentUser
+) -> ShareClaimOut:
     client_key = request.client.host if request.client is not None else "unknown"
     if not check_claim_rate_limit(client_key):
         raise HTTPException(
@@ -225,76 +233,84 @@ def claim_share_link(token: str, request: Request, db: DbSession, user: CurrentU
         ) from None
 
     now = utcnow()
-    existing = db.scalar(
-        select(Authorization).where(
-            Authorization.model_id == model.id,
-            Authorization.player_uuid == uuid,
+    with authorization_limit_guard(db, uuid):
+        existing = db.scalar(
+            select(Authorization).where(
+                Authorization.model_id == model.id,
+                Authorization.player_uuid == uuid,
+            )
         )
-    )
-    already_authorized = existing is not None and authorization_is_effective(existing, now)
-    if already_authorized:
-        authorization = existing
-        assert authorization is not None
-    else:
-        if existing is not None:
-            existing.status = "active"
-            existing.revoke_after = None
-            existing.revoked_at = None
-            existing.revoked_by_id = None
-            existing.purge_after = None
-            existing.purged_at = None
-            existing.user_id = user.id
-            existing.source = "share_link"
-            existing.created_at = now
+        already_authorized = existing is not None and authorization_is_effective(existing, now)
+        if already_authorized:
             authorization = existing
+            assert authorization is not None
         else:
-            authorization = Authorization(
-                model_id=model.id,
-                player_uuid=uuid,
-                user_id=user.id,
-                source="share_link",
-                status="active",
-                created_at=now,
-            )
-            db.add(authorization)
-        try:
-            db.flush()
-            link.claim_count = int(link.claim_count or 0) + 1
-            notify_authorization(
-                db,
-                authorization_id=authorization.id,
-                user_id=user.id,
-                player_uuid=uuid,
-                type="authorization_granted",
-                title=f"你已通过分享链接获得模型「{model.name}」授权",
-                message=f"模型「{model.name}」已通过分享链接授权给你的已验证 Minecraft UUID，可在「我的授权」中查看。",
-                model_id=model.id,
-            )
-            db.commit()
-        except IntegrityError:
-            db.rollback()
-            raced = db.scalar(
-                select(Authorization).where(
-                    Authorization.model_id == model.id,
-                    Authorization.player_uuid == uuid,
+            max_allowed = get_max_authorizations_per_player(db, settings)
+            if max_allowed > 0 and count_active_authorizations(db, uuid) >= max_allowed:
+                db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=authorization_limit_detail(max_allowed),
                 )
-            )
-            if raced is not None and authorization_is_effective(raced, utcnow()):
-                return ShareClaimOut(
-                    **_safe_preview(model, author).model_dump(),
-                    already_authorized=True,
-                    authorization_id=raced.id,
-                    message=f"已拥有模型「{model.name}」授权",
+            if existing is not None:
+                existing.status = "active"
+                existing.revoke_after = None
+                existing.revoked_at = None
+                existing.revoked_by_id = None
+                existing.purge_after = None
+                existing.purged_at = None
+                existing.user_id = user.id
+                existing.source = "share_link"
+                existing.created_at = now
+                authorization = existing
+            else:
+                authorization = Authorization(
+                    model_id=model.id,
+                    player_uuid=uuid,
+                    user_id=user.id,
+                    source="share_link",
+                    status="active",
+                    created_at=now,
                 )
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="领取授权冲突，请重试") from None
-        db.refresh(authorization)
-        logger.info(
-            "share link claimed model_id=%s link_id=%s user_id=%s already=%s",
-            model.id,
-            link.id,
-            user.id,
-            already_authorized,
-        )
+                db.add(authorization)
+            try:
+                db.flush()
+                link.claim_count = int(link.claim_count or 0) + 1
+                notify_authorization(
+                    db,
+                    authorization_id=authorization.id,
+                    user_id=user.id,
+                    player_uuid=uuid,
+                    type="authorization_granted",
+                    title=f"你已通过分享链接获得模型「{model.name}」授权",
+                    message=f"模型「{model.name}」已通过分享链接授权给你的已验证 Minecraft UUID，可在「我的授权」中查看。",
+                    model_id=model.id,
+                )
+                db.commit()
+            except IntegrityError:
+                db.rollback()
+                raced = db.scalar(
+                    select(Authorization).where(
+                        Authorization.model_id == model.id,
+                        Authorization.player_uuid == uuid,
+                    )
+                )
+                if raced is not None and authorization_is_effective(raced, utcnow()):
+                    return ShareClaimOut(
+                        **_safe_preview(model, author).model_dump(),
+                        already_authorized=True,
+                        authorization_id=raced.id,
+                        message=f"已拥有模型「{model.name}」授权",
+                    )
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="领取授权冲突，请重试") from None
+            db.refresh(authorization)
+            logger.info(
+                "share link claimed model_id=%s link_id=%s user_id=%s already=%s",
+                model.id,
+                link.id,
+                user.id,
+                already_authorized,
+            )
 
     preview = _safe_preview(model, author)
     message = f"已拥有模型「{model.name}」授权" if already_authorized else f"已获得模型「{model.name}」授权"

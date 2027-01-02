@@ -65,14 +65,15 @@ def test_manual_uuid_authorization_normalizes_unregistered_lookup_revoke_and_no_
     assert lookup.status_code == 200
     assert [m["id"] for m in lookup.json()["models"]] == [model_id]
 
-    # 重复授权同一 UUID（等价写法）被拒绝，不新增记录
+    # 重复授权同一 UUID（等价写法）幂等成功，不新增记录、不重复通知
     duplicate = client.post(
         f"/api/models/{model_id}/authorizations",
         headers=author_headers,
         json={"minecraft_uuid": GHOST_UUID},
     )
-    assert duplicate.status_code == 409
-    assert "已授权" in duplicate.text
+    assert duplicate.status_code == 200
+    assert duplicate.json()["id"] == auth_id
+    assert duplicate.json()["status"] == "active"
     with app.state.session_factory() as db:
         assert db.scalar(
             select(func.count())

@@ -626,6 +626,7 @@ class SettingsOut(BaseModel):
     # 阶段一增量：上传限制与版本保留策略（生效值）
     max_model_upload_bytes: int
     max_cover_upload_bytes: int
+    max_authorizations_per_player: int = 10
     model_version_retention_mode: str
     model_version_retention_count: int
     model_version_retention_days: int
@@ -649,6 +650,7 @@ class SettingsUpdate(BaseModel):
     storage_root: Annotated[str | None, Field(max_length=1024)] = None
     max_model_upload_bytes: Annotated[int | None, Field(ge=1, le=2 * 1024 * 1024 * 1024)] = None
     max_cover_upload_bytes: Annotated[int | None, Field(ge=1, le=100 * 1024 * 1024)] = None
+    max_authorizations_per_player: Annotated[int | None, Field(ge=0, le=1_000_000)] = None
     model_version_retention_mode: Literal["count", "days"] | None = None
     model_version_retention_count: Annotated[int | None, Field(ge=0, le=100)] = None
     model_version_retention_days: Annotated[int | None, Field(ge=0, le=3650)] = None

@@ -45,6 +45,12 @@ from ..services.lifecycle import (
     request_authorization_revoke,
     request_model_delete,
 )
+from ..services.authorization_limits import (
+    authorization_limit_detail,
+    authorization_limit_guard,
+    count_active_authorizations,
+    get_max_authorizations_per_player,
+)
 from ..services.confirmation import ensure_confirmation
 from ..services.duplicates import (
     duplicate_error_detail,
@@ -1378,66 +1384,87 @@ def get_model_cover(
 def grant_authorization(
     model_id: int,
     payload: AuthorizationCreate,
+    response: Response,
     db: DbSession,
+    settings: AppSettings,
     user: ManagerUser,
 ) -> Authorization:
     model = _get_model(db, model_id)
     _ensure_owner_or_admin(user, model)
     canonical = payload.minecraft_uuid
-    existing = db.scalar(
-        select(Authorization).where(
-            Authorization.model_id == model.id,
-            Authorization.player_uuid == canonical,
-        )
-    )
     now = utcnow()
-    linked_user_id = db.scalar(
-        select(User.id)
-        .where(User.minecraft_uuid == canonical, User.minecraft_verified_at.is_not(None))
-        .order_by(User.id.asc())
-        .limit(1)
-    )
-    if existing is not None and authorization_is_effective(existing, now):
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该模型已授权给此 Minecraft UUID")
-    if existing is not None:
-        # 已撤销 / 已到期缓冲的旧授权重新授予：复用同一行，保留唯一约束与审计
-        existing.status = "active"
-        existing.revoke_after = None
-        existing.revoked_at = None
-        existing.purge_after = None
-        existing.purged_at = None
-        existing.revoked_by_id = None
-        existing.created_at = now
-        existing.source = "manual_uuid"
-        if existing.user_id is None:
-            existing.user_id = linked_user_id
-        authorization = existing
-    else:
-        authorization = Authorization(
-            model_id=model.id,
-            player_uuid=canonical,
-            user_id=linked_user_id,
-            source="manual_uuid",
-            status="active",
-            created_at=now,
+    with authorization_limit_guard(db, canonical):
+        existing = db.scalar(
+            select(Authorization).where(
+                Authorization.model_id == model.id,
+                Authorization.player_uuid == canonical,
+            )
         )
-        db.add(authorization)
-    try:
-        db.flush()
-        notify_authorization(
-            db,
-            authorization_id=authorization.id,
-            user_id=authorization.user_id,
-            player_uuid=authorization.player_uuid,
-            type="authorization_granted",
-            title=f"你已获得模型「{model.name}」的授权",
-            message=f"模型「{model.name}」已授权给你的 Minecraft UUID，可在「我的授权」中查看。",
-            model_id=model.id,
+        if existing is not None and authorization_is_effective(existing, now):
+            # 同一 UUID 已拥有当前模型有效授权：幂等成功，不新增、不占额外名额、不发通知
+            response.status_code = status.HTTP_200_OK
+            return existing
+        max_allowed = get_max_authorizations_per_player(db, settings)
+        if max_allowed > 0 and count_active_authorizations(db, canonical) >= max_allowed:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=authorization_limit_detail(max_allowed, manual=True),
+            )
+        linked_user_id = db.scalar(
+            select(User.id)
+            .where(User.minecraft_uuid == canonical, User.minecraft_verified_at.is_not(None))
+            .order_by(User.id.asc())
+            .limit(1)
         )
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="该模型已授权给此 Minecraft UUID") from exc
+        if existing is not None:
+            # 已撤销 / 已到期缓冲的旧授权重新授予：复用同一行，保留唯一约束与审计
+            existing.status = "active"
+            existing.revoke_after = None
+            existing.revoked_at = None
+            existing.purge_after = None
+            existing.purged_at = None
+            existing.revoked_by_id = None
+            existing.created_at = now
+            existing.source = "manual_uuid"
+            if existing.user_id is None:
+                existing.user_id = linked_user_id
+            authorization = existing
+        else:
+            authorization = Authorization(
+                model_id=model.id,
+                player_uuid=canonical,
+                user_id=linked_user_id,
+                source="manual_uuid",
+                status="active",
+                created_at=now,
+            )
+            db.add(authorization)
+        try:
+            db.flush()
+            notify_authorization(
+                db,
+                authorization_id=authorization.id,
+                user_id=authorization.user_id,
+                player_uuid=authorization.player_uuid,
+                type="authorization_granted",
+                title=f"你已获得模型「{model.name}」的授权",
+                message=f"模型「{model.name}」已授权给你的 Minecraft UUID，可在「我的授权」中查看。",
+                model_id=model.id,
+            )
+            db.commit()
+        except IntegrityError as exc:
+            db.rollback()
+            raced = db.scalar(
+                select(Authorization).where(
+                    Authorization.model_id == model.id,
+                    Authorization.player_uuid == canonical,
+                )
+            )
+            if raced is not None and authorization_is_effective(raced, utcnow()):
+                response.status_code = status.HTTP_200_OK
+                return raced
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="授权冲突，请重试") from exc
     db.refresh(authorization)
     logger.info(
         "authorization granted id=%s model_id=%s player_uuid=%s operator_id=%s",

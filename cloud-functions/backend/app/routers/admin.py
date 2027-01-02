@@ -60,6 +60,7 @@ from ..services.lifecycle import (
     takedown_model,
 )
 from ..services.confirmation import ensure_confirmation
+from ..services.authorization_limits import get_max_authorizations_per_player
 from ..services.duplicates import duplicate_fields_for_admin
 from ..services.share_links import get_public_base_url, normalize_public_base_url
 from ..services.notifications import notify
@@ -83,6 +84,7 @@ from ..services.settings_service import (
     AUTO_APPROVE_AUTHORS,
     DUPLICATE_SHA256_BLOCK_UPLOAD,
     MAX_COVER_UPLOAD_BYTES,
+    MAX_AUTHORIZATIONS_PER_PLAYER,
     MAX_MODEL_UPLOAD_BYTES,
     MICROSOFT_CLIENT_ID,
     MICROSOFT_CLIENT_SECRET_ENCRYPTED,
@@ -172,6 +174,7 @@ def _settings_out(db: DbSession, settings: AppSettings) -> SettingsOut:
         storage_legacy_file_count=count_legacy_upload_models(db),
         max_model_upload_bytes=get_model_upload_limit(db, settings),
         max_cover_upload_bytes=get_cover_upload_limit(db, settings),
+        max_authorizations_per_player=get_max_authorizations_per_player(db, settings),
         model_version_retention_mode=retention.mode,
         model_version_retention_count=retention.count,
         model_version_retention_days=retention.days,
@@ -282,6 +285,7 @@ def _apply_settings_update(payload: SettingsUpdate, db: DbSession, admin: User, 
     for key, value in (
         (MAX_MODEL_UPLOAD_BYTES, payload.max_model_upload_bytes),
         (MAX_COVER_UPLOAD_BYTES, payload.max_cover_upload_bytes),
+        (MAX_AUTHORIZATIONS_PER_PLAYER, payload.max_authorizations_per_player),
         (MODEL_VERSION_RETENTION_MODE, payload.model_version_retention_mode),
         (MODEL_VERSION_RETENTION_COUNT, payload.model_version_retention_count),
         (MODEL_VERSION_RETENTION_DAYS, payload.model_version_retention_days),

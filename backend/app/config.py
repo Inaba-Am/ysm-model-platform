@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     max_upload_bytes: int = 20 * 1024 * 1024
     # 封面图片默认最大 5MB（后台可配置）
     max_cover_upload_bytes: int = 5 * 1024 * 1024
+    # 每玩家最大有效授权数（默认 10；0 表示不限制）；后台 system_settings 可覆盖
+    max_authorizations_per_player: int = Field(default=10, ge=0, le=1_000_000)
     remote_hash_enabled: bool = True
     remote_hash_timeout_seconds: float = 30.0
     # 到期软删除 / 旧版本清理的后台任务间隔；测试可关闭或改小

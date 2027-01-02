@@ -44,7 +44,8 @@
   - 模型元数据 `description / version / is_public / cover_image_path / created_at / updated_at`；支持替换文件、更新外链、版本快照（记录永久保留，旧文件按“最近 N 个旧版本 / 最近 N 天”保留策略清理）；封面支持 jpg/png/webp 文件头校验，默认 5MB、可配，无封面返回占位 SVG。
   - **模型作者（原作者）与模型出处**：`models` 新增可选字段 `model_creator`（作品原作者，可与平台上传账号不同）与 `model_source`（模型出处 / 分类），均可空、`VARCHAR(100)`；后端 trim、拒绝控制字符、空值保存为 `NULL`，旧模型自动为 `NULL`（界面显示“未标注”，不进入筛选列表，选择“全部”时包含）。`POST /api/models`、`POST /api/models/upload`、`PATCH /api/models/{id}`、`POST /api/models/{id}/file` 支持这两个字段；`PATCH` 未提交字段保持原值，显式空字符串 / `null` 清空。`ModelOut` / `AdminModelOut` / `MarketModelOut` 与公开作者资料页均返回。公开市场 `GET /api/market/models` 的 `q` 同时匹配模型名称、简介、版本、平台作者显示名、`model_creator`、`model_source`；支持 `creator=<value>&source=<value>`（兼容 `model_creator=` / `model_source=`）精确筛选，可与 `q` / 排序组合；`GET /api/market/filters` 返回 `creators` / `sources` 去重排序列表，只统计 `is_public=true AND status=active` 模型（不泄露非公开模型）。前端登记 / 更新表单可填、回填并显示字符上限；模型管理卡片、公开市场卡片 / 详情、公开作者资料页与管理员视图展示“模型作者 / 模型出处”，公开市场卡片与详情可点击标签快速筛选，并提供下拉筛选与“清除筛选”；“平台作者”始终指平台上传账号（`author_id`）。线上部署后使用 `DATABASE_URL_UNPOOLED` 执行一次 `python -m app.cli migrate-db` 幂等补列。
   - **相同 SHA-256 重复内容提示**：上传文件、外链登记（有 SHA 时）、重新上传文件、更新外链计算完 SHA-256 后，查询其他未处于 `deleted/purged` 的同哈希模型（排除当前模型自身）。SHA-256 只用于提示可能内容相同，**不作为版权归属依据**，不自动覆盖/合并作者、不自动共享授权、不共享对象文件；不同作者确认后仍各自生成独立模型记录与独立 `models/<uuid>.ysm` 对象。未带 `confirm_duplicate=true` 时返回 **409** 结构化提示（`duplicate_sha256: true`、`duplicate_warning` / `message` 为“平台已存在内容完全相同的模型，请确认是否为本人作品或有权重复登记。”、`duplicate_models` 最小摘要），不创建/更新模型；旧 `/upload` / `/{id}/file` 拒绝时不保留新对象，直传 `upload-complete` 的重复 409 保留临时对象供同一 key 确认后重试（用户取消时前端调用 `upload-cancel` 清理），其余校验失败会删除临时对象。作者勾选“我确认有权登记/更新该模型”并带 `confirm_duplicate=true` 重试后方可继续。已有公开且 active 模型摘要含 id、name、作者 display_name / 正版验证标识、公开状态、创建时间；非公开模型只给 id/非公开标记/创建时间（不泄露名称、作者、下载地址、路径、封面路径或完整 UUID）。系统设置 `duplicate_sha256_block_upload`（默认 false）开启后拒绝全部重复 SHA 上传（即使带确认也返回 409 `duplicate_sha256_blocked`）；关闭时允许确认后继续。数据库 `models.sha256_hash` 仅有普通非唯一索引 `ix_models_sha256_hash`（无全局唯一约束；旧库由 `init_database` 幂等补普通索引）。
-  - 手动 UUID 授权（标准 36 位或 32 位无连字符规范化，不要求目标已注册；来源 `manual_uuid` / `self_claim`，`user_id` 可后补关联已验证账号）、重复有效授权 409、撤销/缓冲撤销、取消撤销。
+  - 手动 UUID 授权（标准 36 位或 32 位无连字符规范化，不要求目标已注册；来源 `manual_uuid` / `self_claim`，`user_id` 可后补关联已验证账号）、同一 UUID 对同一模型已有效授权时手动授权幂等成功（200，不新增记录 / 不重复通知 / 不占额外名额）、撤销/缓冲撤销、取消撤销。
+  - **每玩家有效授权上限**：系统设置 `max_authorizations_per_player`（默认 **10**，**0 表示不限制**；环境变量 `MAX_AUTHORIZATIONS_PER_PLAYER` 可提供默认值，管理员后台保存的 `system_settings` 覆盖；负数 422）。按规范化 `player_uuid` 统计 `status=active` 的授权总数；公开市场自助领取、分享链接 `POST /api/claim/{token}`、作者 / 管理员手动 UUID 授权在新增或重新激活前统一校验（同一模型已有有效授权幂等返回，不占名额）。达到上限返回 409 `{code:"authorization_limit_reached", message:"每个玩家最多拥有 N 个有效授权，请先取消部分模型授权后再领取"}`；手动 UUID 授权返回 `该 UUID 已达到最大有效授权数（N），无法继续分配`，前端在授权管理区域 / 领取页 / 提示中原样展示。只限制新增，**不自动撤销已有超限授权**；撤销 / 管理员取消授权后名额释放。SQLite 使用进程内锁、PostgreSQL 使用按 UUID 哈希的事务级 advisory lock，防止并发请求超限；失败时不创建授权、不增加分享链接 `claim_count`、不发送成功通知。后台「系统设置 → 上传限制与版本保留」可查看 / 修改，保存立即生效。
   - 公开市场列表/详情/搜索/分页/排序匿名可读，只展示 `is_public=true AND status=active`；响应脱敏（不含下载地址、外链真实 URL、哈希、私有模型）；登录且 Minecraft UUID 已验证用户可自助领取授权（幂等，`already_authorized` 返回 200；缓冲待撤销期间仍有效且不重置撤销计划）。
   - 公开市场封面：列表/详情统一返回同源相对 `cover_url`（有封面为 `/api/models/{id}/cover`，无封面为 `/admin/cover-placeholder.svg`）；公开且 active 模型的封面匿名可读（私有模型封面匿名 404），R2 模式下返回 307 短时预签名地址；前端公开市场卡片的 `img` 直接加载同源封面并跟随 307，后台/公开市场/公开作者页/详情统一使用 `coverImageHtml` 与占位图回退，404/401/403/加载失败均显示 `/admin/cover-placeholder.svg`，不显示裂图。
   - `/api/models/mine` 与 `/api/models/mine/cards` 只返回当前已验证 UUID 的有效授权；作者同时拥有玩家中心与作者工作台；模型/市场/我的授权卡片作者名可点进公开资料页。
@@ -223,6 +224,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 | `CORS_ALLOW_ORIGINS` | 同域部署留空；前端独立域名时逗号分隔白名单，不使用 Cookie 凭据 |
 | `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 默认 300 / true；EdgeOne Serverless 下后台循环不可依赖（见 4.6） |
 | `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖）；模型直传 R2 不受 EdgeOne 6MB 限制（仍受后台模型上限约束）；旧 `/upload` 兼容入口与封面仍经云函数，受约 6MB 限制 |
+| `MAX_AUTHORIZATIONS_PER_PLAYER` | 每玩家最大有效授权数默认值（默认 10；0 表示不限制）；管理员后台 `max_authorizations_per_player` 保存后覆盖；按 UUID 统计 `status=active` 授权，只限制新增 |
 | `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | 外链自动哈希开关 / 超时；默认 true / 30 |
 | `GITHUB_REPO` / `GITHUB_TOKEN` | GitHub Releases 来源仓库（默认 `Inaba-Am/ysm-model-platform`） / 可选只读 token（提高 API 限额；绝不提交真实值、不返回前端、不写日志）；结果缓存 10 分钟 |
 | `PUBLIC_BASE_URL` | 公网基础地址（如 `https://ysmmodelplatform.cn`）；也可在管理员后台「系统设置」覆盖；留空则作者端分享链接不可用 |
@@ -293,6 +295,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 | `JWT_ALGORITHM` / `ACCESS_TOKEN_EXPIRE_DAYS` / `BCRYPT_ROUNDS` | HS256 / 7 / 12 | 应用自身 JWT 与本地密码哈希参数 |
 | `UPLOAD_DIR` | `backend/data/uploads` | 旧版阶段一上传目录，仅兼容读取/迁移裸文件名旧记录；新上传写 `<storage_root>/models/` |
 | `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 20971520（20 MiB） / 5242880（5 MiB） | 模型/封面默认上限；管理员保存 `max_model_upload_bytes` / `max_cover_upload_bytes` 后以后台为准；EdgeOne 上传模型建议 ≤ 约 5–6MB |
+| `MAX_AUTHORIZATIONS_PER_PLAYER` | 10 | 每玩家最大有效授权数（0 = 不限制）；后台保存 `max_authorizations_per_player` 后以后台为准 |
 | `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 300 / true | 后台清理循环间隔/开关；EdgeOne Serverless 下不可依赖，详见 4.6 |
 | `SEED_TEST_ACCOUNTS` | false | **仅本地/测试**：启动自动创建/修复 TestAdmin/TestAuthor/TestUser 固定测试账号；生产必须 false |
 | `DEV_TEST_LOGIN_ENABLED` | false | **仅本地/开发**：true 时登录页显示 TestAdmin/TestAuthor/TestUser 快捷按钮并允许测试登录/重置密码；生产必须 false |
@@ -306,7 +309,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 | `R2_PRESIGN_TTL_SECONDS` | 300 | R2 预签名 GET 有效期（30..3600 秒） |
 | `LOG_LEVEL` | INFO | 日志级别 |
 
-**不在 `.env` 中的配置**：Microsoft OAuth（`microsoft_oauth_enabled`、`microsoft_client_id`、`microsoft_tenant_id`、`microsoft_redirect_uri`、`microsoft_client_secret` 密文）保存在数据库 `system_settings`，仅管理员后台“系统设置”可改、保存即生效；`storage_root` 同样存数据库（默认 `./storage` 锚定 `backend/`），不通过环境变量配置，数据库文件位置只由 `DATABASE_URL` 决定。
+**不在 `.env` 中的配置**：Microsoft OAuth（`microsoft_oauth_enabled`、`microsoft_client_id`、`microsoft_tenant_id`、`microsoft_redirect_uri`、`microsoft_client_secret` 密文）保存在数据库 `system_settings`，仅管理员后台“系统设置”可改、保存即生效；`storage_root` 同样存数据库（默认 `./storage` 锚定 `backend/`），不通过环境变量配置，数据库文件位置只由 `DATABASE_URL` 决定。`max_authorizations_per_player` 也可只由管理员后台保存（无数据库行时回退 `MAX_AUTHORIZATIONS_PER_PLAYER` / 默认 10）。
 
 ### 7.2 管理员后台设置要点
 

@@ -1735,7 +1735,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       await api(`/api/models/${model.id}/authorizations`, { method: "POST", body: { minecraft_uuid: raw } });
       granted = true;
     } catch (err) {
-      if (!err.handled) showFormError($("grant-error"), err.message);
+      const detail = err && err.detail && typeof err.detail === "object" ? err.detail : null;
+      if (!err.handled) showFormError($("grant-error"), detail && detail.code === "authorization_limit_reached" ? (detail.message || err.message) : err.message);
     } finally {
       setBusy(btn, false);
     }
@@ -2359,7 +2360,8 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       refreshUnreadCount();
       await loadMarketDetail(id);
     } catch (err) {
-      if (!err.handled) toast(err.message, "error");
+      const detail = err && err.detail && typeof err.detail === "object" ? err.detail : null;
+      if (!err.handled) toast(detail && detail.code === "authorization_limit_reached" ? (detail.message || err.message) : err.message, "error");
       setBusy(btn, false);
     }
   }
@@ -3317,6 +3319,11 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
             <input id="setting-retention-days" type="number" min="0" max="3650" step="1" value="${esc(s.model_version_retention_days ?? 30)}">
           </div>
           <div class="field oauth-field-full">
+            <label for="setting-max-authorizations">每玩家最大有效授权数</label>
+            <input id="setting-max-authorizations" type="number" min="0" max="1000000" step="1" value="${esc(s.max_authorizations_per_player ?? 10)}">
+            <p class="field-hint">默认 10；0 表示不限制。按 Minecraft UUID 统计 status=active 的授权，只限制新增 / 重新激活授权，不自动撤销已有超限授权；保存后立即生效。</p>
+          </div>
+          <div class="field oauth-field-full">
             <label class="oauth-clear"><input type="checkbox" id="setting-duplicate-block" ${s.duplicate_sha256_block_upload ? "checked" : ""}> 阻止相同 SHA-256 的重复内容上传</label>
             <p class="field-hint">默认关闭：检测到相同 SHA-256 时先返回警告与已有模型摘要，作者勾选确认后可继续登记 / 更新（各自独立记录与对象，不合并作者 / 授权）。开启后拒绝任何重复 SHA-256 上传，即使带确认也会被拒绝。SHA-256 仅作重复提示，不用于判断版权归属，也不会自动下架或共享授权。</p>
           </div>
@@ -3533,6 +3540,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     const coverMb = Number($("setting-max-cover-mb").value);
     const count = Number($("setting-retention-count").value);
     const days = Number($("setting-retention-days").value);
+    const maxAuthorizations = Number($("setting-max-authorizations").value);
     if (!Number.isFinite(modelMb) || modelMb <= 0) {
       showFormError(errorEl, "模型文件最大大小必须是大于 0 的数字（MB）");
       return;
@@ -3549,12 +3557,17 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       showFormError(errorEl, "保留旧版本天数必须是非负整数");
       return;
     }
+    if (!Number.isInteger(maxAuthorizations) || maxAuthorizations < 0) {
+      showFormError(errorEl, "每玩家最大有效授权数必须是非负整数（0 表示不限制）");
+      return;
+    }
     const payload = {
       max_model_upload_bytes: Math.max(1, Math.round(modelMb * 1024 * 1024)),
       max_cover_upload_bytes: Math.max(1, Math.round(coverMb * 1024 * 1024)),
       model_version_retention_mode: $("setting-retention-mode").value,
       model_version_retention_count: count,
       model_version_retention_days: days,
+      max_authorizations_per_player: maxAuthorizations,
       duplicate_sha256_block_upload: Boolean($("setting-duplicate-block") && $("setting-duplicate-block").checked),
     };
     setBusy(btn, true, "保存中…");
@@ -4070,9 +4083,9 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     $("public-screen").classList.remove("hidden");
     $("public-view-root").innerHTML = `<div class="view view-enter public-view claim-view">${html}</div>`;
   }
-  function renderClaimError(message, token = "") {
+  function renderClaimError(message, token = "", hint = "") {
     document.title = "领取失败 · YSM · 模型授权平台";
-    renderClaimPage(`<div class="empty-state"><div class="empty-icon">${icon("alert", 27)}</div><h3>${esc(message)}</h3><p>该分享链接可能已失效、被禁用或已被重置。如需重新获取模型授权，请联系分享者。</p><div class="modal-actions"><a class="btn btn-primary" href="/admin/">返回平台首页</a>${token ? `<a class="btn btn-ghost" href="${claimOAuthLoginUrl(token)}">重新登录并领取</a>` : ""}</div></div>`);
+    renderClaimPage(`<div class="empty-state"><div class="empty-icon">${icon("alert", 27)}</div><h3>${esc(message)}</h3><p>${esc(hint || "该分享链接可能已失效、被禁用或已被重置。如需重新获取模型授权，请联系分享者。")}</p><div class="modal-actions"><a class="btn btn-primary" href="/admin/">返回平台首页</a>${token ? `<a class="btn btn-ghost" href="${claimOAuthLoginUrl(token)}">重新登录并领取</a>` : ""}</div></div>`);
   }
   function claimPreviewHtml(preview, note = "") {
     const title = preview && preview.name ? `领取模型「${esc(preview.name)}」` : "领取模型授权";
@@ -4128,6 +4141,12 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         renderClaimError("请求过于频繁，请稍后重试");
       } else if (detail && detail.code === "minecraft_not_verified") {
         renderClaimError("当前账号尚未完成正版 Minecraft UUID 验证，无法领取");
+      } else if (detail && detail.code === "authorization_limit_reached") {
+        renderClaimError(
+          detail.message || "已达到最大有效授权数，请先取消部分模型授权后再领取",
+          token,
+          "请先取消部分模型授权后再领取；已拥有的授权不受影响。",
+        );
       } else {
         renderClaimError("领取失败，请稍后重试");
       }

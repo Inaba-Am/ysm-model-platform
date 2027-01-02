@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
-from ..deps import CurrentUser, DbSession, OptionalUser
+from ..deps import AppSettings, CurrentUser, DbSession, OptionalUser
 from ..models import Authorization, Model, User, utcnow
 from ..schemas import (
     AuthorizationOut,
@@ -19,6 +19,12 @@ from ..schemas import (
     MarketPageOut,
 )
 from ..services.lifecycle import authorization_is_effective, model_is_market_visible
+from ..services.authorization_limits import (
+    authorization_limit_detail,
+    authorization_limit_guard,
+    count_active_authorizations,
+    get_max_authorizations_per_player,
+)
 from ..services.notifications import notify_authorization
 from ..services.profiles import user_display_name
 
@@ -191,7 +197,7 @@ def market_model_detail(
 
 @router.post("/models/{model_id}/claim", response_model=ClaimResultOut)
 def claim_public_model(
-    model_id: int, db: DbSession, user: CurrentUser
+    model_id: int, db: DbSession, settings: AppSettings, user: CurrentUser
 ) -> ClaimResultOut:
     if not user.minecraft_verified or not user.minecraft_uuid:
         raise HTTPException(
@@ -202,61 +208,69 @@ def claim_public_model(
     if model is None or not model_is_market_visible(model):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="公开模型不存在或已下架")
     now = utcnow()
-    existing = db.scalar(
-        select(Authorization).where(
-            Authorization.model_id == model.id,
-            Authorization.player_uuid == user.minecraft_uuid,
-        )
-    )
-    if existing is not None and authorization_is_effective(existing, now):
-        return ClaimResultOut(authorization=AuthorizationOut.model_validate(existing), already_authorized=True)
-    if existing is not None:
-        existing.status = "active"
-        existing.revoke_after = None
-        existing.revoked_at = None
-        existing.purge_after = None
-        existing.purged_at = None
-        existing.revoked_by_id = None
-        existing.user_id = user.id
-        existing.source = "self_claim"
-        existing.created_at = now
-        authorization = existing
-        already_authorized = False
-    else:
-        authorization = Authorization(
-            model_id=model.id,
-            player_uuid=user.minecraft_uuid,
-            user_id=user.id,
-            source="self_claim",
-            status="active",
-            created_at=now,
-        )
-        db.add(authorization)
-        already_authorized = False
-    try:
-        db.flush()
-        notify_authorization(
-            db,
-            authorization_id=authorization.id,
-            user_id=user.id,
-            player_uuid=user.minecraft_uuid,
-            type="authorization_granted",
-            title=f"你已领取模型「{model.name}」的授权",
-            message=f"模型「{model.name}」已自助授权给你的已验证 Minecraft UUID，可在「我的授权」中查看。",
-            model_id=model.id,
-        )
-        db.commit()
-    except IntegrityError:
-        db.rollback()
-        raced = db.scalar(
+    with authorization_limit_guard(db, user.minecraft_uuid):
+        existing = db.scalar(
             select(Authorization).where(
                 Authorization.model_id == model.id,
                 Authorization.player_uuid == user.minecraft_uuid,
             )
         )
-        if raced is None:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="领取授权冲突，请重试") from None
-        return ClaimResultOut(authorization=AuthorizationOut.model_validate(raced), already_authorized=True)
+        if existing is not None and authorization_is_effective(existing, now):
+            return ClaimResultOut(authorization=AuthorizationOut.model_validate(existing), already_authorized=True)
+        max_allowed = get_max_authorizations_per_player(db, settings)
+        if max_allowed > 0 and count_active_authorizations(db, user.minecraft_uuid) >= max_allowed:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=authorization_limit_detail(max_allowed),
+            )
+        if existing is not None:
+            existing.status = "active"
+            existing.revoke_after = None
+            existing.revoked_at = None
+            existing.purge_after = None
+            existing.purged_at = None
+            existing.revoked_by_id = None
+            existing.user_id = user.id
+            existing.source = "self_claim"
+            existing.created_at = now
+            authorization = existing
+            already_authorized = False
+        else:
+            authorization = Authorization(
+                model_id=model.id,
+                player_uuid=user.minecraft_uuid,
+                user_id=user.id,
+                source="self_claim",
+                status="active",
+                created_at=now,
+            )
+            db.add(authorization)
+            already_authorized = False
+        try:
+            db.flush()
+            notify_authorization(
+                db,
+                authorization_id=authorization.id,
+                user_id=user.id,
+                player_uuid=user.minecraft_uuid,
+                type="authorization_granted",
+                title=f"你已领取模型「{model.name}」的授权",
+                message=f"模型「{model.name}」已自助授权给你的已验证 Minecraft UUID，可在「我的授权」中查看。",
+                model_id=model.id,
+            )
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raced = db.scalar(
+                select(Authorization).where(
+                    Authorization.model_id == model.id,
+                    Authorization.player_uuid == user.minecraft_uuid,
+                )
+            )
+            if raced is None:
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="领取授权冲突，请重试") from None
+            return ClaimResultOut(authorization=AuthorizationOut.model_validate(raced), already_authorized=True)
     db.refresh(authorization)
     logger.info(
         "public model claimed model_id=%s user_id=%s uuid=%s already=%s",

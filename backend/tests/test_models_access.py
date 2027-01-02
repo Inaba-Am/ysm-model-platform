@@ -361,7 +361,8 @@ def test_grant_list_mine_revoke_and_cascade(app, client, add_user):
     assert auth_a1["created_at"]
 
     duplicate = client.post(f"/api/models/{model_a['id']}/authorizations", headers=bearer(author), json={"minecraft_uuid": PLAYER1_UUID.lower()})
-    assert duplicate.status_code == 409
+    assert duplicate.status_code == 200
+    assert duplicate.json()["id"] == auth_a1["id"]
 
     g2 = client.post(f"/api/models/{model_b['id']}/authorizations", headers=bearer(author), json={"minecraft_uuid": PLAYER1_UUID})
     assert g2.status_code == 201, g2.text

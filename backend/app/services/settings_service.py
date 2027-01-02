@@ -39,6 +39,10 @@ DEFAULT_DUPLICATE_SHA256_BLOCK_UPLOAD = False
 # 公网基础地址（管理员后台可写；用于拼装 /claim/<token> 分享链接）
 PUBLIC_BASE_URL = "public_base_url"
 
+# 每玩家最大有效授权数：默认 10；0 表示不限制；只限制新增，不自动撤销已有超限授权
+MAX_AUTHORIZATIONS_PER_PLAYER = "max_authorizations_per_player"
+DEFAULT_MAX_AUTHORIZATIONS_PER_PLAYER = 10
+
 DEFAULT_SETTINGS: dict[str, str] = {
     AUTO_APPROVE_AUTHORS: "true" if DEFAULT_AUTO_APPROVE_AUTHORS else "false",
     MICROSOFT_OAUTH_ENABLED: "false",

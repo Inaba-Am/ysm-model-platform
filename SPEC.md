@@ -624,3 +624,25 @@
   - 更新直传携带 `model_id`、原更新元数据、取消公开动作与确认信息；创建直传携带模型元数据。
 - **R2 CORS（必要）**：桶 CORS 需允许站点 Origin 的 `GET`、`HEAD`、`PUT`，允许 `Content-Type` 请求头（或按需 `*` / `Range`），Expose headers 至少 `ETag`（前端确认 PUT 完成）并建议 `Content-Length`、`Content-Range`。否则浏览器预签名直传 / 后台封面 / 下载 fetch 会被 CORS 拦截；后端 `/api/health` 仍正常。R2 桶保持私有，预签名 PUT 只针对随机单对象 key、短时有效。
 - **测试**：新增 `backend/tests/test_direct_r2_upload.py` 3 项：① 未启用 R2 / 未登录 / 玩家 / 非作者、非法文件名 / SHA / 超大声明、key 非法；② Fake S3 模拟预签名 PUT、未上传 404、成功登记、非作者 403、同 SHA 重复 409 保留对象并确认重试、坏 SHA / 非 YSM / 实际超限删除对象、更新新增版本与 local_path、cancel 删除与已使用 key 拒绝；③ 前端直传契约（WebCrypto、upload-url / PUT / complete / cancel、降级旧入口与进度文案）。后端全量 **182 passed, 65 warnings**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像与静态 bundle 已同步（52 文件），`sync_edgeone_backend.py --check` 通过。已更新 README / PROGRESS / `.env.example`。
+
+## 26. 每玩家有效授权上限（默认 10，可配置）+ 作者手动 UUID 授权满载提示（增量）
+
+- **配置与优先级**：新增 `Settings.max_authorizations_per_player`（环境变量 `MAX_AUTHORIZATIONS_PER_PLAYER`，默认 **10**，校验 0..1,000,000）；数据库 `system_settings` 键 `max_authorizations_per_player` 由管理员后台保存后覆盖环境变量 / 默认值；无数据库行时回退 Settings 默认。**0 表示不限制**；负数在后台设置接口由 Pydantic `ge=0` 拒绝 422。未新增数据库列 / 表，`ensure_default_settings` 不写入该键（保证环境变量默认值可生效）。`.env.example` 增加占位 `MAX_AUTHORIZATIONS_PER_PLAYER=10`。
+- **管理员后台**：`GET /api/admin/settings` 输出生效值 `max_authorizations_per_player`；`PUT/PATCH /api/admin/settings` 接受可选整数并写入 `system_settings`，保存后立即生效（下一次授权检查即读取新值）。前端「系统设置 → 上传限制与版本保留」新增“每玩家最大有效授权数”数字输入（默认 10，提示 0 表示不限制；负数 / 非整数前端校验并阻止保存）。
+- **计数口径**：按规范化 `player_uuid` 统计 `authorizations.status = "active"` 的记录总数；`pending_revoke` / `revoked` / `pending_delete` / `purged` 等不计入。手动 UUID 授权、公开市场自助领取、分享链接领取全部计入同一 UUID 总数。上限只限制**新增或重新激活**授权，不自动撤销 / 删除已有超限授权；管理员取消 / 作者撤销后名额释放。
+- **幂等与重复授权**：同一 UUID 对同一模型已有有效授权（`authorization_is_effective`，含未到期 `pending_revoke`）时，公开市场自助领取、分享链接领取与手动 UUID 授权均幂等成功，不新增行、不增加计数、不触发上限、不重复发送成功通知。手动 UUID 授权幂等重试返回 200 与既有 `AuthorizationOut`（新授予 / 重新激活仍为 201）；旧测试中“重复手动授权 409”已按新语义更新为 200。
+- **所有新增入口统一校验**（在创建 / 重新激活前、同一受保护事务内）：
+  - `POST /api/market/models/{id}/claim`（公开市场自助领取，需已验证正版 UUID）
+  - `POST /api/claim/{token}`（分享链接领取）
+  - `POST /api/models/{id}/authorizations`（作者或管理员手动填写 UUID 授权；管理员同样受上限约束）
+  - 其他会新增授权的入口复用相同 guard / 计数逻辑；转移作者、更新模型文件、修改模型元数据不触发上限。
+- **拒绝响应**：达到上限（`max > 0` 且当前 active 数 `>= max`）返回 **409** `detail = {"code": "authorization_limit_reached", "message": ...}`。
+  - 自助 / 分享领取：`每个玩家最多拥有 N 个有效授权，请先取消部分模型授权后再领取`。
+  - 作者 / 管理员手动 UUID 授权：`该 UUID 已达到最大有效授权数（N），无法继续分配`（明确是目标 UUID 满载，不是操作失败）。
+  - 失败时不创建 / 不修改授权、不增加 `model_share_links.claim_count`、不写成功通知；前端手动授权区域 `#grant-error` 原样显示该文案，公开领取 toast 显示后端文案，分享领取页 `renderClaimError(detail.message)` 显示明确提示而非通用“领取失败”。
+- **并发保护**：`services/authorization_limits.py` 的 `authorization_limit_guard(db, player_uuid)`：
+  - SQLite / 单进程：进程内可重入锁覆盖“计数 + 插入 / 重新激活 + commit”窗口，进入前 `rollback` / `expire_all` 确保读取最新已提交数据。
+  - PostgreSQL / Neon：按 UUID SHA-256 派生的 64 位 key 执行 `SELECT pg_advisory_xact_lock(:key)`，多实例共享事务级锁，commit / rollback 释放；拿锁前回滚旧的只读事务并 `expire_all`，拿锁后重新查询 existing 与 active 计数。
+  - 唯一约束冲突时 rollback 并重读；若同模型授权已有效则幂等返回，否则 409 冲突。并发测试（limit=1，两线程同时手动授权不同模型）结果恰好一个 201、一个 409，active 计数为 1。
+- **前端**：`app.js` 后台设置输入 `#setting-max-authorizations` 随上传限制表单保存 `max_authorizations_per_player`；`onGrantSubmit`、`handleClaimModel`、`showClaimPage` 均显式识别 `detail.code === "authorization_limit_reached"` 并展示后端明确文案。未新增玩家配额面板；授权管理列表保持原展示。
+- **测试**：新增 `backend/tests/test_authorization_limit.py` 5 项：① 默认上限 10：手动授权第 10 个成功、第 11 个 409 且提示明确、同模型重复幂等 200、管理员手动同样受上限、立即撤销后名额释放可再授权；② 公开市场领取与分享链接领取计入同一上限、分享失败不增加 claim_count、0 不限、调低到 5 不自动撤销已有 11 个且新增被拒、调高到 12 恢复、负数 422；③ 直接构造 12 条历史 active 超限数据不被自动删除、新增被拒、调高后成功、管理员取消授权不受限；④ 并发两线程 limit=1 不超限；⑤ 前端设置与三类上限错误文案契约。既有 `test_auth_admin.py` 设置精确断言补 `max_authorizations_per_player`；`test_manual_uuid_author_avatar.py` / `test_models_access.py` 重复手动授权断言更新为幂等 200。后端全量 **187 passed**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像（53 文件）与静态 bundle 已同步，`--check` 通过。已更新 README / PROGRESS / `.env.example`。

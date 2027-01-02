@@ -102,7 +102,7 @@ def list_market_models(
     model_creator: Annotated[str | None, Query(max_length=100)] = None,
     model_source: Annotated[str | None, Query(max_length=100)] = None,
     page: Annotated[int, Query(ge=1)] = 1,
-    page_size: Annotated[int, Query(ge=1, le=50)] = 12,
+    page_size: Annotated[int, Query(ge=1, le=50)] = 16,
     sort: Annotated[Literal["updated", "newest", "name"], Query()] = "updated",
 ) -> MarketPageOut:
     # is_authorized 依赖可选 Bearer JWT，不能让浏览器 / 代理把不同用户的响应缓存复用

@@ -1084,6 +1084,21 @@ table.data-table { width: 100%; border-collapse: collapse; }
 
 /* ---------------------------- 账号管理：独立客户端令牌 ---------------------------- */
 .client-token-panel { grid-column: 1 / -1; min-width: 0; }
+.my-authorizations-panel { grid-column: 1 / -1; min-width: 0; }
+.my-authz-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 4px 0 14px; min-width: 0; }
+.my-authz-summary .field-hint { flex: 1 1 280px; margin: 0; }
+.my-authorization-list { display: flex; flex-direction: column; gap: 10px; }
+.my-authorization-row {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 14px 16px; border-radius: 14px; min-width: 0;
+  background: linear-gradient(180deg, rgba(19, 32, 55, 0.72), rgba(11, 20, 37, 0.82));
+  border: 1px solid rgba(148, 163, 184, 0.13);
+}
+.my-authorization-info { flex: 1 1 260px; min-width: 0; }
+.my-authorization-info h3 { margin: 0 0 6px; font-size: 15px; font-weight: 650; color: #eff4fc; overflow-wrap: anywhere; }
+.my-authorization-info .badge-row { overflow-wrap: anywhere; }
+.my-authorization-row > .btn { flex: none; }
+@media (max-width: 640px) { .my-authorization-row > .btn { width: 100%; } }
 .client-token-generate { display: flex; align-items: flex-end; gap: 12px; flex-wrap: wrap; margin: 14px 0 16px; }
 .client-token-generate .field { flex: 1 1 280px; margin: 0; min-width: 0; }
 .client-token-once {

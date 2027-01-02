@@ -28,6 +28,7 @@ from .routers import (
     mod_downloads,
     microsoft_oauth,
     models,
+    my_authorizations,
     notifications,
     profile,
     public_authors,
@@ -194,6 +195,7 @@ def configure_app(application: FastAPI, settings: Settings | None = None) -> Fas
     application.include_router(avatars.router)
     application.include_router(microsoft_oauth.router)
     application.include_router(profile.router)
+    application.include_router(my_authorizations.router)
     application.include_router(public_authors.router)
     application.include_router(models.router)
     application.include_router(share_links.router)

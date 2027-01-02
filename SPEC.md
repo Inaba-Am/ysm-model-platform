@@ -135,7 +135,7 @@
 ### 5.5 公开模型市场（新增）
 
 - 仅 `is_public=true` 且 `status=active` 的模型进入市场；`pending_delete / taken_down / private / deleted / purged` 均不可见。
-- `GET /api/market/models?q=&page=1&page_size=12&sort=updated|newest|name`（匿名可访问）：返回 `{items,total,page,page_size,pages}`；`q` 模糊搜索名称 / 简介 / 版本 / 作者显示名（大小写不敏感，转义 `% _`），`page_size` 1..50；卡片字段 `id,name,description,version,author_name,cover_url,file_size,source_type,is_public,created_at,updated_at`。
+- `GET /api/market/models?q=&page=1&page_size=16&sort=updated|newest|name`（匿名可访问）：返回 `{items,total,page,page_size,pages}`；`q` 模糊搜索名称 / 简介 / 版本 / 作者显示名（大小写不敏感，转义 `% _`），`page_size` 默认 **16**、范围 1..50（可显式覆盖）；卡片字段 `id,name,description,version,author_name,cover_url,file_size,source_type,is_public,created_at,updated_at`。
 - `GET /api/market/models/{id}`（匿名）：公开且 active 的详情；私有 / 已下架 / 不存在 404（不泄露）。**列表 / 详情永不返回 `download_url / local_path / sha256_hash / authorizations / authorized_users / user_id` 等敏感字段；外链 URL 只在领取 / 有效授权后由 `/api/models/mine` 等授权接口返回（安全自查已移除市场 `sha256_hash`）。**
 - `POST /api/market/models/{id}/claim`（Bearer）：要求当前账号 **`minecraft_verified=true` 且有已验证的 `minecraft_uuid`**（未验证 403，未登录 401）；对公开 active 模型直接创建 / 复用当前 UUID 的授权（无需作者审批），返回 `{authorization, already_authorized}`；已 active 授权幂等返回 `already_authorized=true`；`pending_revoke` / `revoked` 旧行重新激活；私有 / 不存在 404；写 `authorization_granted` 通知。
 - 取消公开选择见 5.3；保留的已有授权在模型变私有后仍然有效（`/mine` 与下载可用），只是不在市场展示。
@@ -646,3 +646,23 @@
   - 唯一约束冲突时 rollback 并重读；若同模型授权已有效则幂等返回，否则 409 冲突。并发测试（limit=1，两线程同时手动授权不同模型）结果恰好一个 201、一个 409，active 计数为 1。
 - **前端**：`app.js` 后台设置输入 `#setting-max-authorizations` 随上传限制表单保存 `max_authorizations_per_player`；`onGrantSubmit`、`handleClaimModel`、`showClaimPage` 均显式识别 `detail.code === "authorization_limit_reached"` 并展示后端明确文案。未新增玩家配额面板；授权管理列表保持原展示。
 - **测试**：新增 `backend/tests/test_authorization_limit.py` 5 项：① 默认上限 10：手动授权第 10 个成功、第 11 个 409 且提示明确、同模型重复幂等 200、管理员手动同样受上限、立即撤销后名额释放可再授权；② 公开市场领取与分享链接领取计入同一上限、分享失败不增加 claim_count、0 不限、调低到 5 不自动撤销已有 11 个且新增被拒、调高到 12 恢复、负数 422；③ 直接构造 12 条历史 active 超限数据不被自动删除、新增被拒、调高后成功、管理员取消授权不受限；④ 并发两线程 limit=1 不超限；⑤ 前端设置与三类上限错误文案契约。既有 `test_auth_admin.py` 设置精确断言补 `max_authorizations_per_player`；`test_manual_uuid_author_avatar.py` / `test_models_access.py` 重复手动授权断言更新为幂等 200。后端全量 **187 passed**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像（53 文件）与静态 bundle 已同步，`--check` 通过。已更新 README / PROGRESS / `.env.example`。
+
+## 27. 账号管理「我的授权」自服务取消 + 公开市场默认每页 16（增量）
+
+- **公开市场分页默认值**：`GET /api/market/models` 的 `page_size` 默认值由 12 调整为 **16**（Query `ge=1, le=50` 不变，显式 `page_size` 仍可覆盖；`total` / `pages` / `page` 按实际 page_size 计算）；前端 `loadMarket()` 请求参数改为 `page_size=16`；卡片布局、响应式、搜索 / 排序 / `creator` / `source` 筛选与分页组合逻辑不变。
+- **我的授权列表**：新增 `GET /api/auth/my-authorizations`（Bearer JWT，`CurrentUser`）：
+  - 仅按当前账号已验证的 `minecraft_uuid`（规范化）查询 `authorizations.status = "active"` 的记录，按授权创建时间倒序 / id 倒序；`pending_revoke` / `revoked` / 其他用户授权不返回。
+  - 未登录 401；已登录但未验证 UUID（或 UUID 非法）返回 200 `{items:[], active_count:0, limit:<生效上限>, verified:false, message:"请先完成正版 Minecraft UUID 验证后查看有效授权"}`，不查询 / 不泄露他人数据。
+  - 响应 `MyAuthorizationsOut{items, active_count, limit, verified, message?}`；`limit` 来自 `max_authorizations_per_player`（默认 10，0 表示不限制）；`active_count` 仅统计 `status=active`。
+  - 条目 `MyAuthorizationItemOut{model_id, model_name, author_display_name, source, created_at, is_public, model_status}`；`source` 为 `self_claim` / `share_link` / `manual_uuid`；**不返回**下载地址、外链 URL、`local_path`、SHA-256、文件大小、其他用户 UUID 或任何账号敏感字段。
+- **自行取消授权**：新增 `DELETE /api/auth/my-authorizations/{model_id}`（Bearer JWT，`CurrentUser`）：
+  - 仅能操作当前账号已验证 UUID 自己的授权；通过 `model_id + 当前 player_uuid` 查询，不能传他人 UUID / 授权 ID；未验证返回 403 `{code:"minecraft_not_verified", message:"请先完成正版 Minecraft UUID 验证后再取消授权"}`；找不到当前 UUID 对该模型的授权返回 404 `{code:"my_authorization_not_found", message:"未找到该模型的有效授权"}`（他人模型同样是 404，不泄露存在性）。
+  - 有效授权（`active` 或未到期 `pending_revoke`）复用 `lifecycle.request_authorization_revoke(..., mode="immediate", actor_id=current_user.id, reason="self_cancel")`：立即置 `revoked`、写 `revoked_at` / `purge_after`、写 `authorization_revoked` 站内通知（可选通知，复用既有系统），释放名额；不删除模型、作者或其他玩家授权。
+  - 重复取消 / 已撤销 / 已过期 pending_revoke：返回 200 `{model_id, cancelled:false, already_cancelled:true, active_count, limit, message:"该授权已取消，无需重复操作"}`，不报 500、不改变计数；首次成功返回 `{cancelled:true, already_cancelled:false, active_count, limit, message:"已取消模型「名称」的授权"}`。
+  - 取消操作与新增授权共用 `authorization_limit_guard(db, uuid)`（SQLite 进程锁 / PostgreSQL 按 UUID 的 `pg_advisory_xact_lock`），避免并发取消 / 领取计数竞态。
+- **前端**：
+  - 账号管理（`loadProfile()`）新增全宽区块 `#my-authorizations-section`：标题“我的授权”、文本计数 `已授权 N / 上限 M`（上限 0 显示“已授权 N / 不限制”）、说明“取消授权后立即释放名额；客户端下次同步会清理平台管理目录中对应模型，不会删除玩家自己放置的模型文件”；未验证显示提示；空状态“暂无有效授权”；列表展示模型名称、平台作者、来源标签（自助领取 / 分享链接领取 / 作者授权）、公开 / 不公开、授权时间与“取消授权”按钮。
+  - 玩家中心「我的授权」页面（`loadMyModels()`）同时请求 `/api/auth/my-authorizations` 与 `/api/models/mine/cards`，只展示 `status=active` 授权卡片；卡片显示来源 / 授权时间 / 计数上限，并提供同样的“取消授权”按钮；两处共用 `authorizationSourceLabel` / `authorizationQuotaText` / `handleCancelMyAuthorization` 与同一 DELETE 接口。
+  - 取消前统一 `confirmDestructive` 强二次确认：勾选已阅读影响 + 立即操作确认，说明释放名额、客户端下次同步清理平台管理目录、不会删除玩家自己放置的模型、不影响其他玩家；关闭 / 取消 / 未勾选不调用 API；成功刷新当前页面列表与计数并 toast，失败显示明确错误（不显示通用 500）。
+  - 上限逻辑仍沿用上一节 `max_authorizations_per_player`；取消释放名额后可重新领取 / 授权（受当时上限约束）。
+- **测试**：新增 `backend/tests/test_my_authorizations.py` 4 项：① 三种来源（manual_uuid / self_claim / share_link）列表、字段脱敏、其他玩家 404 越权拒绝、取消自己授权后 revoked + 计数减少 + 列表移除、重复取消幂等 200、取消后重新领取、管理员后台取消逻辑不回归；② 未验证 UUID 空列表 / 提示 / 取消 403、未登录 401、上限 0 时 `limit=0`；③ 17 个公开模型默认每页 16 / 第二页 1 个 / `page_size=5` 覆盖 / 超上限 422 / 搜索筛选与分页组合；④ 前端账号管理区块、两处取消按钮、共用 DELETE 路径、强二次确认与文案、`page_size:"16"` 契约。后端全量 **191 passed**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像（54 文件）与静态 bundle 已同步，`--check` 通过。已更新 README / PROGRESS。

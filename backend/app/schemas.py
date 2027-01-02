@@ -488,6 +488,35 @@ class AuthorizedModelCardOut(AuthorizedModelOut):
     author_verified_badge: str | None = None
 
 
+class MyAuthorizationItemOut(BaseModel):
+    """账号管理「我的授权」条目：不包含下载地址 / 存储路径 / SHA / 文件大小 / 其他用户 UUID。"""
+
+    model_id: int
+    model_name: str
+    author_display_name: str | None = None
+    source: str = "manual_uuid"
+    created_at: UtcDateTime
+    is_public: bool = False
+    model_status: str = "active"
+
+
+class MyAuthorizationsOut(BaseModel):
+    items: list[MyAuthorizationItemOut]
+    active_count: int
+    limit: int
+    verified: bool = True
+    message: str | None = None
+
+
+class MyAuthorizationCancelOut(BaseModel):
+    model_id: int
+    cancelled: bool
+    already_cancelled: bool = False
+    active_count: int
+    limit: int
+    message: str
+
+
 class AuthorizationCreate(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 

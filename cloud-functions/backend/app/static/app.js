@@ -30,6 +30,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     profile: null,
     clientTokens: [],
     newClientToken: null,
+    myAuthorizations: null,
     market: null,
     marketFilters: null,
     marketDetail: null,
@@ -537,6 +538,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     state.apiKeys = [];
     state.clientTokens = [];
     state.newClientToken = null;
+    state.myAuthorizations = null;
     state.devTestAccountAdmin = [];
     state.devTestAccountsAvailable = false;
     state.devSimSubmitting = false;
@@ -2202,7 +2204,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     renderViewLoading("正在加载公开模型市场…");
     const m = state.market || (state.market = emptyMarketState());
     const seq = (state.marketRequestSeq = (state.marketRequestSeq || 0) + 1);
-    const params = new URLSearchParams({ page: String(m.page || 1), page_size: "12", sort: m.sort || "updated" });
+    const params = new URLSearchParams({ page: String(m.page || 1), page_size: "16", sort: m.sort || "updated" });
     if (m.q) params.set("q", m.q);
     if (m.creator) params.set("creator", m.creator);
     if (m.source) params.set("source", m.source);
@@ -3618,38 +3620,56 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   async function loadMyModels() {
     renderViewLoading("正在加载你的授权模型…");
     try {
-      const models = await api("/api/models/mine/cards");
+      const authInfo = await api("/api/auth/my-authorizations");
+      let models = [];
+      if (authInfo && authInfo.verified !== false) {
+        const cards = await api("/api/models/mine/cards");
+        const activeIds = new Set((authInfo.items || []).map((item) => item.model_id));
+        models = (Array.isArray(cards) ? cards : []).filter((model) => activeIds.has(model.id));
+      }
       if (state.view !== "my") return;
-      renderMyModels(models);
+      state.myAuthorizations = authInfo;
+      renderMyModels(models, authInfo);
     } catch (err) {
       if (!err.handled && state.view === "my") renderViewError(err);
     }
   }
-  function myCardHtml(model) {
+  function myCardHtml(model, authItem = null) {
     const isUrl = model.source_type === "url";
     const downloadBtn = isUrl
       ? `<button type="button" class="btn btn-sm btn-primary" data-action="open-model-url" data-url="${esc(model.download_url)}">打开下载外链</button>`
       : `<button type="button" class="btn btn-sm btn-primary" data-action="download-model" data-id="${esc(model.id)}" data-name="${esc(model.name)}">下载当前版本</button>`;
+    const authBadges = authItem
+      ? `<span class="badge is-success">${esc(authorizationSourceLabel(authItem.source))}</span><span class="badge">授权于 ${esc(fmtDate(authItem.created_at))}</span>`
+      : "";
     return `<article class="my-card">
       <div class="model-icon ${isUrl ? "url" : "upload"}">${icon(isUrl ? "link" : "upload", 20)}</div>
       <div class="my-card-info">
         <h3>${esc(model.name)}</h3>
         <p class="my-card-author">平台作者：<a class="author-link" href="/authors/${encodeURIComponent(model.author_id)}" title="查看平台作者公开资料">${esc(model.author_display_name || "#" + model.author_id)}</a> ${verifiedBadge(model.author_verified_badge)}</p>
-        <div class="badge-row"><span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span><span class="badge">${esc(fmtBytes(model.file_size))}</span><span class="badge">#${esc(model.id)}</span></div>
+        <div class="badge-row"><span class="badge ${isUrl ? "is-url" : "is-upload"}">${sourceLabel(model.source_type)}</span><span class="badge">${esc(fmtBytes(model.file_size))}</span><span class="badge">#${esc(model.id)}</span>${authBadges}</div>
         <div class="hash-line"><code title="${esc(model.sha256_hash)}">${esc(shortSha(model.sha256_hash))}</code><button type="button" class="icon-btn" data-copy="${esc(model.sha256_hash)}" title="复制完整 SHA-256" aria-label="复制完整 SHA-256">${icon("copy", 14)}</button></div>
       </div>
-      <div class="my-card-actions">${downloadBtn}</div>
+      <div class="my-card-actions">${downloadBtn}<button type="button" class="btn btn-sm btn-ghost-danger" data-action="cancel-my-authorization" data-id="${esc(model.id)}" data-name="${esc(model.name)}">取消授权</button></div>
     </article>`;
   }
-  function renderMyModels(models) {
+  function renderMyModels(models, authInfo = null) {
     const hello = `你好，${esc(state.user ? displayName(state.user) : "")}`;
-    const content = models.length
-      ? `<div class="section-head"><h2>已授权模型 <span class="count-badge">${models.length}</span></h2><span class="section-note">列表由后端按你的正版 UUID 返回</span></div><div class="my-grid">${models.map(myCardHtml).join("")}</div>`
-      : `<div class="empty-state"><div class="empty-icon">${icon("inbox", 27)}</div><h3>暂无授权模型</h3><p>当作者或管理员为你的 Minecraft UUID 授予模型后，它们会出现在这里。你无需进行任何操作。</p></div>`;
+    const authByModel = new Map(((authInfo && authInfo.items) || []).map((item) => [item.model_id, item]));
+    const quota = authInfo ? authorizationQuotaText(authInfo) : `${models.length} 个授权模型`;
+    const verified = !authInfo || authInfo.verified !== false;
+    let content;
+    if (!verified) {
+      content = `<div class="inline-notice is-warning">${esc((authInfo && authInfo.message) || "请先完成正版 Minecraft UUID 验证后查看有效授权")}</div>`;
+    } else if (models.length) {
+      content = `<div class="section-head"><h2>已授权模型 <span class="count-badge">${models.length}</span></h2><span class="section-note">列表由后端按你的正版 UUID 返回 · ${esc(quota)}</span></div><div class="my-grid">${models.map((model) => myCardHtml(model, authByModel.get(model.id) || null)).join("")}</div>`;
+    } else {
+      content = `<div class="empty-state"><div class="empty-icon">${icon("inbox", 27)}</div><h3>暂无有效授权</h3><p>通过公开市场自助领取、分享链接或作者授权后，会出现在这里；可在「账号管理 → 我的授权」查看并取消。</p></div>`;
+    }
     $("view-root").innerHTML = `<div class="view view-enter">
       <div class="player-hero">
         <div><h2>${hello}</h2><p>这里展示你已获授权的模型。可下载当前生效版本；客户端自动同步、临时文件校验替换与游戏内提示将在阶段二提供（见 SPEC 阶段二备注）。</p></div>
-        <span class="badge is-violet">${icon("shield", 13)}${models.length} 个授权模型</span>
+        <span class="badge is-violet">${icon("shield", 13)}${esc(quota)}</span>
       </div>
       ${content}
     </div>`;
@@ -3723,6 +3743,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     else if (action === "save-public-base-url") await handleSavePublicBaseUrl(btn);
     else if (action === "migrate-legacy-storage") await handleMigrateLegacyStorage(btn);
     else if (action === "save-dev-test-account") await handleSaveDevTestAccount(btn.dataset.key || "", btn);
+    else if (action === "cancel-my-authorization") await handleCancelMyAuthorization(id, btn);
     else if (action === "generate-client-token") await handleGenerateClientToken(btn);
     else if (action === "revoke-client-token") await handleRevokeClientToken(id, btn);
     else if (action === "regenerate-client-token") await handleRegenerateClientToken(id, btn);
@@ -3783,12 +3804,85 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     </section>`;
   }
 
+  function authorizationSourceLabel(source) {
+    return { self_claim: "自助领取", share_link: "分享链接领取", manual_uuid: "作者授权" }[source] || "作者授权";
+  }
+  function authorizationQuotaText(info) {
+    const count = Number(info && info.active_count) || 0;
+    const limit = Number(info && info.limit) || 0;
+    return limit > 0 ? `已授权 ${count} / 上限 ${limit}` : `已授权 ${count} / 不限制`;
+  }
+  function myAuthorizationRowHtml(item) {
+    const source = authorizationSourceLabel(item.source);
+    const visibility = item.is_public ? '<span class="badge is-violet">公开</span>' : '<span class="badge">不公开</span>';
+    return `<article class="my-authorization-row" data-my-authorization-model="${esc(item.model_id)}">
+      <div class="my-authorization-info">
+        <h3>${esc(item.model_name)}</h3>
+        <p class="my-card-author">平台作者：${esc(item.author_display_name || "—")}</p>
+        <div class="badge-row"><span class="badge is-success">${esc(source)}</span>${visibility}<span class="badge">授权于 ${esc(fmtDate(item.created_at))}</span></div>
+      </div>
+      <button type="button" class="btn btn-sm btn-ghost-danger" data-action="cancel-my-authorization" data-id="${esc(item.model_id)}" data-name="${esc(item.model_name)}">取消授权</button>
+    </article>`;
+  }
+  function myAuthorizationsSectionHtml(info) {
+    const data = info || { items: [], active_count: 0, limit: 0, verified: true };
+    const items = Array.isArray(data.items) ? data.items : [];
+    let body;
+    if (data.verified === false) {
+      body = `<div class="inline-notice is-warning">${esc(data.message || "请先完成正版 Minecraft UUID 验证后查看有效授权")}</div>`;
+    } else if (!items.length) {
+      body = `<div class="empty-state"><div class="empty-icon">${icon("shield", 27)}</div><h3>暂无有效授权</h3><p>通过公开市场自助领取、分享链接领取或作者手动授权后，会显示在这里。</p></div>`;
+    } else {
+      body = `<div class="my-authorization-list">${items.map(myAuthorizationRowHtml).join("")}</div>`;
+    }
+    return `<section class="panel my-authorizations-panel" id="my-authorizations-section">
+      <div class="panel-head"><h2>${icon("shield", 16)}我的授权</h2><p>仅显示当前账号已验证正版 UUID 的有效授权 · 仅本账号可取消</p></div>
+      <div class="my-authz-summary"><span class="badge is-violet">${esc(authorizationQuotaText(data))}</span><span class="field-hint">取消授权后立即释放名额；客户端下次同步会清理平台管理目录中对应模型，不会删除玩家自己放置的模型文件。取消后如需再次使用，可重新领取或联系作者授权。</span></div>
+      ${body}
+    </section>`;
+  }
+  async function handleCancelMyAuthorization(modelId, btn) {
+    const info = state.myAuthorizations;
+    const item = info && Array.isArray(info.items) ? info.items.find((entry) => entry.model_id === modelId) : null;
+    const name = (item && item.model_name) || (btn && btn.dataset.name) || `模型 #${modelId}`;
+    const result = await confirmDestructive({
+      title: `取消模型「${name}」的授权？`,
+      objectName: name,
+      objectId: `模型 #${modelId}`,
+      objectMeta: info ? authorizationQuotaText(info) : "仅取消当前登录账号自己的有效授权",
+      authorizationCount: 1,
+      impacts: [
+        "立即取消当前账号对该模型的有效授权并释放一个名额；取消后无法继续下载 / 同步该模型，如需再次使用可重新领取或联系作者授权。",
+        "客户端下次同步会清理平台管理目录中该模型的平台管理文件；不会删除玩家自己放置的模型文件，也不会影响模型本身、作者或其他玩家的授权。",
+        "仅取消当前登录账号自己的授权，不影响其他账号。",
+      ],
+      requireName: false,
+      forceImmediate: true,
+      confirmText: "确认取消授权",
+      immediateText: "我确认取消此授权并释放名额，取消后需要重新领取或联系作者授权",
+    });
+    if (!result) return;
+    setBusy(btn, true, "正在取消…");
+    try {
+      const cancelled = await api(`/api/auth/my-authorizations/${modelId}`, { method: "DELETE" });
+      toast(cancelled.already_cancelled ? "该授权已取消，无需重复操作" : (cancelled.message || "已取消授权，名额已释放"), "success");
+      if (state.view === "profile") await loadProfile();
+      else if (state.view === "my") await loadMyModels();
+      else setBusy(btn, false);
+    } catch (err) {
+      if (!err.handled) toast(err.message || "取消授权失败，请稍后重试", "error");
+      setBusy(btn, false);
+    }
+  }
+
   async function loadProfile() {
     renderViewLoading("正在加载个人资料…");
     try {
       const profile = await api("/api/profile");
       const tokens = await api("/api/auth/client-tokens");
+      const myAuthorizations = await api("/api/auth/my-authorizations");
       state.clientTokens = Array.isArray(tokens) ? tokens : [];
+      state.myAuthorizations = myAuthorizations;
       state.profile = profile;
       state.user = { ...(state.user || {}), ...profile };
       persistAuth(state.token, state.user);
@@ -3844,6 +3938,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
             </div>
           </form>
         </section>
+        ${myAuthorizationsSectionHtml(myAuthorizations)}
         ${clientTokensSectionHtml(profile)}
       </div>`;
     } catch (err) {

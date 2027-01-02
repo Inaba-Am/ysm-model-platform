@@ -117,7 +117,7 @@
 ### 5.4 授权、取消授权与模型删除（软删除 / 7 天缓冲）
 
 - `POST /api/models/{id}/authorizations`（owner/admin）：输入 `minecraft_uuid`（兼容 `player_uuid`），规范化；有效授权重复 409；被撤销的旧授权重新授予会复用同一行（保留唯一约束 / 审计）并恢复 active，产生 `authorization_granted` 通知；仅关联已验证账号的 `user_id`；未注册 UUID 可预授权，之后 OAuth 验证账号创建 / 登录时回填。
-- `GET /api/models/{id}/authorizations`（owner/admin）：返回全部授权行（含 `status: active|pending_revoke|revoked`、`revoke_after, revoked_at`），可看到缓冲与撤销记录。
+- `GET /api/models/{id}/authorizations`（owner/admin）：**默认只返回当前有效授权**（`status=active` 与未到期的 `pending_revoke`，按 `authorization_is_effective` 过滤）；`revoked` / 已过期 / 待清理历史行不再返回给授权管理弹窗；数据库历史记录保留，管理员用户授权历史 / 删除撤销队列 / 通知 / 审计仍可查看。
 - `DELETE /api/models/{id}/authorizations/{aid}?mode=immediate|buffer`（owner/admin，默认 immediate）：
   - `immediate`：立即 `status=revoked`、`revoked_at=now`、`purge_after=now+7d`；立即从 `/mine`、lookup、下载失效；通知 `authorization_revoked`；
   - `buffer`：`status=pending_revoke`、`revoke_after=now+7d`、`purge_after=now+7d`；**缓冲期内仍有效**（`/mine`、lookup、下载仍可用）；通知 `authorization_revoke_scheduled`；再次撤销 409；只有有效撤销记录可再次 DELETE（已撤销返回 404）。
@@ -666,3 +666,9 @@
   - 取消前统一 `confirmDestructive` 强二次确认：勾选已阅读影响 + 立即操作确认，说明释放名额、客户端下次同步清理平台管理目录、不会删除玩家自己放置的模型、不影响其他玩家；关闭 / 取消 / 未勾选不调用 API；成功刷新当前页面列表与计数并 toast，失败显示明确错误（不显示通用 500）。
   - 上限逻辑仍沿用上一节 `max_authorizations_per_player`；取消释放名额后可重新领取 / 授权（受当时上限约束）。
 - **测试**：新增 `backend/tests/test_my_authorizations.py` 4 项：① 三种来源（manual_uuid / self_claim / share_link）列表、字段脱敏、其他玩家 404 越权拒绝、取消自己授权后 revoked + 计数减少 + 列表移除、重复取消幂等 200、取消后重新领取、管理员后台取消逻辑不回归；② 未验证 UUID 空列表 / 提示 / 取消 403、未登录 401、上限 0 时 `limit=0`；③ 17 个公开模型默认每页 16 / 第二页 1 个 / `page_size=5` 覆盖 / 超上限 422 / 搜索筛选与分页组合；④ 前端账号管理区块、两处取消按钮、共用 DELETE 路径、强二次确认与文案、`page_size:"16"` 契约。后端全量 **191 passed**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像（54 文件）与静态 bundle 已同步，`--check` 通过。已更新 README / PROGRESS。
+
+## 28. 模型授权管理弹窗只显示当前有效授权（修复）
+
+- **后端 `GET /api/models/{id}/authorizations`**（owner / admin）：查询先限定 `status IN ("active", "pending_revoke")`，再用 `authorization_is_effective(row, now)` 过滤，返回当前有效授权（`active` + 未到期的 `pending_revoke`）；`revoked` / 已过期 `pending_revoke` / 待清理等历史行不再返回给授权管理弹窗。未新增 / 修改数据库字段或表，历史行保留；管理员用户授权历史 `GET /api/admin/users/{id}/authorizations`、删除 / 撤销队列 `GET /api/admin/queues`（`awaiting_purge_authorizations` / `history`）、站内通知与清理逻辑均未改，仍可查看完整历史。
+- **前端**：`loadAuthorizations()` 仅保留 `status=active` 与未到期 `pending_revoke` 行进入 `state.activeAuths`；`renderAuthzList()` 只渲染这些行，`#authz-count` 按 `status=active` 计数；保留 active 的“撤销”与 pending_revoke 的“取消撤销”按钮及原有确认 / 撤销 / 7 天缓冲逻辑。分享链接 `claim_count`、我的授权列表、每玩家授权上限计数 / 释放逻辑均未改。
+- **测试**：新增 `backend/tests/test_authorization_list_effective.py` 2 项：① 立即撤销后模型授权列表只含剩余 active，`revoked` 行仍在数据库 / 管理员用户授权历史 / 管理员队列 `awaiting_purge_authorizations` / 玩家通知中保留；缓冲撤销仍显示 `pending_revoke` 且可取消撤销恢复 active；② 前端过滤 / active 计数 / 撤销与取消撤销按钮契约。后端全量 **193 passed**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像（54 文件）与静态 bundle 已同步，`--check` 通过。已更新 README / PROGRESS。

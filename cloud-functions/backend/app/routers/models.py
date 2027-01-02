@@ -1481,11 +1481,17 @@ def list_authorizations(model_id: int, db: DbSession, user: ManagerUser) -> list
     model = _get_model(db, model_id)
     if user.role != "admin" and model.author_id != user.id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="只能查看自己模型的授权")
-    return list(
-        db.scalars(
-            select(Authorization).where(Authorization.model_id == model.id).order_by(Authorization.id.asc())
-        ).all()
-    )
+    now = utcnow()
+    rows = db.scalars(
+        select(Authorization)
+        .where(
+            Authorization.model_id == model.id,
+            Authorization.status.in_(("active", "pending_revoke")),
+        )
+        .order_by(Authorization.id.asc())
+    ).all()
+    # 只返回当前有效授权：active 与未到期的 pending_revoke；revoked / 已过期 / 待清理历史行不进入弹窗
+    return [row for row in rows if authorization_is_effective(row, now)]
 
 
 @router.delete("/{model_id}/authorizations/{authorization_id}", status_code=status.HTTP_204_NO_CONTENT)

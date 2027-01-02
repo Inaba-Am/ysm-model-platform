@@ -1685,7 +1685,11 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     try {
       const auths = await api(`/api/models/${modelId}/authorizations`);
       if (!state.activeModel || state.activeModel.id !== modelId) return;
-      state.activeAuths = auths;
+      // 只渲染当前有效授权：active 与未到期的 pending_revoke；已撤销 / 已过期 / 待清理记录不显示
+      state.activeAuths = (Array.isArray(auths) ? auths : []).filter((a) =>
+        a.status === "active"
+        || (a.status === "pending_revoke" && a.revoke_after && new Date(a.revoke_after).getTime() > Date.now())
+      );
       renderAuthzList();
     } catch (err) {
       if (!err.handled && state.activeModel && state.activeModel.id === modelId) {
@@ -1696,7 +1700,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
 
   function renderAuthzList() {
     const auths = state.activeAuths;
-    $("authz-count").textContent = String(auths.length);
+    $("authz-count").textContent = String(auths.filter((a) => a.status === "active").length);
     if (!auths.length) {
       $("authz-list").innerHTML = `<div class="empty-inline">尚未授权任何玩家。可在上方手动填写 Minecraft UUID 授予访问权限（不要求已注册平台账号）。</div>`;
       return;

@@ -26,6 +26,11 @@ from ..schemas import (
     AuthorizedModelCardOut,
     AuthorizedModelOut,
     ConfirmationRequest,
+    DirectUploadCancelIn,
+    DirectUploadCompleteIn,
+    DirectUploadUrlIn,
+    DirectUploadUrlOut,
+    MessageOut,
     ModelOut,
     ModelUpdate,
     ModelVersionOut,
@@ -52,7 +57,12 @@ from ..services.model_versions import (
     ensure_current_version,
     sync_current_version_metadata,
 )
-from ..services.object_storage import get_object_storage
+from ..services.object_storage import (
+    R2ObjectStorage,
+    generate_model_upload_key,
+    get_object_storage,
+    is_valid_model_upload_key,
+)
 from ..services.notifications import notify, notify_authorization
 from ..services.platform_policy import (
     get_cover_upload_limit,
@@ -67,8 +77,10 @@ from ..services.storage import (
     InvalidUploadError,
     RemoteHashError,
     StorageError,
+    UploadedObjectNotFoundError,
     UploadTooLargeError,
     hash_remote_file,
+    validate_model_filename,
 )
 from ..services.storage_config import (
     COVERS_DIR,
@@ -457,6 +469,292 @@ async def upload_model_file(
         relative_path,
     )
     return _to_model_out(request, db, model, duplicate_data=duplicate_data)
+
+
+# ----------------------------- R2 预签名直传（大文件） -----------------------------
+
+
+def _direct_upload_storage(db: DbSession, settings: AppSettings) -> R2ObjectStorage:
+    try:
+        storage = get_object_storage(db, settings)
+    except StorageConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "storage_unavailable", "message": f"存储不可用：{exc}"},
+        ) from exc
+    if not isinstance(storage, R2ObjectStorage):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={
+                "code": "direct_upload_unavailable",
+                "message": "当前存储未启用 R2 预签名直传，请使用普通上传入口",
+            },
+        )
+    return storage
+
+
+@router.post("/upload-url", response_model=DirectUploadUrlOut)
+def create_direct_upload_url(
+    payload: DirectUploadUrlIn,
+    db: DbSession,
+    settings: AppSettings,
+    user: ManagerUser,
+) -> DirectUploadUrlOut:
+    """申请 R2 短时预签名 PUT；模型文件本体不经过云函数。"""
+
+    try:
+        validate_model_filename(payload.filename)
+    except InvalidUploadError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    limit = get_model_upload_limit(db, settings)
+    if payload.file_size > limit:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"模型文件超过大小上限 {limit} 字节（{limit / (1024 * 1024):g} MB）",
+        )
+    if payload.model_id is not None:
+        model = _get_model(db, payload.model_id)
+        _ensure_owner_or_admin(user, model)
+    storage = _direct_upload_storage(db, settings)
+    key = generate_model_upload_key()
+    upload_url = storage.presigned_upload_url(key)
+    if not upload_url:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"code": "upload_url_unavailable", "message": "生成 R2 直传地址失败，请稍后重试"},
+        )
+    return DirectUploadUrlOut(
+        upload_url=upload_url,
+        upload_key=key,
+        key=key,
+        expires_in=storage.upload_presign_ttl_seconds,
+        method="PUT",
+        max_upload_bytes=limit,
+    )
+
+
+@router.post("/upload-complete", response_model=ModelOut)
+def complete_direct_upload(
+    payload: DirectUploadCompleteIn,
+    request: Request,
+    db: DbSession,
+    settings: AppSettings,
+    user: ManagerUser,
+) -> ModelOut:
+    """校验 R2 中直传对象的大小 / SHA-256 / YSGP 文件头，然后登记新模型或更新文件。"""
+
+    key = payload.upload_key
+    if not is_valid_model_upload_key(key):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="上传对象 key 不合法")
+
+    model: Model | None = None
+    creating = payload.model_id is None
+    if creating:
+        if payload.name is None or payload.is_public is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="直接上传登记模型必须提供 name 与 is_public",
+            )
+        cleaned = _parse_form_metadata(
+            name=payload.name,
+            description=payload.description,
+            version=payload.version,
+            model_creator=payload.model_creator,
+            model_source=payload.model_source,
+        )
+        was_public = False
+        new_is_public = bool(payload.is_public)
+    else:
+        model = _get_model(db, payload.model_id)
+        _ensure_owner_or_admin(user, model)
+        if model.status == "taken_down" and payload.is_public is True:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail={"code": "model_taken_down", "message": "模型已被管理员下架，不能自行重新公开"},
+            )
+        cleaned = _parse_form_metadata(
+            name=payload.name,
+            description=payload.description,
+            version=payload.version,
+        )
+        for field in ("model_creator", "model_source"):
+            if field in payload.model_fields_set:
+                cleaned[field] = getattr(payload, field)
+        was_public = bool(model.is_public)
+        new_is_public = was_public if payload.is_public is None else payload.is_public
+        if was_public and not new_is_public and payload.unpublish_authorization_action is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="取消公开时必须选择保留已有授权（keep）或撤销已有授权（revoke）",
+            )
+        if was_public and not new_is_public and payload.unpublish_authorization_action == "revoke":
+            ensure_confirmation(
+                payload.confirmation,
+                action="取消公开并撤销已有授权",
+                object_names=(model.name, model.id),
+                require_name=True,
+                require_immediate=payload.unpublish_revoke_mode == "immediate",
+                name_hint=f"模型名称「{model.name}」或模型 ID「{model.id}」",
+            )
+
+    # 一个对象 key 只能绑定一个模型，避免删除 / 版本清理时互相影响
+    in_use_query = select(Model.id).where(Model.local_path == key)
+    if model is not None:
+        in_use_query = in_use_query.where(Model.id != model.id)
+    if db.scalar(in_use_query.limit(1)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "upload_key_in_use", "message": "上传对象已被其他模型占用，请重新上传"},
+        )
+
+    storage = _direct_upload_storage(db, settings)
+    limit = get_model_upload_limit(db, settings)
+    try:
+        stored = storage.verify_uploaded_model(
+            key,
+            max_bytes=limit,
+            expected_sha256=payload.sha256,
+            expected_size=payload.file_size,
+        )
+    except UploadedObjectNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"code": "upload_not_found", "message": str(exc)},
+        ) from exc
+    except UploadTooLargeError as exc:
+        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail=str(exc)) from exc
+    except InvalidUploadError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    except StorageError as exc:
+        logger.error("direct upload verification failed key=%s error=%s", key, type(exc).__name__)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="校验上传对象失败，请稍后重试",
+        ) from exc
+
+    duplicate_data = duplicate_fields_for_author(
+        db, stored.sha256, exclude_model_id=model.id if model is not None else None
+    )
+    duplicate_blocked = get_bool_setting(db, DUPLICATE_SHA256_BLOCK_UPLOAD, False)
+    if duplicate_data["duplicate_sha256"] and (duplicate_blocked or not payload.confirm_duplicate):
+        # 保留对象：前端确认重复后可对同一个 upload_key 重试 complete，无需再次上传
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=duplicate_error_detail(duplicate_data["duplicate_models"], blocked=duplicate_blocked),
+        )
+
+    now = utcnow()
+    if creating:
+        model = Model(
+            author_id=user.id,
+            name=cleaned["name"],
+            description=cleaned.get("description", ""),
+            version=cleaned.get("version", DEFAULT_MODEL_VERSION),
+            model_creator=cleaned.get("model_creator"),
+            model_source=cleaned.get("model_source"),
+            is_public=new_is_public,
+            source_type="upload",
+            download_url=None,
+            local_path=key,
+            sha256_hash=stored.sha256,
+            file_size=stored.file_size,
+            status="active",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(model)
+        try:
+            db.flush()
+            ensure_current_version(db, model)
+            db.commit()
+        except Exception:
+            db.rollback()
+            storage.delete(key)
+            logger.exception("保存直传模型记录失败 author_id=%s key=%s", user.id, key)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="保存模型记录失败"
+            ) from None
+        db.refresh(model)
+        logger.info(
+            "model direct upload registered id=%s author_id=%s public=%s size=%s",
+            model.id,
+            user.id,
+            model.is_public,
+            model.file_size,
+        )
+        return _to_model_out(request, db, model, duplicate_data=duplicate_data)
+
+    try:
+        ensure_current_version(db, model)
+        if "name" in cleaned:
+            model.name = cleaned["name"]
+        if "description" in cleaned:
+            model.description = cleaned["description"]
+        if "version" in cleaned:
+            model.version = cleaned["version"]
+        if "model_creator" in cleaned:
+            model.model_creator = cleaned["model_creator"]
+        if "model_source" in cleaned:
+            model.model_source = cleaned["model_source"]
+        model.is_public = new_is_public
+        model.source_type = "upload"
+        model.download_url = None
+        model.local_path = key
+        model.sha256_hash = stored.sha256
+        model.file_size = stored.file_size
+        model.updated_at = now
+        add_current_version(db, model, now)
+        _apply_unpublish_choice(
+            db,
+            model,
+            was_public=was_public,
+            action=payload.unpublish_authorization_action,
+            mode=payload.unpublish_revoke_mode,
+            actor_id=user.id,
+        )
+        db.commit()
+    except LifecycleError as exc:
+        db.rollback()
+        storage.delete(key)
+        _raise_lifecycle(exc)
+    except Exception:
+        db.rollback()
+        storage.delete(key)
+        logger.exception("保存直传模型文件更新失败 model_id=%s key=%s", model.id, key)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail="保存模型记录失败"
+        ) from None
+    db.refresh(model)
+    _run_retention(db, model, settings)
+    logger.info(
+        "model file direct upload updated id=%s operator_id=%s size=%s",
+        model.id,
+        user.id,
+        model.file_size,
+    )
+    return _to_model_out(request, db, model, duplicate_data=duplicate_data)
+
+
+@router.post("/upload-cancel", response_model=MessageOut)
+def cancel_direct_upload(
+    payload: DirectUploadCancelIn,
+    db: DbSession,
+    settings: AppSettings,
+    user: ManagerUser,
+) -> MessageOut:
+    """清理尚未登记的直传对象；已被任何模型引用的 key 绝不删除。"""
+
+    key = payload.upload_key
+    if not is_valid_model_upload_key(key):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="上传对象 key 不合法")
+    if db.scalar(select(Model.id).where(Model.local_path == key).limit(1)) is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "upload_key_in_use", "message": "上传对象已被模型使用，不能清理"},
+        )
+    storage = _direct_upload_storage(db, settings)
+    storage.delete(key)
+    return MessageOut(detail="已清理未完成的上传对象")
 
 
 # ----------------------------- 列表 / 详情 / 更新 / 删除 -----------------------------

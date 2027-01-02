@@ -217,6 +217,103 @@ class UrlModelCreate(BaseModel):
         return None if value in (None, "") else normalize_sha256(value)
 
 
+class DirectUploadUrlIn(BaseModel):
+    """POST /api/models/upload-url：申请浏览器直传 R2 的短时预签名 PUT。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    filename: str = Field(min_length=1, max_length=512)
+    file_size: int = Field(gt=0)
+    sha256: str | None = None
+    model_id: int | None = Field(default=None, ge=1)
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha(cls, value: str | None) -> str | None:
+        return None if value in (None, "") else normalize_sha256(value)
+
+
+class DirectUploadUrlOut(BaseModel):
+    upload_url: str
+    upload_key: str
+    # 兼容调用方按“对象 key”命名读取
+    key: str
+    expires_in: int
+    method: str = "PUT"
+    max_upload_bytes: int
+
+
+class DirectUploadCompleteIn(BaseModel):
+    """POST /api/models/upload-complete：校验 R2 对象后登记新模型或更新已有模型文件。"""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    upload_key: str = Field(validation_alias=AliasChoices("upload_key", "key"))
+    sha256: str
+    file_size: int = Field(gt=0)
+    model_id: int | None = Field(default=None, ge=1)
+    name: str | None = None
+    description: str | None = None
+    version: str | None = None
+    is_public: bool | None = None
+    model_creator: str | None = None
+    model_source: str | None = None
+    confirm_duplicate: bool = False
+    unpublish_authorization_action: Literal["keep", "revoke"] | None = None
+    unpublish_revoke_mode: Literal["immediate", "buffer"] = "immediate"
+    confirmation: ConfirmationRequest | None = None
+    # R2 响应 ETag（可选，仅用于前端确认 PUT 完成；后端仍以流式 SHA-256 / 大小校验为准）
+    etag: str | None = Field(default=None, max_length=256)
+
+    @field_validator("upload_key")
+    @classmethod
+    def _upload_key(cls, value: str) -> str:
+        return value.strip()
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha(cls, value: str) -> str:
+        return normalize_sha256(value)
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_name(value)
+
+    @field_validator("description")
+    @classmethod
+    def _description(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_description(value)
+
+    @field_validator("version")
+    @classmethod
+    def _version_label(cls, value: str | None) -> str | None:
+        return None if value is None else clean_model_version(value)
+
+    @field_validator("model_creator")
+    @classmethod
+    def _model_creator(cls, value: str | None) -> str | None:
+        return clean_model_creator(value)
+
+    @field_validator("model_source")
+    @classmethod
+    def _model_source(cls, value: str | None) -> str | None:
+        return clean_model_source(value)
+
+
+class DirectUploadCancelIn(BaseModel):
+    """POST /api/models/upload-cancel：清理尚未登记的直传对象（尽力而为）。"""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    upload_key: str = Field(validation_alias=AliasChoices("upload_key", "key"))
+
+    @field_validator("upload_key")
+    @classmethod
+    def _upload_key(cls, value: str) -> str:
+        return value.strip()
+
+
 class ModelUpdate(BaseModel):
     """PATCH /api/models/{id}：元数据 + 外链更新（上传新文件走 /file）。"""
 

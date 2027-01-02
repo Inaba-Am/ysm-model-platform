@@ -108,6 +108,8 @@ class Settings(BaseSettings):
     r2_secret_access_key: str = ""
     r2_bucket: str = ""
     r2_presign_ttl_seconds: int = 300
+    # 模型文件浏览器直传 R2 的预签名 PUT 有效期（秒，默认 10 分钟，运行时限制在 5-15 分钟）
+    r2_upload_presign_ttl_seconds: int = 600
     # 允许跨域访问后端的前端源（逗号分隔，如 https://app.example.com）；留空 = 仅同源，不添加 CORS 中间件
     cors_allow_origins: str = ""
     # GitHub Releases 模组下载来源（公开只读 API，可选 token 仅提高限额，不写日志 / 不返回前端）

@@ -51,6 +51,10 @@ class InvalidUploadError(StorageError):
     """上传内容不符合类型 / 文件结构要求（422）。"""
 
 
+class UploadedObjectNotFoundError(StorageError):
+    """预签名直传对象不存在或已过期（完成校验时）。"""
+
+
 @dataclass(frozen=True)
 class StoredUpload:
     stored_name: str

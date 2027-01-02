@@ -16,10 +16,10 @@
 
 **已知限制先看这里：**
 
-- **EdgeOne 单请求体约 6MB**：经 `/api/models/upload` 直传模型受平台限制，默认后台 20MB 上限在线上需调到约 5–6MB 以下，或改用外链模型（大文件下载走 R2 预签名直连；服务端模组代理流受函数 120s 限制）。
+- **EdgeOne 单请求体约 6MB**：模型文件默认走 **R2 预签名直传**（浏览器 PUT 到 R2，不经云函数），可上传超过 6MB 的模型（受后台 `max_model_upload_bytes` 限制）；旧 `/api/models/upload` 兼容入口、封面 `/cover` 上传仍经云函数，受约 6MB 限制（封面默认 5MB）。未启用 R2 时前端会回退旧上传入口，此时大文件无法通过 EdgeOne 上传，可改用外链模型。
 - **EdgeOne 默认域名在“含中国大陆”区域**：需要绑定自定义域名或使用预览 token 访问（以 EdgeOne 控制台实际策略为准）；本地 / 其他区域与自定义域名按控制台配置。
 - **ICP 备案未做**：自定义域名 https://ysmmodelplatform.cn 目前未完成中国大陆 ICP 备案；如在中国境内正式公网运营，请自行评估并完成相应备案 / 合规手续。
-- **R2 桶需要配置 CORS**：浏览器下载会 307 跳转到 R2 预签名 URL；R2 桶需允许站点 Origin 的 `GET` / `HEAD`，否则浏览器会在跨域请求处拦截（详见第 4 节）。
+- **R2 桶需要配置 CORS**：浏览器下载会 307 跳转到 R2 预签名 URL，后台封面通过 `fetch` 加载，模型直传会 `PUT` 到 R2 预签名 URL；R2 桶需允许站点 Origin 的 `GET` / `HEAD` / `PUT`，允许 `Content-Type` 请求头并暴露 `ETag`（否则直传 / 后台封面会被浏览器跨域拦截；详见第 4 节）。
 - **EdgeOne 没有为本项目配置原生定时触发**：`edgeone.json` 没有 `schedules`；7 天待删除/待撤销队列的到期状态推进与到期通知需要管理员手动执行清理接口，读取时的到期判断只拒绝访问，不删除文件（详见 4.6）。
 - **真实微软登录**需要部署者自己的 Azure 应用注册，并完成 Minecraft Services API 访问审批；未审批时登录可能停在 `minecraft_app_not_approved`。
 - **服务端模组**基于 YSM 2.6.5 原生控制台命令与目录机制，不解决 YSM 自身多客户端同步 issue #444；真实多客户端体验需实际游戏环境手动验收（见 [server-mod/README.md](server-mod/README.md)）。
@@ -40,9 +40,10 @@
 
 - **模型、授权与公开市场**
   - 作者/管理员上传 `.ysm`（校验 YSGP v1/v2/v3 文件头防伪装，自动 SHA-256/大小，随机存储名）或登记外链 URL（可自动流式拉取计算哈希/大小，可由 `REMOTE_HASH_ENABLED` 关闭；外链哈希存在 SSRF 面，生产按需限制）。
+  - **大文件 R2 预签名直传**：`POST /api/models/upload-url`（作者 / 管理员；支持可选 `model_id` 用于更新已有模型）接收 `filename`、`file_size`、可选 `sha256`，校验 `.ysm` 扩展名与后台配置的上传大小上限，返回短时预签名 `PUT` `upload_url`、平台随机对象 key `upload_key`、`expires_in`（默认 600 秒，限制 300–900 秒）与 `method: "PUT"`；未启用 R2 时返回 409 `direct_upload_unavailable`。前端登记 / 更新选择文件后先在浏览器计算 SHA-256（按钮显示“计算 SHA-256 / 申请直传地址 / 直传 R2 / 校验上传文件”阶段进度），再 `fetch(upload_url, { method: "PUT", body: file })` 直传 R2，最后 `POST /api/models/upload-complete` 提交 key、SHA-256、大小与模型元数据；后端校验 key 格式与未被其他模型占用、R2 对象存在性、实际大小 / SHA-256 / YSGP 文件头，通过后才登记新模型或替换文件并新增版本（`model_id` 时支持原更新元数据 / 取消公开 / 撤销授权确认）。`POST /api/models/upload-cancel` 可清理尚未登记的临时对象（已被模型引用的 key 拒绝删除）；直传重复 SHA 的 409 保留临时对象供同一 key 确认后重试，前端取消时调用清理。旧 `POST /api/models/upload` 与 `POST /api/models/{id}/file` 保留为小文件 / 兼容入口，R2 未启用或浏览器不支持本地 SHA-256 时前端自动降级到旧入口。
   - 模型元数据 `description / version / is_public / cover_image_path / created_at / updated_at`；支持替换文件、更新外链、版本快照（记录永久保留，旧文件按“最近 N 个旧版本 / 最近 N 天”保留策略清理）；封面支持 jpg/png/webp 文件头校验，默认 5MB、可配，无封面返回占位 SVG。
   - **模型作者（原作者）与模型出处**：`models` 新增可选字段 `model_creator`（作品原作者，可与平台上传账号不同）与 `model_source`（模型出处 / 分类），均可空、`VARCHAR(100)`；后端 trim、拒绝控制字符、空值保存为 `NULL`，旧模型自动为 `NULL`（界面显示“未标注”，不进入筛选列表，选择“全部”时包含）。`POST /api/models`、`POST /api/models/upload`、`PATCH /api/models/{id}`、`POST /api/models/{id}/file` 支持这两个字段；`PATCH` 未提交字段保持原值，显式空字符串 / `null` 清空。`ModelOut` / `AdminModelOut` / `MarketModelOut` 与公开作者资料页均返回。公开市场 `GET /api/market/models` 的 `q` 同时匹配模型名称、简介、版本、平台作者显示名、`model_creator`、`model_source`；支持 `creator=<value>&source=<value>`（兼容 `model_creator=` / `model_source=`）精确筛选，可与 `q` / 排序组合；`GET /api/market/filters` 返回 `creators` / `sources` 去重排序列表，只统计 `is_public=true AND status=active` 模型（不泄露非公开模型）。前端登记 / 更新表单可填、回填并显示字符上限；模型管理卡片、公开市场卡片 / 详情、公开作者资料页与管理员视图展示“模型作者 / 模型出处”，公开市场卡片与详情可点击标签快速筛选，并提供下拉筛选与“清除筛选”；“平台作者”始终指平台上传账号（`author_id`）。线上部署后使用 `DATABASE_URL_UNPOOLED` 执行一次 `python -m app.cli migrate-db` 幂等补列。
-  - **相同 SHA-256 重复内容提示**：上传文件、外链登记（有 SHA 时）、重新上传文件、更新外链计算完 SHA-256 后，查询其他未处于 `deleted/purged` 的同哈希模型（排除当前模型自身）。SHA-256 只用于提示可能内容相同，**不作为版权归属依据**，不自动覆盖/合并作者、不自动共享授权、不共享对象文件；不同作者确认后仍各自生成独立模型记录与独立 `models/<uuid>.ysm` 对象。未带 `confirm_duplicate=true` 时返回 **409** 结构化提示（`duplicate_sha256: true`、`duplicate_warning` / `message` 为“平台已存在内容完全相同的模型，请确认是否为本人作品或有权重复登记。”、`duplicate_models` 最小摘要），不创建/更新模型也不保留被拒上传的新对象；作者勾选“我确认有权登记/更新该模型”并带 `confirm_duplicate=true` 重试后方可继续。已有公开且 active 模型摘要含 id、name、作者 display_name / 正版验证标识、公开状态、创建时间；非公开模型只给 id/非公开标记/创建时间（不泄露名称、作者、下载地址、路径、封面路径或完整 UUID）。系统设置 `duplicate_sha256_block_upload`（默认 false）开启后拒绝全部重复 SHA 上传（即使带确认也返回 409 `duplicate_sha256_blocked`）；关闭时允许确认后继续。数据库 `models.sha256_hash` 仅有普通非唯一索引 `ix_models_sha256_hash`（无全局唯一约束；旧库由 `init_database` 幂等补普通索引）。
+  - **相同 SHA-256 重复内容提示**：上传文件、外链登记（有 SHA 时）、重新上传文件、更新外链计算完 SHA-256 后，查询其他未处于 `deleted/purged` 的同哈希模型（排除当前模型自身）。SHA-256 只用于提示可能内容相同，**不作为版权归属依据**，不自动覆盖/合并作者、不自动共享授权、不共享对象文件；不同作者确认后仍各自生成独立模型记录与独立 `models/<uuid>.ysm` 对象。未带 `confirm_duplicate=true` 时返回 **409** 结构化提示（`duplicate_sha256: true`、`duplicate_warning` / `message` 为“平台已存在内容完全相同的模型，请确认是否为本人作品或有权重复登记。”、`duplicate_models` 最小摘要），不创建/更新模型；旧 `/upload` / `/{id}/file` 拒绝时不保留新对象，直传 `upload-complete` 的重复 409 保留临时对象供同一 key 确认后重试（用户取消时前端调用 `upload-cancel` 清理），其余校验失败会删除临时对象。作者勾选“我确认有权登记/更新该模型”并带 `confirm_duplicate=true` 重试后方可继续。已有公开且 active 模型摘要含 id、name、作者 display_name / 正版验证标识、公开状态、创建时间；非公开模型只给 id/非公开标记/创建时间（不泄露名称、作者、下载地址、路径、封面路径或完整 UUID）。系统设置 `duplicate_sha256_block_upload`（默认 false）开启后拒绝全部重复 SHA 上传（即使带确认也返回 409 `duplicate_sha256_blocked`）；关闭时允许确认后继续。数据库 `models.sha256_hash` 仅有普通非唯一索引 `ix_models_sha256_hash`（无全局唯一约束；旧库由 `init_database` 幂等补普通索引）。
   - 手动 UUID 授权（标准 36 位或 32 位无连字符规范化，不要求目标已注册；来源 `manual_uuid` / `self_claim`，`user_id` 可后补关联已验证账号）、重复有效授权 409、撤销/缓冲撤销、取消撤销。
   - 公开市场列表/详情/搜索/分页/排序匿名可读，只展示 `is_public=true AND status=active`；响应脱敏（不含下载地址、外链真实 URL、哈希、私有模型）；登录且 Minecraft UUID 已验证用户可自助领取授权（幂等，`already_authorized` 返回 200；缓冲待撤销期间仍有效且不重置撤销计划）。
   - 公开市场封面：列表/详情统一返回同源相对 `cover_url`（有封面为 `/api/models/{id}/cover`，无封面为 `/admin/cover-placeholder.svg`）；公开且 active 模型的封面匿名可读（私有模型封面匿名 404），R2 模式下返回 307 短时预签名地址；前端公开市场卡片的 `img` 直接加载同源封面并跟随 307，后台/公开市场/公开作者页/详情统一使用 `coverImageHtml` 与占位图回退，404/401/403/加载失败均显示 `/admin/cover-placeholder.svg`，不显示裂图。
@@ -203,8 +204,8 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 ### 4.3 配置 Cloudflare R2 私有桶
 
 1. 创建 R2 桶（保持私有，不开启 Public Access）；创建 API Token（建议仅该桶 Object Read & Write），记下 Access Key ID / Secret Access Key。
-2. 在 EdgeOne 生产环境变量配置 **四个齐全才启用**：`R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`；任一部分配置会启动失败而非静默回退本地。`R2_PRESIGN_TTL_SECONDS` 默认 300（30..3600 可调）。
-3. **配置 R2 桶 CORS（浏览器下载 / 后台封面 fetch 需要）**：普通网页/客户端下载由后端鉴权后返回 307 到 R2 预签名 URL；公开市场封面 `<img src="/api/models/{id}/cover">` 直接加载并跟随 307（图片请求不触发浏览器 CORS 预检），但管理员后台私有封面通过 `fetch + Authorization` 获取 blob，跟随 307 到 R2 属于跨域 fetch，必须配置桶 CORS 允许站点 Origin：例如 Allowed origins 填你的站点域名（如 `https://<你的域名>`），Allowed methods 至少 `GET`、`HEAD`（如浏览器需要读取响应头，Expose headers 包含 `Content-Length`、`Content-Range`、`ETag` 等；Allowed headers 按需 `*`/`Range`）。未配置 CORS 时后端 `/api/health` 仍正常，但浏览器经 fetch 直连 R2 的下载/后台封面会报跨域错误，公开市场封面失败时统一回退 `/admin/cover-placeholder.svg`；Forge 客户端/服务端模组不受浏览器 CORS 限制。具体字段以 Cloudflare R2 控制台为准（待按你的桶策略验证）。
+2. 在 EdgeOne 生产环境变量配置 **四个齐全才启用**：`R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com`、`R2_ACCESS_KEY_ID`、`R2_SECRET_ACCESS_KEY`、`R2_BUCKET`；任一部分配置会启动失败而非静默回退本地。`R2_PRESIGN_TTL_SECONDS` 默认 300（30..3600 可调，下载 / 封面预签名）；`R2_UPLOAD_PRESIGN_TTL_SECONDS` 默认 600（运行时限制 300..900，模型直传 PUT 有效期）。
+3. **配置 R2 桶 CORS（浏览器下载 / 后台封面 fetch / 模型直传 PUT 必需）**：普通网页/客户端下载由后端鉴权后返回 307 到 R2 预签名 URL；公开市场封面 `<img src="/api/models/{id}/cover">` 直接加载并跟随 307（图片请求不触发浏览器 CORS 预检）；管理员后台私有封面通过 `fetch + Authorization` 获取 blob；模型直传由浏览器 `fetch(upload_url, { method: "PUT", body: file })` 直接 PUT 到 R2 预签名 URL。必须配置桶 CORS 允许站点 Origin：例如 Allowed origins 填你的站点域名（如 `https://<你的域名>`），Allowed methods 至少 `GET`、`HEAD`、`PUT`，Allowed headers 至少包含 `Content-Type`（或按需 `*` / `Range`），Expose headers 至少包含 `ETag`（前端确认 PUT 完成所需；也建议包含 `Content-Length`、`Content-Range`）。未配置 CORS 时后端 `/api/health` 仍正常，但浏览器经 fetch 直连 R2 的下载 / 后台封面 / 模型直传会报跨域错误；公开市场封面失败时统一回退 `/admin/cover-placeholder.svg`；Forge 客户端/服务端模组不受浏览器 CORS 限制。预签名直传的 PUT 不经过云函数，R2 CORS 未允许 `PUT` 时前端上传必失败。
 4. R2 只存平台管理的 `models/<随机id>.ysm` 与 `covers/<随机id>.<ext>` 对象 key；数据库只保存相对 key，不保存 R2 URL/密钥；外链模型仍只保存 URL。
 
 ### 4.4 配置 EdgeOne 环境变量并部署
@@ -216,11 +217,12 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
 | `SECRET_KEY` | **必须设置**随机长密钥；用于 JWT 与 OAuth Client Secret 加密，更换后旧 JWT 失效且需后台重填 Secret |
 | `R2_ENDPOINT` / `R2_ACCESS_KEY_ID` / `R2_SECRET_ACCESS_KEY` / `R2_BUCKET` | 四个齐全才启用 R2；密钥只放 EdgeOne 环境变量 |
 | `R2_PRESIGN_TTL_SECONDS` | 可选，默认 300（30..3600） |
+| `R2_UPLOAD_PRESIGN_TTL_SECONDS` | 可选，模型直传 PUT 有效期，默认 600（运行时限制 300..900） |
 | `DEV_TEST_LOGIN_ENABLED` / `SEED_TEST_ACCOUNTS` | 生产**必须** `false` |
 | `BOOTSTRAP_ADMIN_MINECRAFT_UUID` | 可选；指定正版 UUID 成为初始/自愈管理员（留空不自动提升） |
 | `CORS_ALLOW_ORIGINS` | 同域部署留空；前端独立域名时逗号分隔白名单，不使用 Cookie 凭据 |
 | `CLEANUP_INTERVAL_SECONDS` / `CLEANUP_BACKGROUND_ENABLED` | 默认 300 / true；EdgeOne Serverless 下后台循环不可依赖（见 4.6） |
-| `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖）；EdgeOne 单请求约 6MB，模型上传线上请调到 ≤ 约 5–6MB 或使用外链 |
+| `MAX_UPLOAD_BYTES` / `MAX_COVER_UPLOAD_BYTES` | 默认 20MiB / 5MiB（后台可覆盖）；模型直传 R2 不受 EdgeOne 6MB 限制（仍受后台模型上限约束）；旧 `/upload` 兼容入口与封面仍经云函数，受约 6MB 限制 |
 | `REMOTE_HASH_ENABLED` / `REMOTE_HASH_TIMEOUT_SECONDS` | 外链自动哈希开关 / 超时；默认 true / 30 |
 | `GITHUB_REPO` / `GITHUB_TOKEN` | GitHub Releases 来源仓库（默认 `Inaba-Am/ysm-model-platform`） / 可选只读 token（提高 API 限额；绝不提交真实值、不返回前端、不写日志）；结果缓存 10 分钟 |
 | `PUBLIC_BASE_URL` | 公网基础地址（如 `https://ysmmodelplatform.cn`）；也可在管理员后台「系统设置」覆盖；留空则作者端分享链接不可用 |
@@ -235,7 +237,7 @@ $env:DATABASE_URL_UNPOOLED = '<Neon Direct 连接串，勿提交>'
    - `GET /api/health` → 200，`{"status":"ok","service":"ysm-platform-backend","version":"0.1.0"}`
    - 函数启动日志：`[edgeone-bootstrap] starting dependency docs check`、`backend_loaded=true`、`entry_ready=true`；若依赖/静态被裁剪应见 `vendor_found=true ... injected=true`、`static_dir_source=python_bundle` / `static_bundle_found=true ... materialized=true files=4`
    - `GET /admin` → 307 `/admin/`；`GET /admin/` → 200 登录页 HTML；`/admin/app.js`、`/admin/styles.css`、`/admin/cover-placeholder.svg` → 200
-   - 管理员登录后台完成 Microsoft OAuth 配置、上传/外链登记、授权、玩家领取与下载；验证 R2 上传/封面/预签名下载与后台设置显示 `r2://<bucket>` 只读；核对 EdgeOne 环境变量与仓库均无真实凭据。
+   - 管理员登录后台完成 Microsoft OAuth 配置、上传/外链登记、授权、玩家领取与下载；验证 R2 上传/封面/预签名下载与后台设置显示 `r2://<bucket>` 只读；验证模型管理选择大于 6MB 的 `.ysm` 走浏览器直传 R2（Network 中 PUT 到 R2 预签名地址、complete 校验通过），并核对 EdgeOne 环境变量与仓库均无真实凭据。
 5. 后续更新：push → 自动构建；ORM 变更先迁移再部署；修改 `backend/app` 后先 `python scripts/sync_edgeone_backend.py` 同步镜像并提交。**不要在 `edgeone.json` 添加不存在的 `schedules` 配置。**
 
 ### 4.5 本地开发与线上差异要点

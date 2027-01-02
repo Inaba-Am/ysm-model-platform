@@ -423,6 +423,73 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     }
   }
 
+  // ----------------------------- R2 预签名直传（大文件模型） -----------------------------
+  async function sha256FileHex(file) {
+    const subtle = window.crypto && window.crypto.subtle;
+    if (!subtle) throw new Error("当前浏览器环境不支持本地 SHA-256，请使用 HTTPS 或 localhost 访问");
+    const buffer = await file.arrayBuffer();
+    const digest = await subtle.digest("SHA-256", buffer);
+    return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
+
+  async function cancelDirectUpload(uploadKey) {
+    if (!uploadKey) return;
+    try {
+      await api("/api/models/upload-cancel", { method: "POST", body: { upload_key: uploadKey } });
+    } catch (_) {
+      // 清理是尽力而为：对象可能已过期 / 已被使用；不影响主流程错误提示
+    }
+  }
+
+  async function directUploadModelFile(file, { modelId = null, completePayload, warningId, actionLabel = "登记", btn }) {
+    if (!(window.crypto && window.crypto.subtle)) return { fallback: true };
+    setBusy(btn, true, "正在计算 SHA-256…");
+    const sha256 = await sha256FileHex(file);
+    let ticket;
+    try {
+      setBusy(btn, true, "正在申请 R2 直传地址…");
+      ticket = await api("/api/models/upload-url", {
+        method: "POST",
+        body: { filename: file.name, file_size: file.size, sha256, model_id: modelId },
+      });
+    } catch (err) {
+      const detail = err && err.detail && typeof err.detail === "object" ? err.detail : null;
+      if (err && err.status === 409 && detail && detail.code === "direct_upload_unavailable") {
+        return { fallback: true };
+      }
+      throw err;
+    }
+    const uploadKey = ticket.upload_key;
+    try {
+      setBusy(btn, true, "正在直传 R2…");
+      const put = await fetch(ticket.upload_url, { method: ticket.method || "PUT", body: file });
+      if (!put.ok) throw new Error(`R2 直传失败（HTTP ${put.status}），请稍后重试`);
+      const etag = put.headers.get("ETag");
+      setBusy(btn, true, "正在校验上传文件…");
+      const payload = {
+        ...completePayload,
+        upload_key: uploadKey,
+        sha256,
+        file_size: file.size,
+      };
+      if (etag) payload.etag = etag;
+      const result = await submitWithDuplicateConfirm("/api/models/upload-complete", {
+        method: "POST",
+        body: payload,
+        warningId,
+        actionLabel,
+      });
+      if (!result) {
+        await cancelDirectUpload(uploadKey);
+        return { canceled: true };
+      }
+      return { model: result };
+    } catch (err) {
+      await cancelDirectUpload(uploadKey);
+      throw err;
+    }
+  }
+
   // ----------------------------- 模组下载（GitHub Releases） -----------------------------
   function renderModDownloads(info) {
     const releasesUrl = (info && info.releases_url) || "https://github.com/Inaba-Am/ysm-model-platform/releases";
@@ -1254,7 +1321,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
   }
 
   // ---------- 登记模型弹窗 ----------
-  const FILE_HINT_DEFAULT = "仅允许 .ysm（检查 YSGP 文件头）· 默认最大 20MB · SHA-256 在接收时自动计算";
+  const FILE_HINT_DEFAULT = "仅允许 .ysm（检查 YSGP 文件头）· 默认最大 20MB · 浏览器计算 SHA-256 并直传 R2（未启用时回退普通上传）";
 
   function setSourceType(type) {
     const isUrl = type === "url";
@@ -1274,7 +1341,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     const drop = input.closest(".file-drop");
     if (file) {
       $("file-pick-label").textContent = file.name;
-      $("file-pick-meta").textContent = `${fmtBytes(file.size)} · 上传后由后端计算 SHA-256 并校验实际大小`;
+      $("file-pick-meta").textContent = `${fmtBytes(file.size)} · 浏览器将计算 SHA-256 并直传 R2（未启用时回退普通上传）`;
       drop.classList.add("has-file");
     } else {
       $("file-pick-label").textContent = "点击选择文件";
@@ -1339,6 +1406,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     let path;
     let body;
     let busyText;
+    let uploadFile = null;
     if (source === "url") {
       const url = $("model-url").value.trim();
       if (!/^https?:\/\/[^\s]+$/i.test(url)) {
@@ -1369,35 +1437,62 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       path = "/api/models";
       busyText = sha && sizeRaw !== "" ? "正在登记模型…" : "正在读取外链并计算 SHA-256…";
     } else {
-      const file = $("model-file").files && $("model-file").files[0];
-      if (!file) {
+      uploadFile = $("model-file").files && $("model-file").files[0];
+      if (!uploadFile) {
         showFormError($("model-form-error"), "请选择要上传的模型文件");
         return;
       }
-      if (!file.name.toLowerCase().endsWith(".ysm")) {
+      if (!uploadFile.name.toLowerCase().endsWith(".ysm")) {
         showFormError($("model-form-error"), "模型文件仅允许 .ysm 格式");
         return;
       }
-      body = new FormData();
-      body.append("name", name);
-      body.append("is_public", isPublic ? "true" : "false");
-      body.append("version", versionLabel);
-      body.append("description", description);
-      body.append("model_creator", modelCreator);
-      body.append("model_source", modelSource);
-      body.append("file", file);
-      path = "/api/models/upload";
       busyText = "正在上传并计算 SHA-256…";
     }
     setBusy(btn, true, busyText);
     let created = null;
     try {
-      created = await submitWithDuplicateConfirm(path, {
-        method: "POST",
-        body,
-        warningId: "model-duplicate-warning",
-        actionLabel: "登记",
-      });
+      if (source === "url") {
+        created = await submitWithDuplicateConfirm(path, {
+          method: "POST",
+          body,
+          warningId: "model-duplicate-warning",
+          actionLabel: "登记",
+        });
+      } else {
+        const completePayload = {
+          name,
+          is_public: isPublic,
+          version: versionLabel,
+          description,
+          model_creator: modelCreator || null,
+          model_source: modelSource || null,
+        };
+        const direct = await directUploadModelFile(uploadFile, {
+          completePayload,
+          warningId: "model-duplicate-warning",
+          actionLabel: "登记",
+          btn,
+        });
+        if (direct.fallback) {
+          setBusy(btn, true, "正在上传并计算 SHA-256…");
+          const formBody = new FormData();
+          formBody.append("name", name);
+          formBody.append("is_public", isPublic ? "true" : "false");
+          formBody.append("version", versionLabel);
+          formBody.append("description", description);
+          formBody.append("model_creator", modelCreator);
+          formBody.append("model_source", modelSource);
+          formBody.append("file", uploadFile);
+          created = await submitWithDuplicateConfirm("/api/models/upload", {
+            method: "POST",
+            body: formBody,
+            warningId: "model-duplicate-warning",
+            actionLabel: "登记",
+          });
+        } else if (direct.model) {
+          created = direct.model;
+        }
+      }
     } catch (err) {
       if (!err.handled) showFormError($("model-form-error"), err.message);
     } finally {
@@ -1832,29 +1927,57 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
         const file = $("edit-model-file").files && $("edit-model-file").files[0];
         if (!file) throw new Error("请选择要重新上传的 .ysm 文件");
         if (!file.name.toLowerCase().endsWith(".ysm")) throw new Error("模型文件仅允许 .ysm 格式");
-        const body = new FormData();
-        body.append("name", name);
-        body.append("version", version);
-        body.append("description", description);
-        body.append("model_creator", modelCreator);
-        body.append("model_source", modelSource);
-        body.append("is_public", isPublic ? "true" : "false");
+        const completePayload = {
+          model_id: id,
+          name,
+          version,
+          description,
+          is_public: isPublic,
+          model_creator: modelCreator || null,
+          model_source: modelSource || null,
+        };
         if (model.is_public && !isPublic) {
-          body.append("unpublish_authorization_action", unpublishAction);
-          body.append("unpublish_revoke_mode", unpublishMode);
+          completePayload.unpublish_authorization_action = unpublishAction;
+          completePayload.unpublish_revoke_mode = unpublishMode;
         }
         if (revokeConfirm) {
-          body.append("confirm", "true");
-          body.append("confirm_text", revokeConfirm.confirmation.confirm_text);
-          body.append("acknowledge_immediate", revokeConfirm.confirmation.acknowledge_immediate ? "true" : "false");
+          completePayload.confirmation = revokeConfirm.confirmation;
         }
-        body.append("file", file);
-        saved = await submitWithDuplicateConfirm(`/api/models/${id}/file`, {
-          method: "POST",
-          body,
+        const direct = await directUploadModelFile(file, {
+          modelId: id,
+          completePayload,
           warningId: "edit-model-duplicate-warning",
           actionLabel: "更新",
+          btn,
         });
+        if (direct.fallback) {
+          setBusy(btn, true, "正在上传并计算 SHA-256…");
+          const body = new FormData();
+          body.append("name", name);
+          body.append("version", version);
+          body.append("description", description);
+          body.append("model_creator", modelCreator);
+          body.append("model_source", modelSource);
+          body.append("is_public", isPublic ? "true" : "false");
+          if (model.is_public && !isPublic) {
+            body.append("unpublish_authorization_action", unpublishAction);
+            body.append("unpublish_revoke_mode", unpublishMode);
+          }
+          if (revokeConfirm) {
+            body.append("confirm", "true");
+            body.append("confirm_text", revokeConfirm.confirmation.confirm_text);
+            body.append("acknowledge_immediate", revokeConfirm.confirmation.acknowledge_immediate ? "true" : "false");
+          }
+          body.append("file", file);
+          saved = await submitWithDuplicateConfirm(`/api/models/${id}/file`, {
+            method: "POST",
+            body,
+            warningId: "edit-model-duplicate-warning",
+            actionLabel: "更新",
+          });
+        } else if (direct.model) {
+          saved = direct.model;
+        }
       } else {
         const payload = {
           name,

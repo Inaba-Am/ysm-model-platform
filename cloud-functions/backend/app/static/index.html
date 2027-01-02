@@ -343,7 +343,7 @@
           <div class="field">
             <label for="edit-model-file">重新上传模型文件（仅 .ysm）</label>
             <input type="file" id="edit-model-file" accept=".ysm" disabled>
-            <p class="field-hint">上传成功后自动重算 SHA-256 / 文件大小 / updated_at，并生成新的当前版本；旧版本按保留策略保留文件。</p>
+            <p class="field-hint">浏览器计算 SHA-256 并直传 R2（未启用 R2 时回退普通上传）；后端校验实际大小 / SHA-256 / YSGP 文件头后更新并生成新的当前版本；旧版本按保留策略保留文件。</p>
           </div>
         </div>
         <div class="field-row">

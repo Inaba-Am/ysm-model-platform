@@ -599,3 +599,28 @@
 - **前端表单**：登记 / 新增模型弹窗与编辑 / 更新模型弹窗新增“模型作者（原作者，可选）”（placeholder `例如：Almeta_owx`）与“模型出处（可选）”（placeholder `例如：原创 / BlueArchive蔚蓝档案`）；`maxlength=100` 并有长度提示；保存 trim，空值提交为 `null` / 空字符串；编辑弹窗回填并可修改。`app.js` 登记（JSON / FormData）、编辑（PATCH / 重新上传）均携带这两个字段。
 - **前端展示**：作者 / 管理员模型管理卡片显示“模型作者：xxx”“模型出处：xxx”（未填显示“未标注”），既有平台上传账号标识明确为“平台作者”；公开市场卡片、公开市场详情、公开作者资料页卡片与详情同步展示；公开市场卡片与详情的字段为可点击标签，点击应用对应筛选并刷新列表；公开市场搜索区新增模型作者 / 模型出下拉筛选、“清除筛选”按钮，保留关键词与排序；筛选与搜索可组合；空结果状态显示“没有找到符合条件的模型”；窄屏下搜索行与筛选行换行堆叠、不重叠溢出。平台作者始终指 `author_id` 对应账号，与模型原作者字段相互独立。
 - **测试**：新增 `backend/tests/test_model_metadata_market_filters.py` 4 项，覆盖 URL / 上传创建与 PATCH / 文件更新写入、trim / 空值 / 超长 / 控制字符、旧字段未提交保持、管理员视图、公开市场字段 / 搜索 / 筛选 / 分类列表去重排序 / 非公开模型不泄露 / 公开作者页、旧 SQLite 表幂等补列且旧行 `NULL`、前端契约。后端全量 **177 passed, 59 warnings**；`node --check backend/app/static/app.js` 通过；`scripts/sync_edgeone_backend.py` 已同步 `cloud-functions/backend/app/`（52 文件）与 `cloud-functions/vendor/edgeone_static_bundle.py`，`--check` 通过。已更新 README / PROGRESS。
+
+## 25. 大文件 R2 预签名直传（突破 EdgeOne 6MB 请求体限制，增量）
+
+- **目标与边界**：模型文件本体由浏览器直接 `PUT` 到 Cloudflare R2 预签名 URL，不经过 EdgeOne 云函数；不改变数据库表结构、模型下载鉴权、私有桶策略或既有模型登记语义。未启用 R2 或浏览器不支持 WebCrypto 时前端降级到原 `/api/models/upload` / `POST /api/models/{id}/file`（仍受 EdgeOne 约 6MB 请求体限制）。
+- **配置**：`Settings.r2_upload_presign_ttl_seconds`（环境变量 `R2_UPLOAD_PRESIGN_TTL_SECONDS`，默认 600 秒，运行时限制在 300–900 秒）；R2 四个连接变量保持原有要求。`.env.example` 已增加占位配置，无真实密钥。
+- **对象 key 约定**：`models/<32 位小写随机 hex>.ysm`（服务端 `generate_model_upload_key()` 生成）；`is_valid_model_upload_key()` 严格校验；`R2ObjectStorage.presigned_upload_url()` 仅接受该格式 key，使用 boto3 `generate_presigned_url("put_object", Params={"Bucket", "Key"}, ExpiresIn=..., HttpMethod="PUT")`，不把桶密钥返回前端。
+- **`POST /api/models/upload-url`**（需登录作者 / 管理员，`ManagerUser`）：
+  - 请求 `DirectUploadUrlIn{filename, file_size(>0), sha256?, model_id?}`；`sha256` 若提供须为 64 位十六进制；`model_id` 用于更新已有模型文件，必须为当前作者自有或管理员。
+  - 校验 `.ysm` 扩展名（`validate_model_filename`）；`file_size` 不得超过后台 `max_model_upload_bytes`（沿用 `get_model_upload_limit`），超限 413；文件名 / SHA 非法 422。
+  - 响应 200 `DirectUploadUrlOut{upload_url, upload_key, key（同 upload_key 的兼容别名）, expires_in, method:"PUT", max_upload_bytes}`；未启用 R2 / 本地存储返回 409 `detail.code=direct_upload_unavailable`；R2 配置不完整返回 503 `storage_unavailable`；生成 URL 失败返回 503 `upload_url_unavailable`。
+- **`POST /api/models/upload-complete`**（需登录作者 / 管理员；返回 200 `ModelOut`）：
+  - 请求 `DirectUploadCompleteIn{upload_key, sha256, file_size(>0), model_id?, name?, description?, version?, is_public?, model_creator?, model_source?, confirm_duplicate=false, unpublish_authorization_action?, unpublish_revoke_mode?, confirmation?, etag?}`；`upload_key` 兼容别名 `key`。
+  - 创建（无 `model_id`）必须提供 `name` 与 `is_public`；更新（有 `model_id`）必须先校验模型存在且为当前作者 / 管理员，支持原元数据 / 取消公开 / 撤销授权确认语义（`keep|revoke`、`immediate|buffer`、强确认 `ConfirmationRequest`）；未提交的元数据字段保持原值，`model_creator` / `model_source` 显式空值清空。
+  - key 必须匹配平台格式；任何其他模型（含历史生命周期行）已占用该 `local_path` 时返回 409 `upload_key_in_use`。
+  - 仅接受 R2 后端（非 R2 返回 409 `direct_upload_unavailable`）；`R2ObjectStorage.verify_uploaded_model()` 通过 `head_object` + 流式 `get_object` 校验：对象存在（缺失 404 `upload_not_found`）、实际大小 >0 且 ≤ 后台上限（超限 413）、与请求 `file_size` 一致、流式读取实际字节数一致、SHA-256 与请求 `sha256` 一致、YSGP v1/v2/v3 文件头有效（`is_valid_ysm_header`）；除 not-found 外，校验失败会尽力删除该临时对象并返回 422 / 413。
+  - 通过校验后按实际 SHA-256 做重复内容提示（`duplicate_fields_for_author`，更新时排除自身）：重复且未确认或后台阻止开关开启时返回 409 结构化 `duplicate_sha256` 提示；**该 409 不删除临时对象**，前端确认后可对同一 `upload_key` 重试 complete（无需重新上传）；阻止模式下确认也不能继续，前端取消时调用 cancel 清理。其余失败路径（校验失败、DB 写入失败、取消公开生命周期失败）会删除本次新对象。
+  - 创建：新增 `Model(source_type="upload", local_path=key, sha256_hash=实际 SHA, file_size=实际大小, ...)` + 当前版本快照；更新：`ensure_current_version` 后替换 `local_path` / 哈希 / 大小 / 元数据并 `add_current_version` 生成新当前版本，旧版本记录按既有保留策略处理。
+- **`POST /api/models/upload-cancel`**（需登录作者 / 管理员）：`{upload_key}` 清理未登记临时对象；key 格式非法 422；已被任一模型 `local_path` 引用返回 409 `upload_key_in_use`（绝不删除已使用对象）；R2 未启用 409 `direct_upload_unavailable`；成功 200 `MessageOut{detail}`。前端在取消重复确认 / PUT 失败 / complete 失败时尽力调用，清理失败不影响主流程提示。
+- **前端（`backend/app/static/app.js`）**：
+  - `sha256FileHex(file)` 使用 WebCrypto `crypto.subtle.digest("SHA-256", arrayBuffer)` 计算本地 SHA-256；不支持 WebCrypto 时返回 fallback。
+  - `directUploadModelFile()` 流程：按钮阶段进度“正在计算 SHA-256…”→“正在申请 R2 直传地址…”→“正在直传 R2…”→“正在校验上传文件…”；`POST /api/models/upload-url` → `fetch(upload_url, {method:"PUT", body:file})` → 读取可选响应 `ETag` → `POST /api/models/upload-complete`（经 `submitWithDuplicateConfirm`，重复 409 可确认重试同一 key）。失败 / 取消调用 `/api/models/upload-cancel`；上传失败不修改已有模型。
+  - 登记模型与编辑模型（重新上传）默认走直传；收到 409 `direct_upload_unavailable` 或浏览器不支持 WebCrypto 时回退旧 FormData `/api/models/upload` 或 `/api/models/{id}/file`。封面仍走原 `/api/models/{id}/cover`。
+  - 更新直传携带 `model_id`、原更新元数据、取消公开动作与确认信息；创建直传携带模型元数据。
+- **R2 CORS（必要）**：桶 CORS 需允许站点 Origin 的 `GET`、`HEAD`、`PUT`，允许 `Content-Type` 请求头（或按需 `*` / `Range`），Expose headers 至少 `ETag`（前端确认 PUT 完成）并建议 `Content-Length`、`Content-Range`。否则浏览器预签名直传 / 后台封面 / 下载 fetch 会被 CORS 拦截；后端 `/api/health` 仍正常。R2 桶保持私有，预签名 PUT 只针对随机单对象 key、短时有效。
+- **测试**：新增 `backend/tests/test_direct_r2_upload.py` 3 项：① 未启用 R2 / 未登录 / 玩家 / 非作者、非法文件名 / SHA / 超大声明、key 非法；② Fake S3 模拟预签名 PUT、未上传 404、成功登记、非作者 403、同 SHA 重复 409 保留对象并确认重试、坏 SHA / 非 YSM / 实际超限删除对象、更新新增版本与 local_path、cancel 删除与已使用 key 拒绝；③ 前端直传契约（WebCrypto、upload-url / PUT / complete / cancel、降级旧入口与进度文案）。后端全量 **182 passed, 65 warnings**；`node --check backend/app/static/app.js` 通过；EdgeOne 镜像与静态 bundle 已同步（52 文件），`sync_edgeone_backend.py --check` 通过。已更新 README / PROGRESS / `.env.example`。

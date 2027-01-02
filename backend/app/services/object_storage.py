@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import tempfile
 import uuid
 from abc import ABC, abstractmethod
@@ -31,6 +32,7 @@ from .storage import (
     StorageError,
     StoredCover,
     StoredUpload,
+    UploadedObjectNotFoundError,
     UploadTooLargeError,
     _cover_extension_for,
     _sniff_cover_type,
@@ -55,6 +57,19 @@ logger = logging.getLogger(__name__)
 _YSM_HEADER_LIMIT = 256 * 1024
 _STAGE_MEMORY_LIMIT = 1024 * 1024
 _STREAM_CHUNK_SIZE = 64 * 1024
+_DIRECT_UPLOAD_KEY_RE = re.compile(r"^models/[0-9a-f]{32}\.ysm$")
+
+
+def generate_model_upload_key() -> str:
+    """为浏览器直传生成不可猜测的平台对象 key（models/<32位随机hex>.ysm）。"""
+
+    return f"{MODELS_DIR}/{uuid.uuid4().hex}.ysm"
+
+
+def is_valid_model_upload_key(key: str | None) -> bool:
+    """只接受本平台 upload-url 生成的模型 key 格式。"""
+
+    return bool(key and _DIRECT_UPLOAD_KEY_RE.fullmatch(key))
 
 
 def _load_boto3_and_config():
@@ -231,6 +246,7 @@ class R2ObjectStorage(StorageBackend):
         self.settings = settings
         self.bucket = settings.r2_bucket.strip()
         self.presign_ttl_seconds = max(30, min(3600, int(settings.r2_presign_ttl_seconds)))
+        self.upload_presign_ttl_seconds = max(300, min(900, int(settings.r2_upload_presign_ttl_seconds)))
         self._client = client
 
     @property
@@ -399,6 +415,126 @@ class R2ObjectStorage(StorageBackend):
         except (BotoCoreError, ClientError, OSError) as exc:
             logger.error("R2 生成预签名下载 URL 失败 key=%s error=%s", key, type(exc).__name__)
             return None
+
+    def presigned_upload_url(self, key: str, *, expires_in: int | None = None) -> str | None:
+        """生成短时预签名 PUT URL；只允许平台模型 key，不暴露桶凭据。"""
+
+        if not is_valid_model_upload_key(key):
+            return None
+        BotoCoreError, ClientError = _boto_error_types()
+        ttl = (
+            self.upload_presign_ttl_seconds
+            if expires_in is None
+            else max(300, min(900, int(expires_in)))
+        )
+        try:
+            return self.client.generate_presigned_url(
+                "put_object",
+                Params={"Bucket": self.bucket, "Key": key},
+                ExpiresIn=ttl,
+                HttpMethod="PUT",
+            )
+        except (BotoCoreError, ClientError, OSError) as exc:
+            logger.error("R2 生成预签名上传 URL 失败 key=%s error=%s", key, type(exc).__name__)
+            return None
+
+    def verify_uploaded_model(
+        self,
+        key: str,
+        *,
+        max_bytes: int,
+        expected_sha256: str,
+        expected_size: int,
+    ) -> StoredUpload:
+        """校验浏览器直传到 R2 的模型对象：存在性 / 大小 / 流式 SHA-256 / YSGP 文件头。
+
+        校验失败（非 not-found）会尽力删除这个尚未登记的临时对象；校验通过返回实际哈希与大小。
+        """
+
+        if not is_valid_model_upload_key(key):
+            raise InvalidUploadError("上传对象 key 不合法")
+        BotoCoreError, ClientError = _boto_error_types()
+        try:
+            head = self.client.head_object(Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                raise UploadedObjectNotFoundError("上传对象不存在或已过期，请重新上传") from None
+            logger.error("R2 直传校验 head_object 失败 key=%s error=%s", key, code or "ClientError")
+            raise StorageError("检查上传对象失败，请稍后重试") from None
+        except (BotoCoreError, OSError) as exc:
+            logger.error("R2 直传校验 head_object 失败 key=%s error=%s", key, type(exc).__name__)
+            raise StorageError("检查上传对象失败，请稍后重试") from None
+
+        actual_size = int(head.get("ContentLength") or 0)
+        if actual_size <= 0:
+            self._delete_quietly(key)
+            raise InvalidUploadError("上传的文件为空")
+        if actual_size > max_bytes:
+            self._delete_quietly(key)
+            raise UploadTooLargeError(
+                f"模型文件超过大小上限 {max_bytes} 字节（{max_bytes / (1024 * 1024):g} MB）"
+            )
+        if actual_size != int(expected_size):
+            self._delete_quietly(key)
+            raise InvalidUploadError("上传对象大小与声明不一致，请重新上传")
+
+        try:
+            obj = self.client.get_object(Bucket=self.bucket, Key=key)
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            if code in {"404", "NoSuchKey", "NotFound"}:
+                raise UploadedObjectNotFoundError("上传对象不存在或已过期，请重新上传") from None
+            logger.error("R2 直传校验 get_object 失败 key=%s error=%s", key, code or "ClientError")
+            raise StorageError("读取上传对象失败，请稍后重试") from None
+        except (BotoCoreError, OSError) as exc:
+            logger.error("R2 直传校验 get_object 失败 key=%s error=%s", key, type(exc).__name__)
+            raise StorageError("读取上传对象失败，请稍后重试") from None
+
+        body = obj["Body"]
+        hasher = hashlib.sha256()
+        head_bytes = bytearray()
+        read_size = 0
+        try:
+            while True:
+                chunk = body.read(_STREAM_CHUNK_SIZE)
+                if not chunk:
+                    break
+                read_size += len(chunk)
+                if read_size > max_bytes:
+                    raise UploadTooLargeError(
+                        f"模型文件超过大小上限 {max_bytes} 字节（{max_bytes / (1024 * 1024):g} MB）"
+                    )
+                hasher.update(chunk)
+                if len(head_bytes) < _YSM_HEADER_LIMIT:
+                    head_bytes.extend(chunk[: _YSM_HEADER_LIMIT - len(head_bytes)])
+        except UploadTooLargeError:
+            self._delete_quietly(key)
+            raise
+        except (BotoCoreError, OSError) as exc:
+            logger.error("R2 直传校验流读取失败 key=%s error=%s", key, type(exc).__name__)
+            raise StorageError("读取上传对象失败，请稍后重试") from None
+        finally:
+            close = getattr(body, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # pragma: no cover - 关闭失败不影响校验
+                    logger.debug("closing R2 upload verification body failed", exc_info=True)
+
+        if read_size != actual_size:
+            self._delete_quietly(key)
+            raise InvalidUploadError("上传对象读取大小不一致，请重新上传")
+        if not is_valid_ysm_header(bytes(head_bytes), read_size):
+            self._delete_quietly(key)
+            raise InvalidUploadError(
+                "文件不是有效的 YSM 模型：仅接受 YSGP v1/v2（YSGP 魔数）或 v3（BOM+YSGP 文本头）"
+            )
+        actual_sha = hasher.hexdigest()
+        if actual_sha != expected_sha256.lower():
+            self._delete_quietly(key)
+            raise InvalidUploadError("文件 SHA-256 与声明不一致，请重新上传")
+        return StoredUpload(stored_name=key.rsplit("/", 1)[-1], sha256=actual_sha, file_size=read_size)
 
     def download_response(
         self,

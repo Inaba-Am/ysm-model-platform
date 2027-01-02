@@ -331,5 +331,9 @@ class ModelShareLink(Base):
     token_prefix: Mapped[str] = mapped_column(String(16), nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     claim_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 分享链接有效期：NULL 表示永久有效；超过 expires_at 后不可再领取
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # 分享链接最大领取人数：NULL 或 0 表示不限制
+    max_claims: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=utcnow)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

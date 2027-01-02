@@ -81,3 +81,28 @@ def authorization_limit_guard(db: Session, player_uuid: str) -> Iterator[None]:
         db.rollback()
         db.expire_all()
         yield
+
+
+@contextmanager
+def share_link_claim_guard(db: Session, link_id: int) -> Iterator[None]:
+    """串行化同一分享链接的 claim_count 校验 + 递增 + 授权插入。
+
+    调用方先持有 authorization_limit_guard（按玩家 UUID），再进入本 guard：
+    PostgreSQL 额外获取按 link_id 派生的事务级 advisory lock；SQLite 由外层
+    可重入进程锁覆盖（此处仅重入一次，不 rollback 以免释放外层事务锁）。
+    """
+
+    bind = db.get_bind()
+    dialect = bind.dialect.name if bind is not None else ""
+    if dialect == "postgresql":
+        key = int.from_bytes(
+            hashlib.sha256(f"share-link:{link_id}".encode("utf-8")).digest()[:8],
+            "big",
+            signed=True,
+        )
+        db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+        db.expire_all()
+        yield
+        return
+    with _LOCAL_AUTHORIZATION_LOCK:
+        yield

@@ -8,6 +8,7 @@ import secrets
 import threading
 import time
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
@@ -74,6 +75,55 @@ def share_url(base_url: str, token: str) -> str:
     return f"{base_url.rstrip('/')}/claim/{token}"
 
 
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def normalize_link_expiry(value: datetime | None) -> datetime | None:
+    """规范化分享链接到期时间；null 表示永久，naive 时间按 UTC 处理。"""
+
+    return _aware(value)
+
+
+def expiry_from_days(days: int | None, *, now: datetime | None = None) -> datetime | None:
+    if days is None:
+        return None
+    return (now or utcnow()) + timedelta(days=int(days))
+
+
+def is_share_link_expired(link: ModelShareLink, now: datetime | None = None) -> bool:
+    expires_at = _aware(link.expires_at)
+    if expires_at is None:
+        return False
+    return (now or utcnow()) >= expires_at
+
+
+def share_link_claim_limit_reached(link: ModelShareLink) -> bool:
+    max_claims = int(link.max_claims or 0)
+    return max_claims > 0 and int(link.claim_count or 0) >= max_claims
+
+
+def share_link_remaining_claims(link: ModelShareLink) -> int | None:
+    max_claims = int(link.max_claims or 0)
+    if max_claims <= 0:
+        return None
+    return max(0, max_claims - int(link.claim_count or 0))
+
+
+def share_link_claim_error(link: ModelShareLink, now: datetime | None = None) -> tuple[str, str] | None:
+    """返回 (code, message) 或 None；用于预览 / 领取前的统一可用性校验。"""
+
+    if is_share_link_expired(link, now):
+        return "share_link_expired", "链接已过期"
+    if share_link_claim_limit_reached(link):
+        return "share_link_claim_limit_reached", "领取人数已达上限"
+    return None
+
+
 def current_link(db: Session, model_id: int) -> ModelShareLink | None:
     return db.scalar(
         select(ModelShareLink)
@@ -83,7 +133,13 @@ def current_link(db: Session, model_id: int) -> ModelShareLink | None:
     )
 
 
-def new_link_record(model_id: int, settings: Settings) -> tuple[str, ModelShareLink]:
+def new_link_record(
+    model_id: int,
+    settings: Settings,
+    *,
+    expires_at: datetime | None = None,
+    max_claims: int | None = None,
+) -> tuple[str, ModelShareLink]:
     token = secrets.token_urlsafe(SHARE_TOKEN_BYTES)
     now = utcnow()
     record = ModelShareLink(
@@ -93,6 +149,8 @@ def new_link_record(model_id: int, settings: Settings) -> tuple[str, ModelShareL
         token_prefix=token[:10],
         enabled=True,
         claim_count=0,
+        expires_at=normalize_link_expiry(expires_at),
+        max_claims=max_claims,
         created_at=now,
         revoked_at=None,
     )

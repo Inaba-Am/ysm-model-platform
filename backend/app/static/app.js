@@ -1570,6 +1570,89 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       }
     }
   }
+  function toDateTimeLocalValue(value) {
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "";
+    const pad = (n) => String(n).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  }
+  function shareLinkSettingsHtml(link) {
+    const hasExpiry = Boolean(link && link.expires_at);
+    const expiryMode = hasExpiry ? "date" : "permanent";
+    const maxClaims = Number(link && link.max_claims) > 0 ? Number(link.max_claims) : 0;
+    const maxMode = maxClaims > 0 ? "limited" : "unlimited";
+    return `<div class="share-link-settings">
+      <div class="field">
+        <label for="share-expiry-mode">有效期</label>
+        <select id="share-expiry-mode">
+          <option value="permanent" ${expiryMode === "permanent" ? "selected" : ""}>永久有效</option>
+          <option value="days" ${expiryMode === "days" ? "selected" : ""}>指定天数</option>
+          <option value="date" ${expiryMode === "date" ? "selected" : ""}>指定到期时间</option>
+        </select>
+      </div>
+      <div class="field ${expiryMode === "days" ? "" : "hidden"}" id="share-expiry-days-field">
+        <label for="share-expires-days">有效天数（1-3650）</label>
+        <input id="share-expires-days" type="number" min="1" max="3650" step="1" value="7">
+      </div>
+      <div class="field ${expiryMode === "date" ? "" : "hidden"}" id="share-expiry-date-field">
+        <label for="share-expires-at">到期时间（本地时间）</label>
+        <input id="share-expires-at" type="datetime-local" value="${esc(hasExpiry ? toDateTimeLocalValue(link.expires_at) : "")}">
+      </div>
+      <div class="field">
+        <label for="share-max-claims-mode">领取人数上限</label>
+        <select id="share-max-claims-mode">
+          <option value="unlimited" ${maxMode === "unlimited" ? "selected" : ""}>不限制</option>
+          <option value="limited" ${maxMode === "limited" ? "selected" : ""}>指定人数</option>
+        </select>
+      </div>
+      <div class="field ${maxMode === "limited" ? "" : "hidden"}" id="share-max-claims-field">
+        <label for="share-max-claims">最大领取人数（1-1000000）</label>
+        <input id="share-max-claims" type="number" min="1" max="1000000" step="1" value="${maxClaims || 100}">
+      </div>
+    </div>`;
+  }
+  function bindShareLinkSettings() {
+    const panel = $("share-link-panel");
+    if (!panel) return;
+    const sync = () => {
+      const expiryMode = $("share-expiry-mode") ? $("share-expiry-mode").value : "permanent";
+      const maxMode = $("share-max-claims-mode") ? $("share-max-claims-mode").value : "unlimited";
+      $("share-expiry-days-field").classList.toggle("hidden", expiryMode !== "days");
+      $("share-expiry-date-field").classList.toggle("hidden", expiryMode !== "date");
+      $("share-max-claims-field").classList.toggle("hidden", maxMode !== "limited");
+    };
+    ["share-expiry-mode", "share-max-claims-mode"].forEach((id) => {
+      const el = $(id);
+      if (el) el.addEventListener("change", sync);
+    });
+    sync();
+  }
+  function readShareLinkSettings() {
+    const expiryMode = $("share-expiry-mode") ? $("share-expiry-mode").value : "permanent";
+    const maxMode = $("share-max-claims-mode") ? $("share-max-claims-mode").value : "unlimited";
+    const payload = {};
+    if (expiryMode === "permanent") {
+      payload.expires_at = null;
+    } else if (expiryMode === "days") {
+      const days = Number($("share-expires-days").value);
+      if (!Number.isInteger(days) || days < 1 || days > 3650) throw new Error("有效天数必须是 1-3650 的整数");
+      payload.expires_in_days = days;
+    } else {
+      const raw = $("share-expires-at").value;
+      if (!raw) throw new Error("请选择到期时间");
+      const date = new Date(raw);
+      if (Number.isNaN(date.getTime())) throw new Error("到期时间格式不正确");
+      payload.expires_at = date.toISOString();
+    }
+    if (maxMode === "unlimited") {
+      payload.max_claims = null;
+    } else {
+      const maxClaims = Number($("share-max-claims").value);
+      if (!Number.isInteger(maxClaims) || maxClaims < 1 || maxClaims > 1000000) throw new Error("最大领取人数必须是 1-1000000 的整数");
+      payload.max_claims = maxClaims;
+    }
+    return payload;
+  }
   function renderShareLinkPanel() {
     const panel = $("share-link-panel");
     const link = state.shareLink;
@@ -1583,35 +1666,77 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     }
     if (!link.exists) {
       panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong><span class="badge">未生成</span></div>
-        <p class="field-hint">生成后可通过链接分享给玩家；未注册用户先经 Microsoft OAuth 登录并绑定正版 UUID，返回领取页后自动领取授权。模型可以不公开，凭有效链接即可领取；默认永久有效、不限领取人数。</p>
+        <p class="field-hint">生成后可通过链接分享给玩家；未注册用户先经 Microsoft OAuth 登录并绑定正版 UUID，返回领取页后自动领取授权。模型可以不公开，凭有效链接即可领取；默认永久有效、不限领取人数，可在生成前配置有效期与领取人数上限。</p>
+        ${shareLinkSettingsHtml(null)}
         <div class="share-link-actions"><button type="button" class="btn btn-sm btn-primary" data-share-action="generate">生成分享链接</button></div></div>`;
     } else {
       const statusBadge = link.enabled ? '<span class="badge is-success"><span class="badge-dot"></span>已启用</span>' : '<span class="badge is-danger"><span class="badge-dot"></span>已禁用</span>';
-      panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong>${statusBadge}<span class="badge">已领取 ${esc(link.claim_count ?? 0)} 人</span></div>
+      const count = Number(link.claim_count || 0);
+      const maxClaims = Number(link.max_claims) > 0 ? Number(link.max_claims) : null;
+      const remaining = link.remaining_claims !== null && link.remaining_claims !== undefined
+        ? Number(link.remaining_claims)
+        : (maxClaims ? Math.max(0, maxClaims - count) : null);
+      const quotaText = maxClaims ? `已领取 ${count} / ${maxClaims} 人 · 剩余 ${remaining} 人` : `已领取 ${count} 人 · 不限制`;
+      const expiryText = link.expires_at ? `有效期至 ${fmtDate(link.expires_at)}${link.expired ? "（已过期）" : ""}` : "永久有效";
+      const expiryBadge = link.expired ? '<span class="badge is-danger">已过期</span>' : "";
+      const fullBadge = !link.expired && maxClaims && count >= maxClaims ? '<span class="badge is-pending">已满员</span>' : "";
+      panel.innerHTML = `<div class="share-link-card"><div class="share-link-head"><strong>分享 / 自动授权链接</strong>${statusBadge}${expiryBadge}${fullBadge}<span class="badge">${esc(quotaText)}</span></div>
         <div class="share-link-row"><input id="share-link-url" type="text" class="mono" readonly value="${esc(link.share_url || "")}" placeholder="${link.share_url ? "" : "分享链接令牌无法解密，请重新生成"}"><button type="button" class="btn btn-sm btn-primary" data-copy="${esc(link.share_url || "")}" ${link.share_url ? "" : "disabled"}>复制链接</button></div>
-        <div class="share-link-actions"><button type="button" class="btn btn-sm btn-ghost-danger" data-share-action="regenerate">重新生成（旧链接失效）</button><button type="button" class="btn btn-sm btn-soft" data-share-action="toggle">${link.enabled ? "禁用" : "启用"}</button></div>
-        <p class="field-hint">令牌前缀 ${esc(link.token_prefix || "—")}… · 默认永久有效、不限制领取人数；重置后旧链接立即失效（已领取的授权不受影响）。禁用后无法领取，可重新启用；再次生成使用当前后台配置的公网基础地址。</p>${link.message ? `<p class="field-hint">${esc(link.message)}</p>` : ""}</div>`;
+        <p class="field-hint">${esc(expiryText)} · ${esc(quotaText)}</p>
+        ${shareLinkSettingsHtml(link)}
+        <div class="share-link-actions"><button type="button" class="btn btn-sm btn-primary" data-share-action="save-settings">保存有效期 / 上限</button><button type="button" class="btn btn-sm btn-ghost-danger" data-share-action="regenerate">重新生成（旧链接失效）</button><button type="button" class="btn btn-sm btn-soft" data-share-action="toggle">${link.enabled ? "禁用" : "启用"}</button></div>
+        <p class="field-hint">令牌前缀 ${esc(link.token_prefix || "—")}… · 修改有效期 / 领取人数上限后立即生效；重置后旧链接立即失效（已领取的授权不受影响），新链接保留当前有效期 / 上限设置并从 0 重新统计领取人数。禁用后无法领取，可重新启用；再次生成使用当前后台配置的公网基础地址。</p>${link.message ? `<p class="field-hint">${esc(link.message)}</p>` : ""}</div>`;
     }
     panel.querySelectorAll("[data-share-action]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const action = btn.dataset.shareAction;
         if (action === "generate") void handleGenerateShareLink(btn);
+        else if (action === "save-settings") void handleSaveShareLinkSettings(btn);
         else if (action === "regenerate") void handleRegenerateShareLink(btn);
         else if (action === "toggle") void handleToggleShareLink(btn);
       });
     });
+    bindShareLinkSettings();
   }
   async function handleGenerateShareLink(btn) {
     const model = state.activeModel;
     if (!model) return;
+    let settings;
+    try {
+      settings = readShareLinkSettings();
+    } catch (err) {
+      toast(err.message || "分享链接参数不合法", "error");
+      return;
+    }
     if (btn) setBusy(btn, true, "生成中…");
     try {
-      const data = await api(`/api/models/${model.id}/share-link`, { method: "POST" });
+      const data = await api(`/api/models/${model.id}/share-link`, { method: "POST", body: settings });
       state.shareLink = data;
       renderShareLinkPanel();
       toast("分享链接已生成，可复制发送给玩家", "success");
     } catch (err) {
       if (!err.handled) toast(err.message || "生成分享链接失败", "error");
+      if (btn) setBusy(btn, false);
+    }
+  }
+  async function handleSaveShareLinkSettings(btn) {
+    const model = state.activeModel;
+    if (!model) return;
+    let settings;
+    try {
+      settings = readShareLinkSettings();
+    } catch (err) {
+      toast(err.message || "分享链接参数不合法", "error");
+      return;
+    }
+    if (btn) setBusy(btn, true, "保存中…");
+    try {
+      const data = await api(`/api/models/${model.id}/share-link`, { method: "PATCH", body: settings });
+      state.shareLink = data;
+      renderShareLinkPanel();
+      toast("分享链接有效期 / 领取人数上限已保存并立即生效", "success");
+    } catch (err) {
+      if (!err.handled) toast(err.message || "保存分享链接设置失败", "error");
       if (btn) setBusy(btn, false);
     }
   }
@@ -4202,6 +4327,20 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
     </div>`;
   }
   async function redirectClaimToOAuth(token) {
+    let preview = null;
+    try {
+      preview = await api(`/api/share/${encodeURIComponent(token)}`, { auth: false });
+    } catch (err) {
+      const detail = err && err.detail && typeof err.detail === "object" ? err.detail : null;
+      if (detail && detail.code === "share_link_expired") {
+        renderClaimError("链接已过期", token, "该分享链接已超过有效期，请联系分享者重新生成或调整有效期。");
+      } else if (detail && detail.code === "share_link_claim_limit_reached") {
+        renderClaimError("领取人数已达上限", token, "该分享链接的领取人数已达上限，请联系分享者调整上限或重新生成。");
+      } else {
+        renderClaimError("链接已失效");
+      }
+      return;
+    }
     let oauthEnabled = false;
     try {
       const status = await api("/api/auth/microsoft/status", { auth: false });
@@ -4211,12 +4350,7 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       window.location.assign(claimOAuthLoginUrl(token));
       return;
     }
-    try {
-      const preview = await api(`/api/share/${encodeURIComponent(token)}`, { auth: false });
-      renderClaimPage(`${claimPreviewHtml(preview, "Microsoft 登录暂未启用，请联系管理员配置 OAuth 后重新打开此分享链接领取授权。")}<div class="modal-actions"><a class="btn btn-primary" href="${claimOAuthLoginUrl(token)}">使用 Microsoft 登录并领取</a><a class="btn btn-ghost" href="/admin/">返回首页</a></div>`);
-    } catch (_) {
-      renderClaimError("链接已失效");
-    }
+    renderClaimPage(`${claimPreviewHtml(preview, "Microsoft 登录暂未启用，请联系管理员配置 OAuth 后重新打开此分享链接领取授权。")}<div class="modal-actions"><a class="btn btn-primary" href="${claimOAuthLoginUrl(token)}">使用 Microsoft 登录并领取</a><a class="btn btn-ghost" href="/admin/">返回首页</a></div>`);
   }
   async function showClaimPage(token) {
     renderClaimPage(`<div class="loading-state"><span class="spinner"></span>正在验证分享链接并领取授权…</div>`);
@@ -4236,6 +4370,10 @@ YSM PLATFORM · 模型授权与分发 Web 后台（原生 JS，无外部依赖�
       const detail = err && err.detail && typeof err.detail === "object" ? err.detail : null;
       if (detail && (detail.code === "share_link_invalid" || err.status === 404)) {
         renderClaimError("链接已失效");
+      } else if (detail && detail.code === "share_link_expired") {
+        renderClaimError("链接已过期", token, "该分享链接已超过有效期，请联系分享者重新生成或调整有效期。");
+      } else if (detail && detail.code === "share_link_claim_limit_reached") {
+        renderClaimError("领取人数已达上限", token, "该分享链接的领取人数已达上限，请联系分享者调整上限或重新生成。");
       } else if (err && err.status === 429) {
         renderClaimError("请求过于频繁，请稍后重试");
       } else if (detail && detail.code === "minecraft_not_verified") {

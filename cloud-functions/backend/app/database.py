@@ -191,6 +191,14 @@ def init_database(engine: Engine) -> None:
             oauth_columns = {col["name"] for col in inspector.get_columns("oauth_states")}
             if "return_to" not in oauth_columns:
                 conn.execute(text("ALTER TABLE oauth_states ADD COLUMN return_to VARCHAR(255)"))
+        if "model_share_links" in existing_tables:
+            share_columns = {col["name"] for col in inspector.get_columns("model_share_links")}
+            if "expires_at" not in share_columns:
+                conn.execute(
+                    text(f"ALTER TABLE model_share_links ADD COLUMN expires_at {timestamp_type}")
+                )
+            if "max_claims" not in share_columns:
+                conn.execute(text("ALTER TABLE model_share_links ADD COLUMN max_claims INTEGER"))
 
     Base.metadata.create_all(bind=engine)
 

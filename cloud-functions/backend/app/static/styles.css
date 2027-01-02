@@ -1188,6 +1188,12 @@ table.data-table { width: 100%; border-collapse: collapse; }
 .share-link-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; color: #f2f6ff; }
 .share-link-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .share-link-row input { flex: 1 1 260px; min-width: 0; }
+.share-link-settings {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 12px;
+  align-items: end; margin: 10px 0 4px; min-width: 0;
+}
+.share-link-settings .field { margin: 0; min-width: 0; }
+.share-link-settings select, .share-link-settings input { width: 100%; min-width: 0; }
 .share-link-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .claim-card { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 18px; align-items: start; max-width: 860px; margin: 24px auto 14px; padding: 18px; }
 .claim-cover { border-radius: 14px; overflow: hidden; background: #0b1426; }

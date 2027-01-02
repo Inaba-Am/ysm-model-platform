@@ -958,6 +958,10 @@ class ShareLinkOut(BaseModel):
     token_prefix: str | None = None
     enabled: bool = False
     claim_count: int = 0
+    expires_at: UtcDateTime | None = None
+    max_claims: int | None = None
+    remaining_claims: int | None = None
+    expired: bool = False
     created_at: UtcDateTime | None = None
     revoked_at: UtcDateTime | None = None
     message: str | None = None
@@ -966,7 +970,20 @@ class ShareLinkOut(BaseModel):
 class ShareLinkToggleIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    enabled: bool
+    enabled: bool | None = None
+    # 创建 / 更新有效期：expires_in_days 与 expires_at 二选一；expires_at=null 表示永久
+    expires_in_days: Annotated[int | None, Field(ge=1, le=3650)] = None
+    expires_at: datetime | None = None
+    # null 或 0 表示不限制领取人数
+    max_claims: Annotated[int | None, Field(ge=0, le=1_000_000)] = None
+
+
+class ShareLinkCreateIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expires_in_days: Annotated[int | None, Field(ge=1, le=3650)] = None
+    expires_at: datetime | None = None
+    max_claims: Annotated[int | None, Field(ge=0, le=1_000_000)] = None
 
 
 class SharePreviewOut(BaseModel):

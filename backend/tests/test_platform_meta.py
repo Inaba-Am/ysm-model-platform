@@ -225,6 +225,26 @@ def test_card_action_groups_wrap_within_cards_and_are_narrow_screen_safe(client)
     assert ".my-card-actions { width: 100%; justify-content: flex-start; margin-left: 0; }" in css
 
 
+def test_market_detail_cover_stretches_and_fits_vertical_previews(client):
+    css = client.get("/admin/styles.css").text
+
+    def rule(selector: str) -> str:
+        start = css.index(f"{selector} {{")
+        end = css.index("}", start)
+        return css[start:end]
+
+    detail = rule(".market-detail")
+    assert "align-items: stretch" in detail
+    cover = rule(".market-detail-cover")
+    assert "position: relative" in cover and "min-height: 340px" in cover
+    image = rule(".market-detail-cover img")
+    assert "object-fit: contain" in image
+    assert "width: 100%" in image and "height: 100%" in image
+    # 窄屏堆叠时图片回到普通文档流，宽度 100%、高度自适应，不裁切也不溢出
+    assert ".market-detail-cover { display: block; min-height: 0; height: auto; }" in css
+    assert ".market-detail-cover img { position: static; width: 100%; height: auto; max-height: min(70vh, 640px); }" in css
+
+
 def test_unified_destructive_confirmation_frontend_contract(client):
     js = client.get("/admin/app.js").text
     css = client.get("/admin/styles.css").text
